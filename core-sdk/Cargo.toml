@@ -1,0 +1,67 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/chuni-types",
+    "crates/chuni-vfs",
+    "crates/chuni-chart",
+    "crates/chuni-session",
+    "crates/chuni-media-img",
+    "crates/chuni-surfride",
+    "crates/chuni-arcade-gfx",
+    "crates/chuni-media-audio",
+    "crates/chuni-net",
+    "crates/chuni-pack",
+    "crates/chuni-ffi",
+    "tools/chuni-packer",
+    "tools/chuni-sync-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["ChuniPort Contributors"]
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+anyhow = "1.0"
+quick-xml = "0.37"
+encoding_rs = "0.8"
+rayon = "1.10"
+walkdir = "2.5"
+sha2 = "0.10"
+hex = "0.4"
+flate2 = "1.0"
+zip = { version = "2.2", default-features = false, features = ["deflate", "time"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp", "jpeg"] }
+ddsfile = "0.5"
+bcndecode = "0.1"
+hound = "3.5"
+symphonia = { version = "0.5", features = ["mp3", "ogg", "vorbis", "flac", "pcm", "wav", "isomp4"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+ureq = { version = "2.10", default-features = false, features = ["json", "gzip"] }
+tiny_http = "0.12"
+clap = { version = "4.5", features = ["derive"] }
+once_cell = "1.20"
+parking_lot = "0.12"
+log = "0.4"
+tempfile = "3.14"
+
+chuni-types = { path = "crates/chuni-types" }
+chuni-vfs = { path = "crates/chuni-vfs" }
+chuni-chart = { path = "crates/chuni-chart" }
+chuni-session = { path = "crates/chuni-session" }
+chuni-media-img = { path = "crates/chuni-media-img" }
+chuni-surfride = { path = "crates/chuni-surfride" }
+chuni-arcade-gfx = { path = "crates/chuni-arcade-gfx" }
+chuni-media-audio = { path = "crates/chuni-media-audio" }
+chuni-net = { path = "crates/chuni-net" }
+chuni-pack = { path = "crates/chuni-pack" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

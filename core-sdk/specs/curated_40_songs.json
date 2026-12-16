@@ -1,0 +1,2428 @@
+{
+  "pack_name": "ChuniMate-Authentic-40Songs.chupack",
+  "source_root": "E:/Game/mate/data/A000",
+  "song_count": 40,
+  "songs": [
+    {
+      "music_id": 90,
+      "cue_id": 90,
+      "name": "L'épisode",
+      "translated_name": "L'épisode",
+      "artist": "Osamu Kubota",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 14.8,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0090/CHU_UI_Jacket_0090.dds",
+      "awb_rel_path": "cueFile/cueFile000090/music0090.awb",
+      "acb_rel_path": "cueFile/cueFile000090/music0090.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0090/0090_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 7.5,
+          "chart_rel_path": "music/music0090/0090_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 12.4,
+          "chart_rel_path": "music/music0090/0090_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.8,
+          "chart_rel_path": "music/music0090/0090_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 201,
+      "cue_id": 201,
+      "name": "Contrapasso -inferno-",
+      "translated_name": "Contrapasso -inferno-",
+      "artist": "t+pazolite",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.2,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0201/CHU_UI_Jacket_0201.dds",
+      "awb_rel_path": "cueFile/cueFile000201/music0201.awb",
+      "acb_rel_path": "cueFile/cueFile000201/music0201.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0201/0201_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0201/0201_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 12.5,
+          "chart_rel_path": "music/music0201/0201_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.2,
+          "chart_rel_path": "music/music0201/0201_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 258,
+      "cue_id": 258,
+      "name": "TiamaT:F minor",
+      "translated_name": "TiamaT:F minor",
+      "artist": "Team Grimoire",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.3,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0258/CHU_UI_Jacket_0258.dds",
+      "awb_rel_path": "cueFile/cueFile000258/music0258.awb",
+      "acb_rel_path": "cueFile/cueFile000258/music0258.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0258/0258_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0258/0258_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.7,
+          "chart_rel_path": "music/music0258/0258_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.3,
+          "chart_rel_path": "music/music0258/0258_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 407,
+      "cue_id": 407,
+      "name": "混沌を越えし我らが神聖なる調律主を讃えよ",
+      "translated_name": "Praise Our Sacred Maestro Beyond Chaos (混沌を越えし我らが神聖なる調律主を讃えよ)",
+      "artist": "穴山大輔",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.5,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0407/CHU_UI_Jacket_0407.dds",
+      "awb_rel_path": "cueFile/cueFile000407/music0407.awb",
+      "acb_rel_path": "cueFile/cueFile000407/music0407.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0407/0407_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 10.0,
+          "chart_rel_path": "music/music0407/0407_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 14.4,
+          "chart_rel_path": "music/music0407/0407_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.5,
+          "chart_rel_path": "music/music0407/0407_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 464,
+      "cue_id": 464,
+      "name": "World Vanquisher",
+      "translated_name": "World Vanquisher",
+      "artist": "void (Mournfinale)",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.5,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0464/CHU_UI_Jacket_0464.dds",
+      "awb_rel_path": "cueFile/cueFile000464/music0464.awb",
+      "acb_rel_path": "cueFile/cueFile000464/music0464.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0464/0464_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0464/0464_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.8,
+          "chart_rel_path": "music/music0464/0464_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.5,
+          "chart_rel_path": "music/music0464/0464_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 465,
+      "cue_id": 465,
+      "name": "macrocosmos",
+      "translated_name": "macrocosmos",
+      "artist": "LeaF",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.4,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0465/CHU_UI_Jacket_0465.dds",
+      "awb_rel_path": "cueFile/cueFile000465/music0465.awb",
+      "acb_rel_path": "cueFile/cueFile000465/music0465.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0465/0465_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0465/0465_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.3,
+          "chart_rel_path": "music/music0465/0465_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.4,
+          "chart_rel_path": "music/music0465/0465_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 469,
+      "cue_id": 469,
+      "name": "Xevel",
+      "translated_name": "Xevel",
+      "artist": "Tatsh",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.1,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0469/CHU_UI_Jacket_0469.dds",
+      "awb_rel_path": "cueFile/cueFile000469/music0469.awb",
+      "acb_rel_path": "cueFile/cueFile000469/music0469.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0469/0469_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.5,
+          "chart_rel_path": "music/music0469/0469_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 12.1,
+          "chart_rel_path": "music/music0469/0469_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.1,
+          "chart_rel_path": "music/music0469/0469_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 559,
+      "cue_id": 559,
+      "name": "otorii INNOVATED -[i]3-",
+      "translated_name": "otorii INNOVATED -[i]3-",
+      "artist": "NAOKI underground",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.2,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0559/CHU_UI_Jacket_0559.dds",
+      "awb_rel_path": "cueFile/cueFile000559/music0559.awb",
+      "acb_rel_path": "cueFile/cueFile000559/music0559.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0559/0559_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0559/0559_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.4,
+          "chart_rel_path": "music/music0559/0559_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.2,
+          "chart_rel_path": "music/music0559/0559_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 618,
+      "cue_id": 618,
+      "name": "業 -善なる神とこの世の悪について-",
+      "translated_name": "Karma (業 -善なる神とこの世の悪について-)",
+      "artist": "光吉猛修 VS 穴山大輔",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.6,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0618/CHU_UI_Jacket_0618.dds",
+      "awb_rel_path": "cueFile/cueFile000618/music0618.awb",
+      "acb_rel_path": "cueFile/cueFile000618/music0618.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0618/0618_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0618/0618_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 14.2,
+          "chart_rel_path": "music/music0618/0618_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.6,
+          "chart_rel_path": "music/music0618/0618_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 1086,
+      "cue_id": 1086,
+      "name": "祈 -我ら神祖と共に歩む者なり-",
+      "translated_name": "Inori (祈 -我ら神祖と共に歩む者なり-)",
+      "artist": "光吉猛修 VS 穴山大輔 VS Kai VS 水野健治 VS 大国奏音",
+      "genre_name": "ORIGINAL",
+      "genre_translated": "原创",
+      "max_constant": 15.7,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music1086/CHU_UI_Jacket_1086.dds",
+      "awb_rel_path": "cueFile/cueFile001086/music1086.awb",
+      "acb_rel_path": "cueFile/cueFile001086/music1086.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 6.0,
+          "chart_rel_path": "music/music1086/1086_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 10.0,
+          "chart_rel_path": "music/music1086/1086_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 14.5,
+          "chart_rel_path": "music/music1086/1086_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.7,
+          "chart_rel_path": "music/music1086/1086_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 226,
+      "cue_id": 226,
+      "name": "Garakuta Doll Play",
+      "translated_name": "Garakuta Doll Play",
+      "artist": "t+pazolite",
+      "genre_name": "ゲキマイ",
+      "genre_translated": "音击舞萌",
+      "max_constant": 15.0,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0226/CHU_UI_Jacket_0226.dds",
+      "awb_rel_path": "cueFile/cueFile000226/music0226.awb",
+      "acb_rel_path": "cueFile/cueFile000226/music0226.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0226/0226_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.5,
+          "chart_rel_path": "music/music0226/0226_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.0,
+          "chart_rel_path": "music/music0226/0226_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.0,
+          "chart_rel_path": "music/music0226/0226_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 333,
+      "cue_id": 333,
+      "name": "Oshama Scramble!",
+      "translated_name": "Oshama Scramble!",
+      "artist": "t+pazolite",
+      "genre_name": "ゲキマイ",
+      "genre_translated": "音击舞萌",
+      "max_constant": 15.0,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0333/CHU_UI_Jacket_0333.dds",
+      "awb_rel_path": "cueFile/cueFile000333/music0333.awb",
+      "acb_rel_path": "cueFile/cueFile000333/music0333.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0333/0333_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.0,
+          "chart_rel_path": "music/music0333/0333_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 11.3,
+          "chart_rel_path": "music/music0333/0333_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.0,
+          "chart_rel_path": "music/music0333/0333_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 15.0,
+          "chart_rel_path": "music/music0333/0333_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 499,
+      "cue_id": 499,
+      "name": "Caliburne ～Story of the Legendary sword～",
+      "translated_name": "Caliburne ～Story of the Legendary sword～",
+      "artist": "Project Grimoire",
+      "genre_name": "ゲキマイ",
+      "genre_translated": "音击舞萌",
+      "max_constant": 14.9,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0499/CHU_UI_Jacket_0499.dds",
+      "awb_rel_path": "cueFile/cueFile000499/music0499.awb",
+      "acb_rel_path": "cueFile/cueFile000499/music0499.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0499/0499_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.0,
+          "chart_rel_path": "music/music0499/0499_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 12.6,
+          "chart_rel_path": "music/music0499/0499_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.9,
+          "chart_rel_path": "music/music0499/0499_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 1009,
+      "cue_id": 1009,
+      "name": "Alea jacta est!",
+      "translated_name": "Alea jacta est!",
+      "artist": "BlackY fused with WAiKURO",
+      "genre_name": "ゲキマイ",
+      "genre_translated": "音击舞萌",
+      "max_constant": 14.8,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music1009/CHU_UI_Jacket_1009.dds",
+      "awb_rel_path": "cueFile/cueFile001009/music1009.awb",
+      "acb_rel_path": "cueFile/cueFile001009/music1009.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music1009/1009_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.0,
+          "chart_rel_path": "music/music1009/1009_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.0,
+          "chart_rel_path": "music/music1009/1009_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.8,
+          "chart_rel_path": "music/music1009/1009_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 1058,
+      "cue_id": 1058,
+      "name": "the EmpErroR",
+      "translated_name": "the EmpErroR",
+      "artist": "sasakure.UK",
+      "genre_name": "ゲキマイ",
+      "genre_translated": "音击舞萌",
+      "max_constant": 14.9,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music1058/CHU_UI_Jacket_1058.dds",
+      "awb_rel_path": "cueFile/cueFile001058/music1058.awb",
+      "acb_rel_path": "cueFile/cueFile001058/music1058.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 5.0,
+          "chart_rel_path": "music/music1058/1058_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 7.5,
+          "chart_rel_path": "music/music1058/1058_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.4,
+          "chart_rel_path": "music/music1058/1058_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.9,
+          "chart_rel_path": "music/music1058/1058_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 2171,
+      "cue_id": 2171,
+      "name": "Titania",
+      "translated_name": "Titania",
+      "artist": "xi",
+      "genre_name": "ゲキマイ",
+      "genre_translated": "音击舞萌",
+      "max_constant": 14.9,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music2171/CHU_UI_Jacket_2171.dds",
+      "awb_rel_path": "cueFile/cueFile002171/music2171.awb",
+      "acb_rel_path": "cueFile/cueFile002171/music2171.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 5.0,
+          "chart_rel_path": "music/music2171/2171_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.0,
+          "chart_rel_path": "music/music2171/2171_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.8,
+          "chart_rel_path": "music/music2171/2171_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.9,
+          "chart_rel_path": "music/music2171/2171_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 3,
+      "cue_id": 3,
+      "name": "B.B.K.K.B.K.K.",
+      "translated_name": "B.B.K.K.B.K.K.",
+      "artist": "nora2r",
+      "genre_name": "VARIETY",
+      "genre_translated": "其他游戏",
+      "max_constant": 13.7,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0003/CHU_UI_Jacket_0003.dds",
+      "awb_rel_path": "cueFile/cueFile000003/music0003.awb",
+      "acb_rel_path": "cueFile/cueFile000003/music0003.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0003/0003_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 6.0,
+          "chart_rel_path": "music/music0003/0003_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 10.0,
+          "chart_rel_path": "music/music0003/0003_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.5,
+          "chart_rel_path": "music/music0003/0003_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 13.7,
+          "chart_rel_path": "music/music0003/0003_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 138,
+      "cue_id": 138,
+      "name": "conflict",
+      "translated_name": "conflict",
+      "artist": "siromaru + cranky",
+      "genre_name": "VARIETY",
+      "genre_translated": "其他游戏",
+      "max_constant": 14.3,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0138/CHU_UI_Jacket_0138.dds",
+      "awb_rel_path": "cueFile/cueFile000138/music0138.awb",
+      "acb_rel_path": "cueFile/cueFile000138/music0138.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0138/0138_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 6.0,
+          "chart_rel_path": "music/music0138/0138_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 10.7,
+          "chart_rel_path": "music/music0138/0138_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.3,
+          "chart_rel_path": "music/music0138/0138_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 173,
+      "cue_id": 173,
+      "name": "Halcyon",
+      "translated_name": "Halcyon",
+      "artist": "xi",
+      "genre_name": "VARIETY",
+      "genre_translated": "其他游戏",
+      "max_constant": 15.1,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0173/CHU_UI_Jacket_0173.dds",
+      "awb_rel_path": "cueFile/cueFile000173/music0173.awb",
+      "acb_rel_path": "cueFile/cueFile000173/music0173.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0173/0173_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 7.0,
+          "chart_rel_path": "music/music0173/0173_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 10.7,
+          "chart_rel_path": "music/music0173/0173_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.6,
+          "chart_rel_path": "music/music0173/0173_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 15.1,
+          "chart_rel_path": "music/music0173/0173_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 196,
+      "cue_id": 196,
+      "name": "FREEDOM DiVE",
+      "translated_name": "FREEDOM DiVE",
+      "artist": "xi",
+      "genre_name": "VARIETY",
+      "genre_translated": "其他游戏",
+      "max_constant": 15.0,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0196/CHU_UI_Jacket_0196.dds",
+      "awb_rel_path": "cueFile/cueFile000196/music0196.awb",
+      "acb_rel_path": "cueFile/cueFile000196/music0196.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0196/0196_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.0,
+          "chart_rel_path": "music/music0196/0196_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 11.5,
+          "chart_rel_path": "music/music0196/0196_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 15.0,
+          "chart_rel_path": "music/music0196/0196_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 668,
+      "cue_id": 668,
+      "name": "Brain Power",
+      "translated_name": "Brain Power",
+      "artist": "NOMA",
+      "genre_name": "VARIETY",
+      "genre_translated": "其他游戏",
+      "max_constant": 14.3,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0668/CHU_UI_Jacket_0668.dds",
+      "awb_rel_path": "cueFile/cueFile000668/music0668.awb",
+      "acb_rel_path": "cueFile/cueFile000668/music0668.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0668/0668_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 7.0,
+          "chart_rel_path": "music/music0668/0668_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 11.0,
+          "chart_rel_path": "music/music0668/0668_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.3,
+          "chart_rel_path": "music/music0668/0668_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 2137,
+      "cue_id": 2137,
+      "name": "MEGALOVANIA",
+      "translated_name": "MEGALOVANIA",
+      "artist": "Toby Fox「UNDERTALE」",
+      "genre_name": "VARIETY",
+      "genre_translated": "其他游戏",
+      "max_constant": 14.0,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music2137/CHU_UI_Jacket_2137.dds",
+      "awb_rel_path": "cueFile/cueFile002137/music2137.awb",
+      "acb_rel_path": "cueFile/cueFile002137/music2137.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music2137/2137_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.0,
+          "chart_rel_path": "music/music2137/2137_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 13.5,
+          "chart_rel_path": "music/music2137/2137_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.0,
+          "chart_rel_path": "music/music2137/2137_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 18,
+      "cue_id": 18,
+      "name": "千本桜",
+      "translated_name": "Senbonzakura (千本桜)",
+      "artist": "黒うさP",
+      "genre_name": "niconico",
+      "genre_translated": "niconico",
+      "max_constant": 13.7,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0018/CHU_UI_Jacket_0018.dds",
+      "awb_rel_path": "cueFile/cueFile000018/music0018.awb",
+      "acb_rel_path": "cueFile/cueFile000018/music0018.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0018/0018_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0018/0018_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 8.0,
+          "chart_rel_path": "music/music0018/0018_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.6,
+          "chart_rel_path": "music/music0018/0018_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 13.7,
+          "chart_rel_path": "music/music0018/0018_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 47,
+      "cue_id": 47,
+      "name": "六兆年と一夜物語",
+      "translated_name": "Six Trillion Years and Overnight Story (六兆年と一夜物語)",
+      "artist": "kemu",
+      "genre_name": "niconico",
+      "genre_translated": "niconico",
+      "max_constant": 14.1,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0047/CHU_UI_Jacket_0047.dds",
+      "awb_rel_path": "cueFile/cueFile000047/music0047.awb",
+      "acb_rel_path": "cueFile/cueFile000047/music0047.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0047/0047_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0047/0047_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0047/0047_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 13.4,
+          "chart_rel_path": "music/music0047/0047_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 14.1,
+          "chart_rel_path": "music/music0047/0047_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 594,
+      "cue_id": 594,
+      "name": "ゴーストルール",
+      "translated_name": "Ghost Rule (ゴーストルール)",
+      "artist": "DECO*27",
+      "genre_name": "niconico",
+      "genre_translated": "niconico",
+      "max_constant": 13.7,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0594/CHU_UI_Jacket_0594.dds",
+      "awb_rel_path": "cueFile/cueFile000594/music0594.awb",
+      "acb_rel_path": "cueFile/cueFile000594/music0594.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0594/0594_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0594/0594_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0594/0594_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 13.7,
+          "chart_rel_path": "music/music0594/0594_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 626,
+      "cue_id": 626,
+      "name": "アンノウン・マザーグース",
+      "translated_name": "Unknown Mother-Goose (アンノウン・マザーグース)",
+      "artist": "wowaka",
+      "genre_name": "niconico",
+      "genre_translated": "niconico",
+      "max_constant": 13.8,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0626/CHU_UI_Jacket_0626.dds",
+      "awb_rel_path": "cueFile/cueFile000626/music0626.awb",
+      "acb_rel_path": "cueFile/cueFile000626/music0626.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0626/0626_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 6.0,
+          "chart_rel_path": "music/music0626/0626_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.0,
+          "chart_rel_path": "music/music0626/0626_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 13.8,
+          "chart_rel_path": "music/music0626/0626_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 720,
+      "cue_id": 720,
+      "name": "ロキ",
+      "translated_name": "Roki (ロキ)",
+      "artist": "みきとP",
+      "genre_name": "niconico",
+      "genre_translated": "niconico",
+      "max_constant": 14.0,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0720/CHU_UI_Jacket_0720.dds",
+      "awb_rel_path": "cueFile/cueFile000720/music0720.awb",
+      "acb_rel_path": "cueFile/cueFile000720/music0720.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 2.0,
+          "chart_rel_path": "music/music0720/0720_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0720/0720_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.0,
+          "chart_rel_path": "music/music0720/0720_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.1,
+          "chart_rel_path": "music/music0720/0720_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 14.0,
+          "chart_rel_path": "music/music0720/0720_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 2263,
+      "cue_id": 2263,
+      "name": "神っぽいな",
+      "translated_name": "God-ish (神っぽいな)",
+      "artist": "ピノキオピー",
+      "genre_name": "niconico",
+      "genre_translated": "niconico",
+      "max_constant": 12.5,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music2263/CHU_UI_Jacket_2263.dds",
+      "awb_rel_path": "cueFile/cueFile002263/music2263.awb",
+      "acb_rel_path": "cueFile/cueFile002263/music2263.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 2.0,
+          "chart_rel_path": "music/music2263/2263_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music2263/2263_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.5,
+          "chart_rel_path": "music/music2263/2263_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.5,
+          "chart_rel_path": "music/music2263/2263_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 21,
+      "cue_id": 21,
+      "name": "ナイト・オブ・ナイツ",
+      "translated_name": "Knight of Nights (ナイト・オブ・ナイツ)",
+      "artist": "ビートまりお",
+      "genre_name": "東方Project",
+      "genre_translated": "东方Project",
+      "max_constant": 12.2,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0021/CHU_UI_Jacket_0021.dds",
+      "awb_rel_path": "cueFile/cueFile000021/music0021.awb",
+      "acb_rel_path": "cueFile/cueFile000021/music0021.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0021/0021_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 6.0,
+          "chart_rel_path": "music/music0021/0021_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.0,
+          "chart_rel_path": "music/music0021/0021_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.2,
+          "chart_rel_path": "music/music0021/0021_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 46,
+      "cue_id": 46,
+      "name": "Bad Apple!! feat.nomico",
+      "translated_name": "Bad Apple!! feat.nomico",
+      "artist": "Masayoshi Minoshima",
+      "genre_name": "東方Project",
+      "genre_translated": "东方Project",
+      "max_constant": 11.5,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0046/CHU_UI_Jacket_0046.dds",
+      "awb_rel_path": "cueFile/cueFile000046/music0046.awb",
+      "acb_rel_path": "cueFile/cueFile000046/music0046.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 1.0,
+          "chart_rel_path": "music/music0046/0046_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0046/0046_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 8.0,
+          "chart_rel_path": "music/music0046/0046_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 11.5,
+          "chart_rel_path": "music/music0046/0046_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 322,
+      "cue_id": 322,
+      "name": "Imperishable Night 2006 (2016 Refine)",
+      "translated_name": "Imperishable Night 2006 (2016 Refine)",
+      "artist": "ゆうゆ / 篠螺悠那",
+      "genre_name": "東方Project",
+      "genre_translated": "东方Project",
+      "max_constant": 14.7,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0322/CHU_UI_Jacket_0322.dds",
+      "awb_rel_path": "cueFile/cueFile000322/music0322.awb",
+      "acb_rel_path": "cueFile/cueFile000322/music0322.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0322/0322_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 7.5,
+          "chart_rel_path": "music/music0322/0322_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 11.5,
+          "chart_rel_path": "music/music0322/0322_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.7,
+          "chart_rel_path": "music/music0322/0322_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 504,
+      "cue_id": 504,
+      "name": "Calamity Fortune",
+      "translated_name": "Calamity Fortune",
+      "artist": "LeaF",
+      "genre_name": "東方Project",
+      "genre_translated": "东方Project",
+      "max_constant": 14.8,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0504/CHU_UI_Jacket_0504.dds",
+      "awb_rel_path": "cueFile/cueFile000504/music0504.awb",
+      "acb_rel_path": "cueFile/cueFile000504/music0504.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0504/0504_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 8.5,
+          "chart_rel_path": "music/music0504/0504_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 11.5,
+          "chart_rel_path": "music/music0504/0504_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.8,
+          "chart_rel_path": "music/music0504/0504_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 819,
+      "cue_id": 819,
+      "name": "最終鬼畜妹フランドール・S",
+      "translated_name": "Saishuu Kichiku Imouto Flandre-S (最終鬼畜妹フランドール・S)",
+      "artist": "ビートまりお(COOL＆CREATE)",
+      "genre_name": "東方Project",
+      "genre_translated": "东方Project",
+      "max_constant": 14.5,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0819/CHU_UI_Jacket_0819.dds",
+      "awb_rel_path": "cueFile/cueFile000819/music0819.awb",
+      "acb_rel_path": "cueFile/cueFile000819/music0819.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 4.0,
+          "chart_rel_path": "music/music0819/0819_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 7.0,
+          "chart_rel_path": "music/music0819/0819_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 10.5,
+          "chart_rel_path": "music/music0819/0819_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 14.4,
+          "chart_rel_path": "music/music0819/0819_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 14.5,
+          "chart_rel_path": "music/music0819/0819_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 37,
+      "cue_id": 37,
+      "name": "鳥の詩",
+      "translated_name": "Tori no Uta (鳥の詩)",
+      "artist": "Lia「AIR」",
+      "genre_name": "POPS & ANIME",
+      "genre_translated": "流行 & 动漫",
+      "max_constant": 12.2,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0037/CHU_UI_Jacket_0037.dds",
+      "awb_rel_path": "cueFile/cueFile000037/music0037.awb",
+      "acb_rel_path": "cueFile/cueFile000037/music0037.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 2.0,
+          "chart_rel_path": "music/music0037/0037_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0037/0037_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 8.0,
+          "chart_rel_path": "music/music0037/0037_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 11.3,
+          "chart_rel_path": "music/music0037/0037_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 12.2,
+          "chart_rel_path": "music/music0037/0037_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 421,
+      "cue_id": 421,
+      "name": "前前前世",
+      "translated_name": "Zenzenzense (前前前世)",
+      "artist": "RADWIMPS「君の名は。」",
+      "genre_name": "POPS & ANIME",
+      "genre_translated": "流行 & 动漫",
+      "max_constant": 12.0,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0421/CHU_UI_Jacket_0421.dds",
+      "awb_rel_path": "cueFile/cueFile000421/music0421.awb",
+      "acb_rel_path": "cueFile/cueFile000421/music0421.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0421/0421_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0421/0421_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 8.5,
+          "chart_rel_path": "music/music0421/0421_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.0,
+          "chart_rel_path": "music/music0421/0421_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 2010,
+      "cue_id": 2010,
+      "name": "夜に駆ける",
+      "translated_name": "Racing into the Night (夜に駆ける)",
+      "artist": "YOASOBI",
+      "genre_name": "POPS & ANIME",
+      "genre_translated": "流行 & 动漫",
+      "max_constant": 11.8,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music2010/CHU_UI_Jacket_2010.dds",
+      "awb_rel_path": "cueFile/cueFile002010/music2010.awb",
+      "acb_rel_path": "cueFile/cueFile002010/music2010.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 2.0,
+          "chart_rel_path": "music/music2010/2010_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music2010/2010_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.0,
+          "chart_rel_path": "music/music2010/2010_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 11.8,
+          "chart_rel_path": "music/music2010/2010_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 2494,
+      "cue_id": 2494,
+      "name": "アイドル",
+      "translated_name": "Idol (アイドル)",
+      "artist": "YOASOBI",
+      "genre_name": "POPS & ANIME",
+      "genre_translated": "流行 & 动漫",
+      "max_constant": 12.7,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music2494/CHU_UI_Jacket_2494.dds",
+      "awb_rel_path": "cueFile/cueFile002494/music2494.awb",
+      "acb_rel_path": "cueFile/cueFile002494/music2494.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music2494/2494_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music2494/2494_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.5,
+          "chart_rel_path": "music/music2494/2494_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.7,
+          "chart_rel_path": "music/music2494/2494_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 145,
+      "cue_id": 145,
+      "name": "Change Our MIRAI！",
+      "translated_name": "Change Our MIRAI！",
+      "artist": "イロドリミドリ",
+      "genre_name": "イロドリミドリ",
+      "genre_translated": "彩绿",
+      "max_constant": 14.5,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0145/CHU_UI_Jacket_0145.dds",
+      "awb_rel_path": "cueFile/cueFile000145/music0145.awb",
+      "acb_rel_path": "cueFile/cueFile000145/music0145.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0145/0145_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 5.0,
+          "chart_rel_path": "music/music0145/0145_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 8.5,
+          "chart_rel_path": "music/music0145/0145_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.3,
+          "chart_rel_path": "music/music0145/0145_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 14.5,
+          "chart_rel_path": "music/music0145/0145_04.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 200,
+      "cue_id": 200,
+      "name": "無敵We are one!!",
+      "translated_name": "Muteki We are one!! (無敵We are one!!)",
+      "artist": "イロドリミドリ",
+      "genre_name": "イロドリミドリ",
+      "genre_translated": "彩绿",
+      "max_constant": 12.5,
+      "chart_count": 4,
+      "jacket_rel_path": "music/music0200/CHU_UI_Jacket_0200.dds",
+      "awb_rel_path": "cueFile/cueFile000200/music0200.awb",
+      "acb_rel_path": "cueFile/cueFile000200/music0200.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0200/0200_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 6.0,
+          "chart_rel_path": "music/music0200/0200_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0200/0200_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.5,
+          "chart_rel_path": "music/music0200/0200_03.c2s"
+        }
+      ]
+    },
+    {
+      "music_id": 330,
+      "cue_id": 330,
+      "name": "ドキドキDREAM!!!",
+      "translated_name": "Doki Doki DREAM!!! (ドキドキDREAM!!!)",
+      "artist": "イロドリミドリ",
+      "genre_name": "イロドリミドリ",
+      "genre_translated": "彩绿",
+      "max_constant": 13.8,
+      "chart_count": 5,
+      "jacket_rel_path": "music/music0330/CHU_UI_Jacket_0330.dds",
+      "awb_rel_path": "cueFile/cueFile000330/music0330.awb",
+      "acb_rel_path": "cueFile/cueFile000330/music0330.acb",
+      "charts": [
+        {
+          "difficulty": "BASIC",
+          "constant": 3.0,
+          "chart_rel_path": "music/music0330/0330_00.c2s"
+        },
+        {
+          "difficulty": "ADVANCED",
+          "constant": 6.0,
+          "chart_rel_path": "music/music0330/0330_01.c2s"
+        },
+        {
+          "difficulty": "EXPERT",
+          "constant": 9.5,
+          "chart_rel_path": "music/music0330/0330_02.c2s"
+        },
+        {
+          "difficulty": "MASTER",
+          "constant": 12.5,
+          "chart_rel_path": "music/music0330/0330_03.c2s"
+        },
+        {
+          "difficulty": "ULTIMA",
+          "constant": 13.8,
+          "chart_rel_path": "music/music0330/0330_04.c2s"
+        }
+      ]
+    }
+  ],
+  "curated_cosmetics": {
+    "frames": [
+      {
+        "id": 1,
+        "data_name": "frame00000001",
+        "name": "NEW",
+        "image_rel_path": "frame/frame00000001/CHU_UI_Frame_00000001.dds"
+      },
+      {
+        "id": 2,
+        "data_name": "frame00000002",
+        "name": "SUN",
+        "image_rel_path": "frame/frame00000002/CHU_UI_Frame_00000002.dds"
+      },
+      {
+        "id": 3,
+        "data_name": "frame00000003",
+        "name": "LMN",
+        "image_rel_path": "frame/frame00000003/CHU_UI_Frame_00000003.dds"
+      },
+      {
+        "id": 4,
+        "data_name": "frame00000004",
+        "name": "VRS",
+        "image_rel_path": "frame/frame00000004/CHU_UI_Frame_00000004.dds"
+      },
+      {
+        "id": 5,
+        "data_name": "frame00000005",
+        "name": "MAT",
+        "image_rel_path": "frame/frame00000005/CHU_UI_Frame_00000005.dds"
+      },
+      {
+        "id": 1000,
+        "data_name": "frame00001000",
+        "name": "LinkedVerse",
+        "image_rel_path": "frame/frame00001000/CHU_UI_Frame_00001000.dds"
+      },
+      {
+        "id": 1100,
+        "data_name": "frame00001100",
+        "name": "UnlockChallenge",
+        "image_rel_path": "frame/frame00001100/CHU_UI_Frame_00001100.dds"
+      }
+    ],
+    "nameplates": [
+      {
+        "id": 1,
+        "data_name": "namePlate00000001",
+        "name": "ノーマル",
+        "image_rel_path": "namePlate/namePlate00000001/CHU_UI_NamePlate_00000001.dds"
+      },
+      {
+        "id": 30,
+        "data_name": "namePlate00000030",
+        "name": "言ノ葉Project 【01】",
+        "image_rel_path": "namePlate/namePlate00000030/CHU_UI_NamePlate_00000030.dds"
+      },
+      {
+        "id": 57,
+        "data_name": "namePlate00000057",
+        "name": "うたわれるもの 二人の白皇 【01】",
+        "image_rel_path": "namePlate/namePlate00000057/CHU_UI_NamePlate_00000057.dds"
+      },
+      {
+        "id": 84,
+        "data_name": "namePlate00000084",
+        "name": "スターダストメモリーズ",
+        "image_rel_path": "namePlate/namePlate00000084/CHU_UI_NamePlate_00000084.dds"
+      },
+      {
+        "id": 114,
+        "data_name": "namePlate00000114",
+        "name": "とある科学の超電磁砲S 【03】",
+        "image_rel_path": "namePlate/namePlate00000114/CHU_UI_NamePlate_00000114.dds"
+      },
+      {
+        "id": 141,
+        "data_name": "namePlate00000141",
+        "name": "きんいろモザイク 【03】",
+        "image_rel_path": "namePlate/namePlate00000141/CHU_UI_NamePlate_00000141.dds"
+      },
+      {
+        "id": 168,
+        "data_name": "namePlate00000168",
+        "name": "天獄と魔縁",
+        "image_rel_path": "namePlate/namePlate00000168/CHU_UI_NamePlate_00000168.dds"
+      },
+      {
+        "id": 195,
+        "data_name": "namePlate00000195",
+        "name": "プリンセス・プリンシパル 【02】",
+        "image_rel_path": "namePlate/namePlate00000195/CHU_UI_NamePlate_00000195.dds"
+      },
+      {
+        "id": 222,
+        "data_name": "namePlate00000222",
+        "name": "SSSS.GRIDMAN 【01】",
+        "image_rel_path": "namePlate/namePlate00000222/CHU_UI_NamePlate_00000222.dds"
+      },
+      {
+        "id": 249,
+        "data_name": "namePlate00000249",
+        "name": "この素晴らしい世界に祝福を！2 【04】",
+        "image_rel_path": "namePlate/namePlate00000249/CHU_UI_NamePlate_00000249.dds"
+      },
+      {
+        "id": 276,
+        "data_name": "namePlate00000276",
+        "name": "アイカツオンパレード！ 【01】",
+        "image_rel_path": "namePlate/namePlate00000276/CHU_UI_NamePlate_00000276.dds"
+      },
+      {
+        "id": 303,
+        "data_name": "namePlate00000303",
+        "name": "チャージマン研！ 【04】",
+        "image_rel_path": "namePlate/namePlate00000303/CHU_UI_NamePlate_00000303.dds"
+      },
+      {
+        "id": 332,
+        "data_name": "namePlate00000332",
+        "name": "ホロライブ 【01】",
+        "image_rel_path": "namePlate/namePlate00000332/CHU_UI_NamePlate_00000332.dds"
+      },
+      {
+        "id": 359,
+        "data_name": "namePlate00000359",
+        "name": "プリンセス・プリンシパル 【06】",
+        "image_rel_path": "namePlate/namePlate00000359/CHU_UI_NamePlate_00000359.dds"
+      },
+      {
+        "id": 10006,
+        "data_name": "namePlate00010006",
+        "name": "アイドルマスター 【04】",
+        "image_rel_path": "namePlate/namePlate00010006/CHU_UI_NamePlate_00010006.dds"
+      },
+      {
+        "id": 10033,
+        "data_name": "namePlate00010033",
+        "name": "ありふれた職業で世界最強 【03】",
+        "image_rel_path": "namePlate/namePlate00010033/CHU_UI_NamePlate_00010033.dds"
+      },
+      {
+        "id": 10061,
+        "data_name": "namePlate00010061",
+        "name": "ツユ 【01】",
+        "image_rel_path": "namePlate/namePlate00010061/CHU_UI_NamePlate_00010061.dds"
+      },
+      {
+        "id": 10088,
+        "data_name": "namePlate00010088",
+        "name": "東方神霊廟 【02】",
+        "image_rel_path": "namePlate/namePlate00010088/CHU_UI_NamePlate_00010088.dds"
+      },
+      {
+        "id": 10115,
+        "data_name": "namePlate00010115",
+        "name": "映画「五等分の花嫁」 【01】",
+        "image_rel_path": "namePlate/namePlate00010115/CHU_UI_NamePlate_00010115.dds"
+      },
+      {
+        "id": 10142,
+        "data_name": "namePlate00010142",
+        "name": "アイドルマスター シンデレラガールズ U149 【05】",
+        "image_rel_path": "namePlate/namePlate00010142/CHU_UI_NamePlate_00010142.dds"
+      },
+      {
+        "id": 10169,
+        "data_name": "namePlate00010169",
+        "name": "千恋＊万花 【04】",
+        "image_rel_path": "namePlate/namePlate00010169/CHU_UI_NamePlate_00010169.dds"
+      },
+      {
+        "id": 10196,
+        "data_name": "namePlate00010196",
+        "name": "勝利の女神：NIKKE 【01】",
+        "image_rel_path": "namePlate/namePlate00010196/CHU_UI_NamePlate_00010196.dds"
+      },
+      {
+        "id": 10233,
+        "data_name": "namePlate00010233",
+        "name": "時々ボソッとロシア語でデレる隣のアーリャさん 【02】",
+        "image_rel_path": "namePlate/namePlate00010233/CHU_UI_NamePlate_00010233.dds"
+      },
+      {
+        "id": 10261,
+        "data_name": "namePlate00010261",
+        "name": "あんさんぶるスターズ！！ 【12】",
+        "image_rel_path": "namePlate/namePlate00010261/CHU_UI_NamePlate_00010261.dds"
+      },
+      {
+        "id": 10288,
+        "data_name": "namePlate00010288",
+        "name": "音楽的同位体プロジェクト 可不・星界 【04】",
+        "image_rel_path": "namePlate/namePlate00010288/CHU_UI_NamePlate_00010288.dds"
+      },
+      {
+        "id": 10316,
+        "data_name": "namePlate00010316",
+        "name": "劇場版プロジェクトセカイ　壊れたセカイと歌えないミク 【03】",
+        "image_rel_path": "namePlate/namePlate00010316/CHU_UI_NamePlate_00010316.dds"
+      },
+      {
+        "id": 10357,
+        "data_name": "namePlate00010357",
+        "name": "ブルーアーカイブ -Blue Archive- 【08】",
+        "image_rel_path": "namePlate/namePlate00010357/CHU_UI_NamePlate_00010357.dds"
+      },
+      {
+        "id": 10384,
+        "data_name": "namePlate00010384",
+        "name": "増田こうすけ劇場 ギャグマンガ日和GO 【02】",
+        "image_rel_path": "namePlate/namePlate00010384/CHU_UI_NamePlate_00010384.dds"
+      },
+      {
+        "id": 20015,
+        "data_name": "namePlate00020015",
+        "name": "不器用な魔女と優しい錬金術師　～始まりの音色～",
+        "image_rel_path": "namePlate/namePlate00020015/CHU_UI_NamePlate_00020015.dds"
+      },
+      {
+        "id": 25024,
+        "data_name": "namePlate00025024",
+        "name": "京極院 桜花",
+        "image_rel_path": "namePlate/namePlate00025024/CHU_UI_NamePlate_00025024.dds"
+      }
+    ],
+    "character_portraits": [
+      {
+        "id": 0,
+        "data_name": "chara000000",
+        "name": "チュウニペンギン",
+        "works": "CHUNITHM",
+        "illustrator": "SEGA",
+        "dds_dir": "ddsImage/ddsImage000000",
+        "dds0_rel_path": "ddsImage/ddsImage000000/CHU_UI_Character_0000_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage000000/CHU_UI_Character_0000_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage000000/CHU_UI_Character_0000_00_02.dds"
+      },
+      {
+        "id": 810,
+        "data_name": "chara000810",
+        "name": "千石 撫子",
+        "works": "化物語",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage000810",
+        "dds0_rel_path": "ddsImage/ddsImage000810/CHU_UI_Character_0081_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage000810/CHU_UI_Character_0081_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage000810/CHU_UI_Character_0081_00_02.dds"
+      },
+      {
+        "id": 1640,
+        "data_name": "chara001640",
+        "name": "藤白 おとね",
+        "works": "ミカグラ学園組曲",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage001640",
+        "dds0_rel_path": "ddsImage/ddsImage001640/CHU_UI_Character_0164_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage001640/CHU_UI_Character_0164_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage001640/CHU_UI_Character_0164_00_02.dds"
+      },
+      {
+        "id": 2420,
+        "data_name": "chara002420",
+        "name": "明坂 芹菜／学園MVP編",
+        "works": "イロドリミドリ",
+        "illustrator": "Hisasi",
+        "dds_dir": "ddsImage/ddsImage002420",
+        "dds0_rel_path": "ddsImage/ddsImage002420/CHU_UI_Character_0242_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage002420/CHU_UI_Character_0242_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage002420/CHU_UI_Character_0242_00_02.dds"
+      },
+      {
+        "id": 3250,
+        "data_name": "chara003250",
+        "name": "牧野 もこ",
+        "works": "CHUNITHM STAR",
+        "illustrator": "夢ノ内",
+        "dds_dir": "ddsImage/ddsImage003250",
+        "dds0_rel_path": "ddsImage/ddsImage003250/CHU_UI_Character_0325_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage003250/CHU_UI_Character_0325_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage003250/CHU_UI_Character_0325_00_02.dds"
+      },
+      {
+        "id": 4110,
+        "data_name": "chara004110",
+        "name": "風鳴 翼",
+        "works": "戦姫絶唱シンフォギアＧ",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage004110",
+        "dds0_rel_path": "ddsImage/ddsImage004110/CHU_UI_Character_0411_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage004110/CHU_UI_Character_0411_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage004110/CHU_UI_Character_0411_00_02.dds"
+      },
+      {
+        "id": 4940,
+        "data_name": "chara004940",
+        "name": "水無月 遥／レッドエンジェル",
+        "works": "ツインエンジェルBREAK",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage004940",
+        "dds0_rel_path": "ddsImage/ddsImage004940/CHU_UI_Character_0494_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage004940/CHU_UI_Character_0494_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage004940/CHU_UI_Character_0494_00_02.dds"
+      },
+      {
+        "id": 5810,
+        "data_name": "chara005810",
+        "name": "坂本 竜司",
+        "works": "ペルソナ5 ダンシング・スターナイト",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage005810",
+        "dds0_rel_path": "ddsImage/ddsImage005810/CHU_UI_Character_0581_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage005810/CHU_UI_Character_0581_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage005810/CHU_UI_Character_0581_00_02.dds"
+      },
+      {
+        "id": 6610,
+        "data_name": "chara006610",
+        "name": "月鈴 白奈／波瀾の新入生編",
+        "works": "イロドリミドリ",
+        "illustrator": "Hisasi",
+        "dds_dir": "ddsImage/ddsImage006610",
+        "dds0_rel_path": "ddsImage/ddsImage006610/CHU_UI_Character_0661_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage006610/CHU_UI_Character_0661_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage006610/CHU_UI_Character_0661_00_02.dds"
+      },
+      {
+        "id": 7390,
+        "data_name": "chara007390",
+        "name": "ドロシー",
+        "works": "プリンセス・プリンシパル",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage007390",
+        "dds0_rel_path": "ddsImage/ddsImage007390/CHU_UI_Character_0739_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage007390/CHU_UI_Character_0739_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage007390/CHU_UI_Character_0739_00_02.dds"
+      },
+      {
+        "id": 8200,
+        "data_name": "chara008200",
+        "name": "星野 みやこ",
+        "works": "私に天使が舞い降りた！",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage008200",
+        "dds0_rel_path": "ddsImage/ddsImage008200/CHU_UI_Character_0820_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage008200/CHU_UI_Character_0820_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage008200/CHU_UI_Character_0820_00_02.dds"
+      },
+      {
+        "id": 8980,
+        "data_name": "chara008980",
+        "name": "マリアンヌ新城＆マイケル斉藤／SAMURAI",
+        "works": "カードメイカー",
+        "illustrator": "須田彩加",
+        "dds_dir": "ddsImage/ddsImage008980",
+        "dds0_rel_path": "ddsImage/ddsImage008980/CHU_UI_Character_0898_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage008980/CHU_UI_Character_0898_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage008980/CHU_UI_Character_0898_00_02.dds"
+      },
+      {
+        "id": 9760,
+        "data_name": "chara009760",
+        "name": "泉 博",
+        "works": "チャージマン研！",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage009760",
+        "dds0_rel_path": "ddsImage/ddsImage009760/CHU_UI_Character_0976_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage009760/CHU_UI_Character_0976_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage009760/CHU_UI_Character_0976_00_02.dds"
+      },
+      {
+        "id": 10540,
+        "data_name": "chara010540",
+        "name": "白上 フブキ",
+        "works": "ホロライブ",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage010540",
+        "dds0_rel_path": "ddsImage/ddsImage010540/CHU_UI_Character_1054_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage010540/CHU_UI_Character_1054_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage010540/CHU_UI_Character_1054_00_02.dds"
+      },
+      {
+        "id": 11320,
+        "data_name": "chara011320",
+        "name": "メーネ・テルセーラ",
+        "works": "CHUNITHM PARADISE",
+        "illustrator": "コダマ",
+        "dds_dir": "ddsImage/ddsImage011320",
+        "dds0_rel_path": "ddsImage/ddsImage011320/CHU_UI_Character_1132_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage011320/CHU_UI_Character_1132_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage011320/CHU_UI_Character_1132_00_02.dds"
+      },
+      {
+        "id": 12130,
+        "data_name": "chara012130",
+        "name": "四条 貴音",
+        "works": "アイドルマスター",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage012130",
+        "dds0_rel_path": "ddsImage/ddsImage012130/CHU_UI_Character_1213_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage012130/CHU_UI_Character_1213_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage012130/CHU_UI_Character_1213_00_02.dds"
+      },
+      {
+        "id": 12910,
+        "data_name": "chara012910",
+        "name": "初音ミク／ゴシック",
+        "works": "バーチャル・シンガー",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage012910",
+        "dds0_rel_path": "ddsImage/ddsImage012910/CHU_UI_Character_1291_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage012910/CHU_UI_Character_1291_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage012910/CHU_UI_Character_1291_00_02.dds"
+      },
+      {
+        "id": 13710,
+        "data_name": "chara013710",
+        "name": "東雲 絵名",
+        "works": "プロジェクトセカイ カラフルステージ！ feat. 初音ミク",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage013710",
+        "dds0_rel_path": "ddsImage/ddsImage013710/CHU_UI_Character_1371_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage013710/CHU_UI_Character_1371_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage013710/CHU_UI_Character_1371_00_02.dds"
+      },
+      {
+        "id": 14510,
+        "data_name": "chara014510",
+        "name": "ナイ／0419_Guardian",
+        "works": "CHUNITHM SUN",
+        "illustrator": "しがらき旭",
+        "dds_dir": "ddsImage/ddsImage014510",
+        "dds0_rel_path": "ddsImage/ddsImage014510/CHU_UI_Character_1451_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage014510/CHU_UI_Character_1451_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage014510/CHU_UI_Character_1451_00_02.dds"
+      },
+      {
+        "id": 15350,
+        "data_name": "chara015350",
+        "name": "序応の対核戦 アリス",
+        "works": "クラッシュフィーバー",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage015350",
+        "dds0_rel_path": "ddsImage/ddsImage015350/CHU_UI_Character_1535_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage015350/CHU_UI_Character_1535_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage015350/CHU_UI_Character_1535_00_02.dds"
+      },
+      {
+        "id": 16140,
+        "data_name": "chara016140",
+        "name": "ソルト",
+        "works": "maimai",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage016140",
+        "dds0_rel_path": "ddsImage/ddsImage016140/CHU_UI_Character_1614_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage016140/CHU_UI_Character_1614_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage016140/CHU_UI_Character_1614_00_02.dds"
+      },
+      {
+        "id": 17020,
+        "data_name": "chara017020",
+        "name": "桐生 美也",
+        "works": "ヘブンバーンズレッド",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage017020",
+        "dds0_rel_path": "ddsImage/ddsImage017020/CHU_UI_Character_1702_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage017020/CHU_UI_Character_1702_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage017020/CHU_UI_Character_1702_00_02.dds"
+      },
+      {
+        "id": 17940,
+        "data_name": "chara017940",
+        "name": "草薙 寧々／Brand New Style",
+        "works": "プロジェクトセカイ カラフルステージ！ feat. 初音ミク",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage017940",
+        "dds0_rel_path": "ddsImage/ddsImage017940/CHU_UI_Character_1794_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage017940/CHU_UI_Character_1794_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage017940/CHU_UI_Character_1794_00_02.dds"
+      },
+      {
+        "id": 18830,
+        "data_name": "chara018830",
+        "name": "清心の戦乙女・アリシアナ／フェニックスドレス",
+        "works": "イロドリミドリ",
+        "illustrator": "Hisasi",
+        "dds_dir": "ddsImage/ddsImage018830",
+        "dds0_rel_path": "ddsImage/ddsImage018830/CHU_UI_Character_1883_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage018830/CHU_UI_Character_1883_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage018830/CHU_UI_Character_1883_00_02.dds"
+      },
+      {
+        "id": 19900,
+        "data_name": "chara019900",
+        "name": "初音ミク／Brand New Street",
+        "works": "プロジェクトセカイ カラフルステージ！ feat. 初音ミク",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage019900",
+        "dds0_rel_path": "ddsImage/ddsImage019900/CHU_UI_Character_1990_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage019900/CHU_UI_Character_1990_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage019900/CHU_UI_Character_1990_00_02.dds"
+      },
+      {
+        "id": 20810,
+        "data_name": "chara020810",
+        "name": "柊 かえ",
+        "works": "Re:ステージ！プリズムステップ",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage020810",
+        "dds0_rel_path": "ddsImage/ddsImage020810/CHU_UI_Character_2081_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage020810/CHU_UI_Character_2081_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage020810/CHU_UI_Character_2081_00_02.dds"
+      },
+      {
+        "id": 21680,
+        "data_name": "chara021680",
+        "name": "馬姫",
+        "works": "英傑大戦",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage021680",
+        "dds0_rel_path": "ddsImage/ddsImage021680/CHU_UI_Character_2168_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage021680/CHU_UI_Character_2168_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage021680/CHU_UI_Character_2168_00_02.dds"
+      },
+      {
+        "id": 22570,
+        "data_name": "chara022570",
+        "name": "JP",
+        "works": "ストリートファイター 6",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage022570",
+        "dds0_rel_path": "ddsImage/ddsImage022570/CHU_UI_Character_2257_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage022570/CHU_UI_Character_2257_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage022570/CHU_UI_Character_2257_00_02.dds"
+      },
+      {
+        "id": 23790,
+        "data_name": "chara023790",
+        "name": "望月 穂波／劇場版プロジェクトセカイ　壊れたセカイと歌えないミク",
+        "works": "劇場版プロジェクトセカイ　壊れたセカイと歌えないミク",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage023790",
+        "dds0_rel_path": "ddsImage/ddsImage023790/CHU_UI_Character_2379_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage023790/CHU_UI_Character_2379_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage023790/CHU_UI_Character_2379_00_02.dds"
+      },
+      {
+        "id": 24830,
+        "data_name": "chara024830",
+        "name": "村野 さやか／ノヴァホワイト",
+        "works": "Link！Like！ラブライブ！",
+        "illustrator": "",
+        "dds_dir": "ddsImage/ddsImage024830",
+        "dds0_rel_path": "ddsImage/ddsImage024830/CHU_UI_Character_2483_00_00.dds",
+        "dds1_rel_path": "ddsImage/ddsImage024830/CHU_UI_Character_2483_00_01.dds",
+        "dds2_rel_path": "ddsImage/ddsImage024830/CHU_UI_Character_2483_00_02.dds"
+      }
+    ],
+    "avatar_accessories": [
+      {
+        "id": 1100001,
+        "data_name": "avatarAccessory01100001",
+        "name": "ノーマル",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory01100001/CHU_UI_Avatar_Icon_01100001.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory01100001/CHU_UI_Avatar_Tex_01100001.dds"
+      },
+      {
+        "id": 2100020,
+        "data_name": "avatarAccessory02100020",
+        "name": "Tシャツ「ゲキ！チュウマイ」",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory02100020/CHU_UI_Avatar_Icon_02100020.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory02100020/CHU_UI_Avatar_Tex_02100020.dds"
+      },
+      {
+        "id": 2100046,
+        "data_name": "avatarAccessory02100046",
+        "name": "Tシャツ「ブラン」",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory02100046/CHU_UI_Avatar_Icon_02100046.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory02100046/CHU_UI_Avatar_Tex_02100046.dds"
+      },
+      {
+        "id": 2200010,
+        "data_name": "avatarAccessory02200010",
+        "name": "おかっぱ",
+        "category": 2,
+        "icon_rel_path": "avatarAccessory/avatarAccessory02200010/CHU_UI_Avatar_Icon_02200010.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory02200010/CHU_UI_Avatar_Tex_02200010.dds"
+      },
+      {
+        "id": 2300019,
+        "data_name": "avatarAccessory02300019",
+        "name": "顔パック",
+        "category": 3,
+        "icon_rel_path": "avatarAccessory/avatarAccessory02300019/CHU_UI_Avatar_Icon_02300019.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory02300019/CHU_UI_Avatar_Tex_02300019.dds"
+      },
+      {
+        "id": 2500018,
+        "data_name": "avatarAccessory02500018",
+        "name": "バレーボール",
+        "category": 5,
+        "icon_rel_path": "avatarAccessory/avatarAccessory02500018/CHU_UI_Avatar_Icon_02500018.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory02500018/CHU_UI_Avatar_Tex_02500018.dds"
+      },
+      {
+        "id": 2700001,
+        "data_name": "avatarAccessory02700001",
+        "name": "刀",
+        "category": 7,
+        "icon_rel_path": "avatarAccessory/avatarAccessory02700001/CHU_UI_Avatar_Icon_02700001.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory02700001/CHU_UI_Avatar_Tex_02700001.dds"
+      },
+      {
+        "id": 3101301,
+        "data_name": "avatarAccessory03101301",
+        "name": "スモック(青)",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory03101301/CHU_UI_Avatar_Icon_03101301.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory03101301/CHU_UI_Avatar_Tex_03101301.dds"
+      },
+      {
+        "id": 3103401,
+        "data_name": "avatarAccessory03103401",
+        "name": "地雷系の服",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory03103401/CHU_UI_Avatar_Icon_03103401.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory03103401/CHU_UI_Avatar_Tex_03103401.dds"
+      },
+      {
+        "id": 3201001,
+        "data_name": "avatarAccessory03201001",
+        "name": "忍者の頭巾(黒)",
+        "category": 2,
+        "icon_rel_path": "avatarAccessory/avatarAccessory03201001/CHU_UI_Avatar_Icon_03201001.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory03201001/CHU_UI_Avatar_Tex_03201001.dds"
+      },
+      {
+        "id": 3203501,
+        "data_name": "avatarAccessory03203501",
+        "name": "ダンボールアーマーヘルメット",
+        "category": 2,
+        "icon_rel_path": "avatarAccessory/avatarAccessory03203501/CHU_UI_Avatar_Icon_03203501.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory03203501/CHU_UI_Avatar_Tex_03203501.dds"
+      },
+      {
+        "id": 3500801,
+        "data_name": "avatarAccessory03500801",
+        "name": "警察手帳",
+        "category": 5,
+        "icon_rel_path": "avatarAccessory/avatarAccessory03500801/CHU_UI_Avatar_Icon_03500801.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory03500801/CHU_UI_Avatar_Tex_03500801.dds"
+      },
+      {
+        "id": 3504201,
+        "data_name": "avatarAccessory03504201",
+        "name": "果物かご",
+        "category": 5,
+        "icon_rel_path": "avatarAccessory/avatarAccessory03504201/CHU_UI_Avatar_Icon_03504201.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory03504201/CHU_UI_Avatar_Tex_03504201.dds"
+      },
+      {
+        "id": 4101901,
+        "data_name": "avatarAccessory04101901",
+        "name": "海水浴の服",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04101901/CHU_UI_Avatar_Icon_04101901.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04101901/CHU_UI_Avatar_Tex_04101901.dds"
+      },
+      {
+        "id": 4103501,
+        "data_name": "avatarAccessory04103501",
+        "name": "芸術家の服",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04103501/CHU_UI_Avatar_Icon_04103501.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04103501/CHU_UI_Avatar_Tex_04103501.dds"
+      },
+      {
+        "id": 4105701,
+        "data_name": "avatarAccessory04105701",
+        "name": "無法者の服",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04105701/CHU_UI_Avatar_Icon_04105701.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04105701/CHU_UI_Avatar_Tex_04105701.dds"
+      },
+      {
+        "id": 4202002,
+        "data_name": "avatarAccessory04202002",
+        "name": "カブトムシの角",
+        "category": 2,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04202002/CHU_UI_Avatar_Icon_04202002.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04202002/CHU_UI_Avatar_Tex_04202002.dds"
+      },
+      {
+        "id": 4203202,
+        "data_name": "avatarAccessory04203202",
+        "name": "ヤシの木",
+        "category": 2,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04203202/CHU_UI_Avatar_Icon_04203202.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04203202/CHU_UI_Avatar_Tex_04203202.dds"
+      },
+      {
+        "id": 4204801,
+        "data_name": "avatarAccessory04204801",
+        "name": "蛇のかぶりもの",
+        "category": 2,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04204801/CHU_UI_Avatar_Icon_04204801.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04204801/CHU_UI_Avatar_Tex_04204801.dds"
+      },
+      {
+        "id": 4305701,
+        "data_name": "avatarAccessory04305701",
+        "name": "無法者のマスク",
+        "category": 3,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04305701/CHU_UI_Avatar_Icon_04305701.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04305701/CHU_UI_Avatar_Tex_04305701.dds"
+      },
+      {
+        "id": 4502301,
+        "data_name": "avatarAccessory04502301",
+        "name": "どんぐり",
+        "category": 5,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04502301/CHU_UI_Avatar_Icon_04502301.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04502301/CHU_UI_Avatar_Tex_04502301.dds"
+      },
+      {
+        "id": 4504002,
+        "data_name": "avatarAccessory04504002",
+        "name": "三角定規",
+        "category": 5,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04504002/CHU_UI_Avatar_Icon_04504002.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04504002/CHU_UI_Avatar_Tex_04504002.dds"
+      },
+      {
+        "id": 4505401,
+        "data_name": "avatarAccessory04505401",
+        "name": "ルーレット",
+        "category": 5,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04505401/CHU_UI_Avatar_Icon_04505401.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04505401/CHU_UI_Avatar_Tex_04505401.dds"
+      },
+      {
+        "id": 4704401,
+        "data_name": "avatarAccessory04704401",
+        "name": "カツオ",
+        "category": 7,
+        "icon_rel_path": "avatarAccessory/avatarAccessory04704401/CHU_UI_Avatar_Icon_04704401.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory04704401/CHU_UI_Avatar_Tex_04704401.dds"
+      },
+      {
+        "id": 6101501,
+        "data_name": "avatarAccessory06101501",
+        "name": "しゃまの服(おしゃま牛乳制服)",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory06101501/CHU_UI_Avatar_Icon_06101501.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory06101501/CHU_UI_Avatar_Tex_06101501.dds"
+      },
+      {
+        "id": 6104101,
+        "data_name": "avatarAccessory06104101",
+        "name": "オメガ・クィントゥスの服",
+        "category": 1,
+        "icon_rel_path": "avatarAccessory/avatarAccessory06104101/CHU_UI_Avatar_Icon_06104101.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory06104101/CHU_UI_Avatar_Tex_06104101.dds"
+      },
+      {
+        "id": 6201001,
+        "data_name": "avatarAccessory06201001",
+        "name": "葛城 華の頭",
+        "category": 2,
+        "icon_rel_path": "avatarAccessory/avatarAccessory06201001/CHU_UI_Avatar_Icon_06201001.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory06201001/CHU_UI_Avatar_Tex_06201001.dds"
+      },
+      {
+        "id": 6203601,
+        "data_name": "avatarAccessory06203601",
+        "name": "東雲 つむぎの頭(シュータードレス)",
+        "category": 2,
+        "icon_rel_path": "avatarAccessory/avatarAccessory06203601/CHU_UI_Avatar_Icon_06203601.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory06203601/CHU_UI_Avatar_Tex_06203601.dds"
+      },
+      {
+        "id": 6305501,
+        "data_name": "avatarAccessory06305501",
+        "name": "ロト・トゥエルヴの眼帯",
+        "category": 3,
+        "icon_rel_path": "avatarAccessory/avatarAccessory06305501/CHU_UI_Avatar_Icon_06305501.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory06305501/CHU_UI_Avatar_Tex_06305501.dds"
+      },
+      {
+        "id": 6504501,
+        "data_name": "avatarAccessory06504501",
+        "name": "ミカ・ドミナンスⅢの銃",
+        "category": 5,
+        "icon_rel_path": "avatarAccessory/avatarAccessory06504501/CHU_UI_Avatar_Icon_06504501.dds",
+        "texture_rel_path": "avatarAccessory/avatarAccessory06504501/CHU_UI_Avatar_Tex_06504501.dds"
+      }
+    ],
+    "stages": [
+      {
+        "id": 0,
+        "data_name": "stage000000",
+        "name": "WORLD'S END",
+        "image_rel_path": "stage/stage000000/CHU_UI_Stage_00000.dds",
+        "notes_field_file": "nf_worldsend_0001_noise.afb",
+        "base_file": "st_worldsend_0001_noise.afb"
+      },
+      {
+        "id": 7,
+        "data_name": "stage000007",
+        "name": "CHUNITHM PARADISE LOST",
+        "image_rel_path": "stage/stage000007/CHU_UI_Stage_00007.dds",
+        "notes_field_file": "nf_label_basic_0007_paradiselost.afb",
+        "base_file": "st_label_basic_0007_paradiselost.afb"
+      },
+      {
+        "id": 52,
+        "data_name": "stage000052",
+        "name": "Metaverse 【1】",
+        "image_rel_path": "stage/stage000052/CHU_UI_Stage_00052.dds",
+        "notes_field_file": "nf_label_club_0001_tron.afb",
+        "base_file": "st_label_club_0001_tron.afb"
+      },
+      {
+        "id": 59,
+        "data_name": "stage000059",
+        "name": "Genesis Of Destiny 【2】",
+        "image_rel_path": "stage/stage000059/CHU_UI_Stage_00059.dds",
+        "notes_field_file": "nf_00059.afb",
+        "base_file": "st_00059.afb"
+      },
+      {
+        "id": 510,
+        "data_name": "stage000510",
+        "name": "Linked VERSE 裏ボス",
+        "image_rel_path": "stage/stage000510/CHU_UI_Stage_00510.dds",
+        "notes_field_file": "nf_00510.afb",
+        "base_file": "st_00510.afb"
+      },
+      {
+        "id": 1007,
+        "data_name": "stage001007",
+        "name": "東方星蓮船0001_ボス",
+        "image_rel_path": "stage/stage001007/CHU_UI_Stage_01007.dds",
+        "notes_field_file": "nf_toho_seirei_0001_boss.afb",
+        "base_file": "st_toho_seirei_0001_boss.afb"
+      },
+      {
+        "id": 3501,
+        "data_name": "stage003501",
+        "name": "イロドリミドリ 【2】",
+        "image_rel_path": "stage/stage003501/CHU_UI_Stage_03501.dds",
+        "notes_field_file": "nf_irodori_0002_studio.afb",
+        "base_file": "st_irodori_0002_studio.afb"
+      },
+      {
+        "id": 5201,
+        "data_name": "stage005201",
+        "name": "ツインエンジェルBREAK0001_スロット",
+        "image_rel_path": "stage/stage005201/CHU_UI_Stage_05201.dds",
+        "notes_field_file": "nf_tabreak_0001_slot.afb",
+        "base_file": "st_tabreak_0001_slot.afb"
+      },
+      {
+        "id": 9401,
+        "data_name": "stage009401",
+        "name": "新サクラ0001_帝劇",
+        "image_rel_path": "stage/stage009401/CHU_UI_Stage_09401.dds",
+        "notes_field_file": "nf_shinsakura_0001_teigeki.afb",
+        "base_file": "st_shinsakura_0001_teigeki.afb"
+      },
+      {
+        "id": 21301,
+        "data_name": "stage021301",
+        "name": "maimai でらっくす 【1】",
+        "image_rel_path": "stage/stage021301/CHU_UI_Stage_21301.dds",
+        "notes_field_file": "nf_21301.afb",
+        "base_file": "st_21301.afb"
+      },
+      {
+        "id": 23101,
+        "data_name": "stage023101",
+        "name": "音楽的同位体プロジェクト0001_幾何学模様",
+        "image_rel_path": "stage/stage023101/CHU_UI_Stage_23101.dds",
+        "notes_field_file": "nf_23101.afb",
+        "base_file": "st_23101.afb"
+      },
+      {
+        "id": 24201,
+        "data_name": "stage024201",
+        "name": "Diverse System",
+        "image_rel_path": "stage/stage024201/CHU_UI_Stage_24201.dds",
+        "notes_field_file": "nf_24201.afb",
+        "base_file": "st_24201.afb"
+      },
+      {
+        "id": 24901,
+        "data_name": "stage024901",
+        "name": "ブルーロック",
+        "image_rel_path": "stage/stage024901/CHU_UI_Stage_24901.dds",
+        "notes_field_file": "nf_24901.afb",
+        "base_file": "st_24901.afb"
+      },
+      {
+        "id": 25701,
+        "data_name": "stage025701",
+        "name": "ワールドダイスター 夢のステラリウム",
+        "image_rel_path": "stage/stage025701/CHU_UI_Stage_25701.dds",
+        "notes_field_file": "nf_25701.afb",
+        "base_file": "st_25701.afb"
+      },
+      {
+        "id": 26401,
+        "data_name": "stage026401",
+        "name": "ゆこぴ",
+        "image_rel_path": "stage/stage026401/CHU_UI_Stage_26401.dds",
+        "notes_field_file": "nf_26401.afb",
+        "base_file": "st_26401.afb"
+      }
+    ]
+  },
+  "cosmetic_counts": {
+    "frames": 7,
+    "nameplates": 30,
+    "character_portraits": 30,
+    "avatar_accessories": 30,
+    "stages": 15
+  }
+}

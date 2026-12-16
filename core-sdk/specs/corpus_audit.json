@@ -1,0 +1,2164 @@
+{
+  "layers": {
+    "A000": {
+      "exists": true,
+      "path": "E:\\Game\\mate\\data\\A000\\data.conf",
+      "encoding": "utf-8",
+      "fields": {
+        "Version.Name": "CHUNITHM",
+        "Version.VerMajor": "2",
+        "Version.VerMinor": "50",
+        "Version.VerRelease": "0"
+      }
+    },
+    "A001": {
+      "exists": true,
+      "path": "E:\\Game\\mate\\bin\\option\\A001\\data.conf",
+      "encoding": "utf-8",
+      "fields": {
+        "Version.Name": "CHUNITHM",
+        "Version.VerMajor": "2",
+        "Version.VerMinor": "50",
+        "Version.VerRelease": "1"
+      }
+    },
+    "A900": {
+      "exists": false,
+      "path": "E:\\Game\\mate\\bin\\option\\A900\\data.conf"
+    }
+  },
+  "release_tags": {
+    "per_layer_count": {
+      "A000": 22,
+      "A001": 0,
+      "A900": 0
+    },
+    "unique_count": 22,
+    "tags_sample": [
+      {
+        "id": 0,
+        "str": "v1 1.00.00",
+        "dataName": "releaseTag000000",
+        "layer": "A000"
+      },
+      {
+        "id": 1,
+        "str": "v1 1.05.00",
+        "dataName": "releaseTag000001",
+        "layer": "A000"
+      },
+      {
+        "id": 2,
+        "str": "v1 1.10.00",
+        "dataName": "releaseTag000002",
+        "layer": "A000"
+      },
+      {
+        "id": 3,
+        "str": "v1 1.15.00",
+        "dataName": "releaseTag000003",
+        "layer": "A000"
+      },
+      {
+        "id": 4,
+        "str": "v1 1.20.00",
+        "dataName": "releaseTag000004",
+        "layer": "A000"
+      },
+      {
+        "id": 5,
+        "str": "v1 1.25.00",
+        "dataName": "releaseTag000005",
+        "layer": "A000"
+      },
+      {
+        "id": 6,
+        "str": "v1 1.30.00",
+        "dataName": "releaseTag000006",
+        "layer": "A000"
+      },
+      {
+        "id": 7,
+        "str": "v1 1.35.00",
+        "dataName": "releaseTag000007",
+        "layer": "A000"
+      },
+      {
+        "id": 8,
+        "str": "v1 1.40.00",
+        "dataName": "releaseTag000008",
+        "layer": "A000"
+      },
+      {
+        "id": 9,
+        "str": "v1 1.45.00",
+        "dataName": "releaseTag000009",
+        "layer": "A000"
+      },
+      {
+        "id": 10,
+        "str": "v1 1.50.00",
+        "dataName": "releaseTag000010",
+        "layer": "A000"
+      },
+      {
+        "id": 11,
+        "str": "v1 1.55.00",
+        "dataName": "releaseTag000011",
+        "layer": "A000"
+      },
+      {
+        "id": 12,
+        "str": "v2 2.00.00",
+        "dataName": "releaseTag000012",
+        "layer": "A000"
+      },
+      {
+        "id": 13,
+        "str": "v2 2.05.00",
+        "dataName": "releaseTag000013",
+        "layer": "A000"
+      },
+      {
+        "id": 14,
+        "str": "v2 2.10.00",
+        "dataName": "releaseTag000014",
+        "layer": "A000"
+      },
+      {
+        "id": 15,
+        "str": "v2 2.15.00",
+        "dataName": "releaseTag000015",
+        "layer": "A000"
+      },
+      {
+        "id": 16,
+        "str": "v2 2.20.00",
+        "dataName": "releaseTag000016",
+        "layer": "A000"
+      },
+      {
+        "id": 17,
+        "str": "v2 2.25.00",
+        "dataName": "releaseTag000017",
+        "layer": "A000"
+      },
+      {
+        "id": 18,
+        "str": "v2 2.30.00",
+        "dataName": "releaseTag000018",
+        "layer": "A000"
+      },
+      {
+        "id": 19,
+        "str": "v2 2.40.00",
+        "dataName": "releaseTag000019",
+        "layer": "A000"
+      }
+    ],
+    "latest_tags": [
+      {
+        "id": 12,
+        "str": "v2 2.00.00",
+        "dataName": "releaseTag000012",
+        "layer": "A000"
+      },
+      {
+        "id": 13,
+        "str": "v2 2.05.00",
+        "dataName": "releaseTag000013",
+        "layer": "A000"
+      },
+      {
+        "id": 14,
+        "str": "v2 2.10.00",
+        "dataName": "releaseTag000014",
+        "layer": "A000"
+      },
+      {
+        "id": 15,
+        "str": "v2 2.15.00",
+        "dataName": "releaseTag000015",
+        "layer": "A000"
+      },
+      {
+        "id": 16,
+        "str": "v2 2.20.00",
+        "dataName": "releaseTag000016",
+        "layer": "A000"
+      },
+      {
+        "id": 17,
+        "str": "v2 2.25.00",
+        "dataName": "releaseTag000017",
+        "layer": "A000"
+      },
+      {
+        "id": 18,
+        "str": "v2 2.30.00",
+        "dataName": "releaseTag000018",
+        "layer": "A000"
+      },
+      {
+        "id": 19,
+        "str": "v2 2.40.00",
+        "dataName": "releaseTag000019",
+        "layer": "A000"
+      },
+      {
+        "id": 20,
+        "str": "v2 2.45.00",
+        "dataName": "releaseTag000020",
+        "layer": "A000"
+      },
+      {
+        "id": 21,
+        "str": "v2 2.50.00",
+        "dataName": "releaseTag000021",
+        "layer": "A000"
+      }
+    ]
+  },
+  "music_xml": {
+    "per_layer_xml_count": {
+      "A000": 1699,
+      "A001": 35,
+      "A900": 519
+    },
+    "total_xml_scanned": 2253,
+    "merged_unique_music_count": 2246,
+    "merged_enabled_music_count": 2245,
+    "merged_disabled_music_count": 1,
+    "overridden_music_count": 7,
+    "overridden_sample": {
+      "567": [
+        "A000"
+      ],
+      "421": [
+        "A000"
+      ],
+      "763": [
+        "A000"
+      ],
+      "810": [
+        "A000"
+      ],
+      "845": [
+        "A000"
+      ],
+      "888": [
+        "A000"
+      ],
+      "1080": [
+        "A000"
+      ]
+    },
+    "enabled_charts_in_enabled_music": 8176,
+    "worlds_end_count": 1617,
+    "worlds_end_sample": [
+      {
+        "id": 285,
+        "title": "メルト",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 428,
+        "title": "Aleph-0",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 429,
+        "title": "Black Lotus",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 511,
+        "title": "サイバーサンダーサイダー",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 598,
+        "title": "Super Lovely (Heavenly Remix)",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 604,
+        "title": "ウサテイ",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 722,
+        "title": "CITRUS MONSTER",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 729,
+        "title": "サヨナラフリーウェイ",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 730,
+        "title": "Ai Nov",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      },
+      {
+        "id": 731,
+        "title": "エンジェデビ",
+        "worldsEndTagId": -1,
+        "worldsEndTagStr": "Invalid",
+        "starDifType": 1,
+        "disableFlag": false,
+        "layer": "A000"
+      }
+    ],
+    "level_constant_range": {
+      "min": 1.0,
+      "max": 16.0
+    },
+    "level_dist_by_type_id": {
+      "0": {
+        "1.00": 31,
+        "2.00": 397,
+        "3.00": 1130,
+        "4.00": 298,
+        "5.00": 65,
+        "6.00": 15,
+        "7.00": 1,
+        "7.50": 1,
+        "8.00": 1,
+        "8.50": 1
+      },
+      "1": {
+        "1.00": 2,
+        "10.00": 12,
+        "10.20": 1,
+        "10.30": 1,
+        "10.40": 2,
+        "10.50": 1,
+        "11.00": 4,
+        "11.10": 1,
+        "11.30": 1,
+        "11.60": 1,
+        "11.70": 2,
+        "11.80": 1,
+        "11.90": 2,
+        "12.00": 3,
+        "12.30": 1,
+        "12.50": 1,
+        "12.60": 1,
+        "13.00": 1,
+        "4.00": 39,
+        "5.00": 621,
+        "6.00": 694,
+        "7.00": 232,
+        "7.50": 94,
+        "8.00": 94,
+        "8.50": 48,
+        "9.00": 38,
+        "9.50": 42
+      },
+      "2": {
+        "1.00": 2,
+        "10.00": 106,
+        "10.10": 39,
+        "10.20": 33,
+        "10.30": 39,
+        "10.40": 25,
+        "10.50": 39,
+        "10.60": 12,
+        "10.70": 40,
+        "10.80": 19,
+        "10.90": 39,
+        "11.00": 37,
+        "11.10": 21,
+        "11.20": 15,
+        "11.30": 24,
+        "11.40": 21,
+        "11.50": 23,
+        "11.60": 9,
+        "11.70": 16,
+        "11.80": 15,
+        "11.90": 14,
+        "12.00": 19,
+        "12.10": 15,
+        "12.20": 13,
+        "12.30": 25,
+        "12.40": 9,
+        "12.50": 27,
+        "12.60": 13,
+        "12.70": 12,
+        "12.80": 13,
+        "12.90": 10,
+        "13.00": 14,
+        "13.10": 12,
+        "13.20": 10,
+        "13.30": 19,
+        "13.40": 18,
+        "13.50": 13,
+        "13.60": 14,
+        "13.70": 27,
+        "13.80": 20,
+        "13.90": 7,
+        "14.00": 10,
+        "14.10": 6,
+        "14.20": 4,
+        "14.30": 9,
+        "14.40": 8,
+        "14.50": 8,
+        "14.60": 1,
+        "14.70": 1,
+        "14.80": 1,
+        "14.90": 1,
+        "7.00": 3,
+        "7.20": 1,
+        "7.30": 1,
+        "7.50": 12,
+        "7.60": 1,
+        "7.70": 2,
+        "7.80": 2,
+        "7.90": 1,
+        "8.00": 145,
+        "8.10": 2,
+        "8.20": 3,
+        "8.30": 10,
+        "8.40": 9,
+        "8.50": 117,
+        "8.60": 3,
+        "8.70": 14,
+        "8.80": 8,
+        "8.90": 10,
+        "9.00": 277,
+        "9.10": 7,
+        "9.20": 7,
+        "9.30": 5,
+        "9.40": 7,
+        "9.50": 333,
+        "9.60": 6,
+        "9.70": 5,
+        "9.80": 1,
+        "9.90": 1
+      },
+      "3": {
+        "1.00": 2,
+        "10.00": 2,
+        "10.10": 2,
+        "10.30": 2,
+        "10.40": 6,
+        "10.50": 3,
+        "10.60": 3,
+        "10.70": 10,
+        "10.80": 3,
+        "10.90": 5,
+        "11.00": 15,
+        "11.10": 3,
+        "11.20": 13,
+        "11.30": 21,
+        "11.40": 28,
+        "11.50": 32,
+        "11.60": 20,
+        "11.70": 52,
+        "11.80": 36,
+        "11.90": 37,
+        "12.00": 36,
+        "12.10": 17,
+        "12.20": 37,
+        "12.30": 44,
+        "12.40": 30,
+        "12.50": 53,
+        "12.60": 43,
+        "12.70": 58,
+        "12.80": 66,
+        "12.90": 44,
+        "13.00": 74,
+        "13.10": 36,
+        "13.20": 41,
+        "13.30": 51,
+        "13.40": 38,
+        "13.50": 55,
+        "13.60": 35,
+        "13.70": 95,
+        "13.80": 66,
+        "13.90": 45,
+        "14.00": 73,
+        "14.10": 54,
+        "14.20": 52,
+        "14.30": 58,
+        "14.40": 58,
+        "14.50": 46,
+        "14.60": 35,
+        "14.70": 35,
+        "14.80": 40,
+        "14.90": 47,
+        "15.00": 45,
+        "15.10": 40,
+        "15.20": 26,
+        "15.30": 20,
+        "15.40": 13,
+        "15.50": 16,
+        "15.60": 14,
+        "15.70": 5,
+        "9.30": 1,
+        "9.40": 1,
+        "9.50": 1,
+        "9.70": 1
+      },
+      "4": {
+        "0.00": 1,
+        "12.20": 1,
+        "12.60": 1,
+        "12.70": 1,
+        "13.10": 3,
+        "13.20": 1,
+        "13.50": 4,
+        "13.60": 2,
+        "13.70": 8,
+        "13.80": 2,
+        "14.00": 9,
+        "14.10": 9,
+        "14.20": 9,
+        "14.30": 9,
+        "14.40": 3,
+        "14.50": 6,
+        "14.60": 1,
+        "14.70": 1,
+        "14.80": 5,
+        "14.90": 10,
+        "15.00": 9,
+        "15.10": 10,
+        "15.20": 2,
+        "15.30": 2,
+        "15.40": 1,
+        "15.80": 1,
+        "16.00": 1
+      },
+      "5": {
+        "0.00": 304
+      }
+    },
+    "xml_encodings": {
+      "utf-8": 2253
+    },
+    "missing_fields": {},
+    "xml_errors": []
+  },
+  "c2s": {
+    "total_c2s_scanned": 8205,
+    "encodings": {
+      "utf-8": 8205
+    },
+    "versions": {
+      "1.08.00\t1.08.00": 4020,
+      "1.11.00\t1.11.00": 1322,
+      "1.13.00\t1.13.00": 1206,
+      "1.12.00\t1.12.00": 725,
+      "1.10.01\t1.10.01": 535,
+      "1.01.00\t1.01.00": 135,
+      "1.07.00\t1.07.00": 120,
+      "1.15.00\t1.15.00": 118,
+      "0.00.00\t1.00.14": 21,
+      "1.14.00\t1.14.00": 3
+    },
+    "resolutions": {
+      "384": 8205
+    },
+    "header_directives": {
+      "VERSION": 8205,
+      "MUSIC": 8205,
+      "SEQUENCEID": 8205,
+      "DIFFICULT": 8205,
+      "LEVEL": 8205,
+      "CREATOR": 8205,
+      "BPM_DEF": 8205,
+      "MET_DEF": 8205,
+      "RESOLUTION": 8205,
+      "CLK_DEF": 8205,
+      "PROGJUDGE_BPM": 8205,
+      "PROGJUDGE_AER": 8205,
+      "TUTORIAL": 8205
+    },
+    "opcodes": {
+      "TAP": {
+        "count": 2754484,
+        "col_counts": [
+          5
+        ],
+        "sample": "TAP\t5\t0\t8\t4"
+      },
+      "SLC": {
+        "count": 2038935,
+        "col_counts": [
+          7,
+          8,
+          9
+        ],
+        "sample": "SLC\t24\t0\t6\t4\t144\t6\t4"
+      },
+      "CHR": {
+        "count": 848985,
+        "col_counts": [
+          5,
+          6
+        ],
+        "sample": "CHR\t20\t192\t2\t4\tUP"
+      },
+      "SLD": {
+        "count": 658417,
+        "col_counts": [
+          7,
+          8,
+          9
+        ],
+        "sample": "SLD\t17\t0\t0\t4\t384\t8\t4"
+      },
+      "SXC": {
+        "count": 377103,
+        "col_counts": [
+          8,
+          9,
+          10
+        ],
+        "sample": "SXC\t37\t0\t0\t6\t4\t2\t6\tSLD\tBS"
+      },
+      "AIR": {
+        "count": 367639,
+        "col_counts": [
+          6,
+          7
+        ],
+        "sample": "AIR\t12\t192\t0\t4\tHLD"
+      },
+      "HLD": {
+        "count": 331179,
+        "col_counts": [
+          6
+        ],
+        "sample": "HLD\t12\t0\t0\t4\t192"
+      },
+      "ALD": {
+        "count": 212041,
+        "col_counts": [
+          11,
+          12,
+          13
+        ],
+        "sample": "ALD\t5\t0\t8\t2\t0\t1.0\t768\t9\t2\t1.0\tCYN"
+      },
+      "FLK": {
+        "count": 207454,
+        "col_counts": [
+          6
+        ],
+        "sample": "FLK\t6\t96\t4\t4\tL"
+      },
+      "AHD": {
+        "count": 179027,
+        "col_counts": [
+          7,
+          8
+        ],
+        "sample": "AHD\t41\t192\t12\t4\tHLD\t384"
+      },
+      "ASC": {
+        "count": 176532,
+        "col_counts": [
+          12
+        ],
+        "sample": "ASC\t73\t0\t12\t4\tCHR\t5.0\t9\t12\t4\t6.0\tDEF"
+      },
+      "SXD": {
+        "count": 119258,
+        "col_counts": [
+          8,
+          9,
+          10
+        ],
+        "sample": "SXD\t17\t0\t14\t2\t336\t8\t8\tSLD\tDW"
+      },
+      "AUR": {
+        "count": 71332,
+        "col_counts": [
+          6,
+          7
+        ],
+        "sample": "AUR\t57\t96\t6\t6\tTAP\tDEF"
+      },
+      "AUL": {
+        "count": 65961,
+        "col_counts": [
+          6,
+          7
+        ],
+        "sample": "AUL\t57\t0\t10\t6\tCHR\tDEF"
+      },
+      "MNE": {
+        "count": 51338,
+        "col_counts": [
+          5
+        ],
+        "sample": "MNE\t1\t0\t4\t2"
+      },
+      "ASD": {
+        "count": 47806,
+        "col_counts": [
+          12
+        ],
+        "sample": "ASD\t85\t0\t12\t4\tCHR\t5.0\t96\t10\t4\t5.0\tDEF"
+      },
+      "HXD": {
+        "count": 42449,
+        "col_counts": [
+          6,
+          7
+        ],
+        "sample": "HXD\t53\t0\t0\t4\t48\tUP"
+      },
+      "ADL": {
+        "count": 28576,
+        "col_counts": [
+          6,
+          7
+        ],
+        "sample": "ADL\t73\t96\t12\t4\tTAP\tDEF"
+      },
+      "ADR": {
+        "count": 28323,
+        "col_counts": [
+          6,
+          7
+        ],
+        "sample": "ADR\t75\t96\t0\t4\tTAP\tDEF"
+      },
+      "ADW": {
+        "count": 26856,
+        "col_counts": [
+          6,
+          7
+        ],
+        "sample": "ADW\t11\t0\t6\t4\tCHR\tDEF"
+      },
+      "BPM": {
+        "count": 26347,
+        "col_counts": [
+          4
+        ],
+        "sample": "BPM\t0\t0\t170.000"
+      },
+      "MET": {
+        "count": 21134,
+        "col_counts": [
+          5
+        ],
+        "sample": "MET\t0\t0\t4\t4"
+      },
+      "SFL": {
+        "count": 12105,
+        "col_counts": [
+          5
+        ],
+        "sample": "SFL\t134\t192\t120\t0.000000"
+      },
+      "T_REC_TAP": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_TAP\t192"
+      },
+      "T_REC_CHR": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_CHR\t11"
+      },
+      "T_REC_FLK": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_FLK\t0"
+      },
+      "T_REC_HLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_HLD\t8"
+      },
+      "T_REC_SLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_SLD\t8"
+      },
+      "T_REC_AIR": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_AIR\t2"
+      },
+      "T_REC_AHD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_AHD\t6"
+      },
+      "T_REC_ALL": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_ALL\t227"
+      },
+      "T_NOTE_TAP": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_TAP\t192"
+      },
+      "T_NOTE_CHR": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_CHR\t11"
+      },
+      "T_NOTE_FLK": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_FLK\t0"
+      },
+      "T_NOTE_HLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_HLD\t8"
+      },
+      "T_NOTE_SLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_SLD\t8"
+      },
+      "T_NOTE_AIR": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_AIR\t2"
+      },
+      "T_NOTE_AHD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_AHD\t6"
+      },
+      "T_NOTE_ALL": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_ALL\t227"
+      },
+      "T_NUM_TAP": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_TAP\t208"
+      },
+      "T_NUM_CHR": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_CHR\t11"
+      },
+      "T_NUM_FLK": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_FLK\t0"
+      },
+      "T_NUM_HLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_HLD\t8"
+      },
+      "T_NUM_SLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_SLD\t8"
+      },
+      "T_NUM_AIR": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_AIR\t8"
+      },
+      "T_NUM_AHD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_AHD\t6"
+      },
+      "T_NUM_AAC": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_AAC\t6"
+      },
+      "T_LEN_HLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_LEN_HLD\t5640"
+      },
+      "T_LEN_SLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_LEN_SLD\t8464"
+      },
+      "T_LEN_AHD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_LEN_AHD\t7054"
+      },
+      "T_LEN_ALL": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_LEN_ALL\t21158"
+      },
+      "T_JUDGE_TAP": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_JUDGE_TAP\t219"
+      },
+      "T_JUDGE_HLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_JUDGE_HLD\t24"
+      },
+      "T_JUDGE_SLD": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_JUDGE_SLD\t48"
+      },
+      "T_JUDGE_AIR": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_JUDGE_AIR\t42"
+      },
+      "T_JUDGE_FLK": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_JUDGE_FLK\t0"
+      },
+      "T_JUDGE_ALL": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_JUDGE_ALL\t333"
+      },
+      "T_FIRST_MSEC": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_FIRST_MSEC\t7058"
+      },
+      "T_FIRST_RES": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_FIRST_RES\t1920"
+      },
+      "T_FINAL_MSEC": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_FINAL_MSEC\t125647"
+      },
+      "T_FINAL_RES": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_FINAL_RES\t34176"
+      },
+      "T_PROG_00": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_00\t12"
+      },
+      "T_PROG_05": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_05\t18"
+      },
+      "T_PROG_10": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_10\t15"
+      },
+      "T_PROG_15": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_15\t24"
+      },
+      "T_PROG_20": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_20\t17"
+      },
+      "T_PROG_25": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_25\t15"
+      },
+      "T_PROG_30": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_30\t17"
+      },
+      "T_PROG_35": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_35\t15"
+      },
+      "T_PROG_40": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_40\t16"
+      },
+      "T_PROG_45": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_45\t21"
+      },
+      "T_PROG_50": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_50\t12"
+      },
+      "T_PROG_55": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_55\t15"
+      },
+      "T_PROG_60": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_60\t14"
+      },
+      "T_PROG_65": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_65\t16"
+      },
+      "T_PROG_70": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_70\t12"
+      },
+      "T_PROG_75": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_75\t21"
+      },
+      "T_PROG_80": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_80\t18"
+      },
+      "T_PROG_85": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_85\t18"
+      },
+      "T_PROG_90": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_90\t16"
+      },
+      "T_PROG_95": {
+        "count": 8205,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_PROG_95\t21"
+      },
+      "T_REC_MNE": {
+        "count": 8184,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_REC_MNE\t0"
+      },
+      "T_NOTE_MNE": {
+        "count": 8184,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NOTE_MNE\t0"
+      },
+      "T_NUM_MNE": {
+        "count": 8184,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_NUM_MNE\t0"
+      },
+      "T_CHRTYPE_UP": {
+        "count": 8049,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_CHRTYPE_UP\t11"
+      },
+      "T_CHRTYPE_DW": {
+        "count": 8049,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_CHRTYPE_DW\t0"
+      },
+      "T_CHRTYPE_CE": {
+        "count": 8049,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_CHRTYPE_CE\t0"
+      },
+      "SLP": {
+        "count": 4597,
+        "col_counts": [
+          6
+        ],
+        "sample": "SLP\t18\t0\t624\t0.000000\t1"
+      },
+      "AHX": {
+        "count": 3386,
+        "col_counts": [
+          8
+        ],
+        "sample": "AHX\t59\t0\t4\t4\tCHR\t96\tDEF"
+      },
+      "T_CHRTYPE_RC": {
+        "count": 3374,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_CHRTYPE_RC\t8"
+      },
+      "T_CHRTYPE_LC": {
+        "count": 3374,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_CHRTYPE_LC\t8"
+      },
+      "T_CHRTYPE_RS": {
+        "count": 3374,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_CHRTYPE_RS\t12"
+      },
+      "T_CHRTYPE_LS": {
+        "count": 3374,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_CHRTYPE_LS\t12"
+      },
+      "T_CHRTYPE_BS": {
+        "count": 3374,
+        "col_counts": [
+          2
+        ],
+        "sample": "T_CHRTYPE_BS\t20"
+      },
+      "DCM": {
+        "count": 2788,
+        "col_counts": [
+          5
+        ],
+        "sample": "DCM\t19\t98\t2\t2.000000"
+      },
+      "SLA": {
+        "count": 1451,
+        "col_counts": [
+          7
+        ],
+        "sample": "SLA\t2\t0\t15\t1\t28368\t1"
+      },
+      "STP": {
+        "count": 1187,
+        "col_counts": [
+          4
+        ],
+        "sample": "STP\t2\t288\t72"
+      },
+      "CLK": {
+        "count": 499,
+        "col_counts": [
+          3
+        ],
+        "sample": "CLK\t0\t0"
+      }
+    },
+    "complex_tempo_top15": [
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8086\\8086_04.c2s",
+        "active_in_merged": true,
+        "music_id": 8086,
+        "title": "Blue Noise",
+        "diff": "WorldsEnd",
+        "score": 2871,
+        "BPM": 1,
+        "MET": 3,
+        "SFL": 1432,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 560
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8257\\8257_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8257,
+        "title": "Satellite System ft.Diana Chiaki",
+        "diff": "WorldsEnd",
+        "score": 1323,
+        "BPM": 1,
+        "MET": 1,
+        "SFL": 660,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 994
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8206\\8206_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8206,
+        "title": "恋はりんりん☆あーりんベル",
+        "diff": "WorldsEnd",
+        "score": 1010,
+        "BPM": 18,
+        "MET": 3,
+        "SFL": 493,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 5580
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8070\\8070_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8070,
+        "title": "Paqqin",
+        "diff": "WorldsEnd",
+        "score": 959,
+        "BPM": 1,
+        "MET": 1,
+        "SFL": 478,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 1235
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8094\\8094_04.c2s",
+        "active_in_merged": true,
+        "music_id": 8094,
+        "title": "Starlight Dance Floor",
+        "diff": "WorldsEnd",
+        "score": 905,
+        "BPM": 1,
+        "MET": 4,
+        "SFL": 448,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 1236
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8135\\8135_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8135,
+        "title": "WARNING×WARNING×WARNING",
+        "diff": "WorldsEnd",
+        "score": 833,
+        "BPM": 1,
+        "MET": 1,
+        "SFL": 0,
+        "DCM": 415,
+        "DCS": 0,
+        "notes": 5197
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8144\\8144_04.c2s",
+        "active_in_merged": true,
+        "music_id": 8144,
+        "title": "裏表ラバーズ",
+        "diff": "ID_05",
+        "score": 771,
+        "BPM": 1,
+        "MET": 1,
+        "SFL": 0,
+        "DCM": 384,
+        "DCS": 0,
+        "notes": 1015
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8236\\8236_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8236,
+        "title": "Elemental Ethnic",
+        "diff": "WorldsEnd",
+        "score": 741,
+        "BPM": 1,
+        "MET": 1,
+        "SFL": 369,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 1315
+      },
+      {
+        "path": "E:\\Game\\mate\\data\\A000\\music\\music8283\\8283_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8283,
+        "title": "強風オールバック",
+        "diff": "WorldsEnd",
+        "score": 694,
+        "BPM": 22,
+        "MET": 1,
+        "SFL": 335,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 1225
+      },
+      {
+        "path": "E:\\Game\\mate\\data\\A000\\music\\music8110\\8110_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8110,
+        "title": "AMAZING MIGHTYYYY!!!!",
+        "diff": "WorldsEnd",
+        "score": 655,
+        "BPM": 1,
+        "MET": 5,
+        "SFL": 322,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 1509
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8127\\8127_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8127,
+        "title": "Devastating Blaster",
+        "diff": "WorldsEnd",
+        "score": 619,
+        "BPM": 1,
+        "MET": 1,
+        "SFL": 308,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 1363
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8221\\8221_05.c2s",
+        "active_in_merged": true,
+        "music_id": 8221,
+        "title": "もってけ!セーラーふく",
+        "diff": "WorldsEnd",
+        "score": 589,
+        "BPM": 1,
+        "MET": 1,
+        "SFL": 293,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 2075
+      },
+      {
+        "path": "E:\\Game\\mate\\data\\A000\\music\\music0428\\0428_04.c2s",
+        "active_in_merged": true,
+        "music_id": 428,
+        "title": "Aleph-0",
+        "diff": "Ultima",
+        "score": 583,
+        "BPM": 155,
+        "MET": 38,
+        "SFL": 176,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 1236
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8067\\8067_04.c2s",
+        "active_in_merged": true,
+        "music_id": 8067,
+        "title": "DRAGONLADY",
+        "diff": "WorldsEnd",
+        "score": 560,
+        "BPM": 30,
+        "MET": 4,
+        "SFL": 261,
+        "DCM": 0,
+        "DCS": 0,
+        "notes": 1435
+      },
+      {
+        "path": "E:\\Game\\mate\\bin\\option\\A900\\music\\music8162\\8162_04.c2s",
+        "active_in_merged": true,
+        "music_id": 8162,
+        "title": "卑怯戦隊うろたんだー",
+        "diff": "WorldsEnd",
+        "score": 541,
+        "BPM": 1,
+        "MET": 3,
+        "SFL": 0,
+        "DCM": 267,
+        "DCS": 0,
+        "notes": 2399
+      }
+    ],
+    "anomalies": {
+      "empty_lines_files": 8205,
+      "trailing_whitespace_lines": 3,
+      "unexpected_lines_count": 0,
+      "unexpected_lines_sample": [],
+      "decode_errors_count": 0
+    }
+  },
+  "dds": {
+    "jackets_checked": 2246,
+    "jackets_missing_count": 0,
+    "jackets_missing_sample": [],
+    "jackets_errors": [],
+    "jacket_formats": {
+      "DXT1": 2238,
+      "UNCOMPRESSED_RGB_16bit": 7,
+      "DXT5": 1
+    },
+    "jacket_dimensions": {
+      "300x300": 2246
+    },
+    "jacket_mipmap_counts": {
+      "0": 1721,
+      "1": 523,
+      "9": 2
+    },
+    "ddsImage_sampled_count": 300,
+    "ddsImage_formats": {
+      "DXT5": 300
+    },
+    "ddsImage_dimensions_top15": {
+      "1080x1080": 100,
+      "512x512": 100,
+      "128x128": 100
+    }
+  },
+  "cue_files": {
+    "per_layer_xml_count": {
+      "A000": 1708,
+      "A001": 28,
+      "A900": 292
+    },
+    "merged_unique_cue_count": 2023,
+    "audio_extensions": {
+      ".acb": 2023,
+      ".awb": 2023
+    },
+    "audio_magic_headers": {
+      "@UTF (CRI ACB)": 2023,
+      "AFS2 (CRI AWB)": 2023
+    },
+    "missing_audio_files": 0
+  },
+  "configs": {
+    "chusan_trans": {
+      "exists": true,
+      "encoding": "utf-8",
+      "non_empty_lines": 67,
+      "delimiter": "|"
+    },
+    "JudgeTiming_ini": {
+      "exists": true,
+      "encoding": "utf-8",
+      "section_count": 51,
+      "sections": {
+        "TAP.EASY": [
+          "CUT",
+          "MINIMALIZE",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_FIX",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_FIX",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "TAP.HARD": [
+          "CUT",
+          "MINIMALIZE",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_FIX",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_FIX",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "EXT.EASY": [
+          "CUT",
+          "MINIMALIZE",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_FIX",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_FIX",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "EXT.HARD": [
+          "CUT",
+          "MINIMALIZE",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_FIX",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_FIX",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "KEEP": [
+          "OFFSET",
+          "SEOFFSET",
+          "KEEP_JHV",
+          "KEEP_JCR",
+          "KEEP_JUS",
+          "KEEP_ATK"
+        ],
+        "MINE": [
+          "OFFSET",
+          "IN",
+          "OUT",
+          "NG",
+          "CUT",
+          "MINIMALIZE",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "FAST_FIX",
+          "LATE_FIX",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "SLIDE.16": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.15": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.14": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.13": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.12": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.11": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.10": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.09": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.08": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.07": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.06": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.05": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.04": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.03": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.02": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "SLIDE.01": [
+          "WIDTH",
+          "TRIG_FAST",
+          "AREA_FAST",
+          "AREA_LATE",
+          "TRIG_LATE"
+        ],
+        "AIR": [
+          "OFFSET",
+          "DIS_LOG",
+          "DIS_LIMIT"
+        ],
+        "AIRHOLD": [
+          "OFFSET",
+          "HEIGHT_UP",
+          "HEIGHT_DOWN",
+          "KEEP_JHV",
+          "KEEP_JCR",
+          "KEEP_JUS",
+          "KEEP_ATK"
+        ],
+        "AIR.KEEPUP": [
+          "OFFSET",
+          "LOG",
+          "HEIGHT_ABS",
+          "HEIGHT_UP",
+          "HEIGHT_DOWN",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "AIR.KEEPDOWN": [
+          "OFFSET",
+          "LOG",
+          "HEIGHT_ABS",
+          "HEIGHT_UP",
+          "HEIGHT_DOWN",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "AIR.TAPUP": [
+          "OFFSET",
+          "LOG",
+          "HEIGHT_ABS",
+          "HEIGHT_UP",
+          "HEIGHT_DOWN",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "AIR.TAPDOWN": [
+          "OFFSET",
+          "LOG",
+          "HEIGHT_ABS",
+          "HEIGHT_UP",
+          "HEIGHT_DOWN",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "AIR.FLICKUP": [
+          "OFFSET",
+          "LOG",
+          "HEIGHT_ABS",
+          "HEIGHT_UP",
+          "HEIGHT_DOWN",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "AIR.FLICKDOWN": [
+          "OFFSET",
+          "LOG",
+          "HEIGHT_ABS",
+          "HEIGHT_UP",
+          "HEIGHT_DOWN",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "AIR.ACTION": [
+          "OFFSET",
+          "LOG",
+          "HEIGHT_ABS",
+          "HEIGHT_UP",
+          "HEIGHT_DOWN",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "FLICK.TAP": [
+          "CUT",
+          "MINIMALIZE",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_FIX",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_FIX",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "FLICK.SLASH": [
+          "CUT",
+          "MINIMALIZE",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_FIX",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_FIX",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "FLICK.16": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.15": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.14": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.13": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.12": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.11": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.10": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.09": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.08": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.07": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.06": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.05": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.04": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.03": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.02": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "FLICK.01": [
+          "WIDTH",
+          "WIDTH_MOVE"
+        ],
+        "AIR.LADDER": [
+          "OFFSET",
+          "FAST_MIS",
+          "FAST_ATK",
+          "FAST_JUS",
+          "FAST_JCR",
+          "FAST_JHV",
+          "LATE_JHV",
+          "LATE_JCR",
+          "LATE_JUS",
+          "LATE_ATK",
+          "LATE_MIS"
+        ],
+        "OFFSET": [
+          "MUSIC",
+          "DRAW",
+          "JUDGE",
+          "ANSWER",
+          "AUTOPLAY"
+        ]
+      }
+    },
+    "segatools_ini": {
+      "exists": true,
+      "encoding": "utf-8",
+      "section_count": 13,
+      "sections": {
+        "vfs": [
+          "amfs",
+          "option",
+          "appdata"
+        ],
+        "dns": [
+          "default",
+          "AimeDB"
+        ],
+        "netenv": [
+          "enable"
+        ],
+        "keychip": [
+          "id",
+          "subnet"
+        ],
+        "gpio": [
+          "dipsw1",
+          "dipsw2",
+          "dipsw3"
+        ],
+        "gfx": [
+          "windowed",
+          "framed",
+          "monitor"
+        ],
+        "chuniio": [
+          "path"
+        ],
+        "aime": [
+          "enable"
+        ],
+        "zhousensor": [
+          "real_aime",
+          "real_led"
+        ],
+        "led": [
+          "enable"
+        ],
+        "io3": [
+          "test",
+          "service",
+          "coin",
+          "ir",
+          "ir6",
+          "ir5",
+          "ir4",
+          "ir3",
+          "ir2",
+          "ir1"
+        ],
+        "ir": [
+          "ir6",
+          "ir5",
+          "ir4",
+          "ir3",
+          "ir2",
+          "ir1"
+        ],
+        "slider": [
+          "cell32",
+          "cell30",
+          "cell28",
+          "cell26",
+          "cell24",
+          "cell22",
+          "cell20",
+          "cell18",
+          "cell16",
+          "cell14",
+          "cell12",
+          "cell10",
+          "cell8",
+          "cell6",
+          "cell4",
+          "cell2",
+          "cell31",
+          "cell29",
+          "cell27",
+          "cell25",
+          "cell23",
+          "cell21",
+          "cell19",
+          "cell17",
+          "cell15",
+          "cell13",
+          "cell11",
+          "cell9",
+          "cell7",
+          "cell5",
+          "cell3",
+          "cell1"
+        ]
+      }
+    },
+    "felica_txt": {
+      "exists": true,
+      "encoding": "utf-8",
+      "line_count": 1,
+      "line_lengths": [
+        16
+      ],
+      "format": "hex_access_code_redacted"
+    }
+  }
+}

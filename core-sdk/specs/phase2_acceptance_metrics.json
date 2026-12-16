@@ -1,0 +1,239 @@
+{
+  "timestamp_utc": "2026-12-16T01:53:53Z",
+  "dll_path": "E:\\ChuniPort\\dist\\win-x64\\chuni_core.dll",
+  "chupack_path": "E:\\ChuniPort\\RELEASE\\ChuniMate-Authentic-40Songs.chupack",
+  "all_gates_passed": true,
+  "gates": {
+    "gate_1_ui_atlas_and_kit": {
+      "passed": true,
+      "srd_project_count": 91,
+      "header_file_count": 91,
+      "dds_texture_count": 359,
+      "total_srd_crop_entries": 30050,
+      "presets_verified": [
+        "advertise_title",
+        "player_data",
+        "playing",
+        "result",
+        "select",
+        "time",
+        "transition"
+      ],
+      "arcade_manifest_sprites": 157,
+      "surfride_manifest_sprites": 144,
+      "total_pngs_verified": 301,
+      "total_png_bytes": 7698055,
+      "min_pixel_std": 15.3327
+    },
+    "gate_2_ffi_decode_image": {
+      "passed": true,
+      "desktop_decoded_counts": {
+        "srd": 6,
+        "svo": 2,
+        "afb": 2,
+        "uvc": 2,
+        "arcade": 39
+      },
+      "mobile_chupack_decoded_counts": {
+        "srd": 6,
+        "arcade": 39
+      },
+      "desktop_samples": {
+        "srd": [
+          {
+            "uri": "sprite://srd/CHU_UI_Advertise_00_v250/C_CHUNITHM",
+            "w": 489,
+            "h": 88,
+            "bytes": 172128,
+            "nonzero_alpha_px": 36001,
+            "rgb_std": 57.38
+          },
+          {
+            "uri": "sprite://srd/CHU_UI_Select_musicbox_00/0",
+            "w": 34,
+            "h": 600,
+            "bytes": 81600,
+            "nonzero_alpha_px": 17059,
+            "rgb_std": 106.33
+          }
+        ],
+        "svo": [
+          {
+            "uri": "sprite://svo/ntt_tap_04/0",
+            "w": 256,
+            "h": 128,
+            "bytes": 131072,
+            "nonzero_alpha_px": 30116,
+            "rgb_std": 98.0
+          },
+          {
+            "uri": "sprite://svo/ntt_airup_04/mesh",
+            "w": 256,
+            "h": 256,
+            "bytes": 262144,
+            "nonzero_alpha_px": 36268,
+            "rgb_std": 123.0
+          }
+        ],
+        "afb": [
+          {
+            "uri": "sprite://afb/CHU_EF_Tap_text_v10/chu_ef_textset",
+            "w": 512,
+            "h": 512,
+            "bytes": 1048576,
+            "nonzero_alpha_px": 145731,
+            "rgb_std": 74.08
+          },
+          {
+            "uri": "sprite://afb/chu_count_combo/chu_count_number_combo_v110",
+            "w": 2048,
+            "h": 128,
+            "bytes": 1048576,
+            "nonzero_alpha_px": 87357,
+            "rgb_std": 35.12
+          }
+        ],
+        "uvc": [
+          {
+            "uri": "sprite://uvc/chu_mark_number_v10/7",
+            "w": 204,
+            "h": 128,
+            "bytes": 104448,
+            "nonzero_alpha_px": 6739,
+            "rgb_std": 27.47
+          },
+          {
+            "uri": "sprite://uvc/ntt_dmg/4:0",
+            "w": 256,
+            "h": 128,
+            "bytes": 131072,
+            "nonzero_alpha_px": 8560,
+            "rgb_std": 89.67
+          }
+        ],
+        "arcade": [
+          {
+            "uri": "sprite://arcade/note/tap",
+            "w": 256,
+            "h": 128,
+            "bytes": 131072,
+            "nonzero_alpha_px": 30116,
+            "rgb_std": 98.0
+          },
+          {
+            "uri": "sprite://arcade/note/extap",
+            "w": 256,
+            "h": 128,
+            "bytes": 131072,
+            "nonzero_alpha_px": 30116,
+            "rgb_std": 92.85
+          },
+          {
+            "uri": "sprite://arcade/note/flick",
+            "w": 256,
+            "h": 128,
+            "bytes": 131072,
+            "nonzero_alpha_px": 30110,
+            "rgb_std": 88.43
+          }
+        ]
+      }
+    },
+    "gate_3_audio_kit": {
+      "passed": true,
+      "chu_h_entries": 941,
+      "fallback_synth_count": 0,
+      "wav_count": 38,
+      "ogg_count": 38,
+      "min_wav_peak": 6813.0,
+      "min_wav_rms": 588.48,
+      "required_slots_present": [
+        "bgm_result",
+        "bgm_select_loop",
+        "bgm_title",
+        "se_cancel",
+        "se_confirm",
+        "se_diff_change",
+        "se_gate_close",
+        "se_gate_open",
+        "se_scroll",
+        "se_tap",
+        "voice_all_justice",
+        "voice_countdown_3",
+        "voice_full_combo",
+        "voice_title_call"
+      ]
+    },
+    "gate_4_catalog_and_symbols": {
+      "passed": true,
+      "catalog_counts": {
+        "songs": 1699,
+        "characters": 3170,
+        "nameplates": 838,
+        "frames": 7,
+        "trophies": 7971,
+        "avatars": 805,
+        "stages": 115,
+        "ui_scenes": 91
+      },
+      "binaries_verified_17_of_17": [
+        "win_x64",
+        "android_arm64",
+        "android_x86_64"
+      ]
+    },
+    "gate_5_mobile_symphonia_40songs": {
+      "passed": true,
+      "packer_verify_ok": true,
+      "packer_verified_files": 1649,
+      "songs_transcoded": 40,
+      "min_song_duration_sec": 108.188,
+      "max_song_duration_sec": 177.951,
+      "min_song_peak": 32767.0,
+      "min_song_rms": 7381.3,
+      "min_song_dynamic_cv": 0.1676,
+      "previews_verified": [
+        {
+          "duration_sec": 20.015,
+          "peak": 32767.0,
+          "rms": 9002.21,
+          "dynamic_cv": 0.1112,
+          "cue_id": 100000003
+        },
+        {
+          "duration_sec": 20.017,
+          "peak": 32767.0,
+          "rms": 8209.68,
+          "dynamic_cv": 0.1003,
+          "cue_id": 100000018
+        }
+      ],
+      "system_neg_cues_verified": [
+        {
+          "duration_sec": 39.205,
+          "peak": 32767.0,
+          "rms": 6559.85,
+          "dynamic_cv": 0.2206,
+          "slot": "bgm_title",
+          "neg_cue_id": -1058
+        },
+        {
+          "duration_sec": 4.801,
+          "peak": 32767.0,
+          "rms": 3838.13,
+          "dynamic_cv": 0.6609,
+          "slot": "se_gate_open",
+          "neg_cue_id": -969
+        },
+        {
+          "duration_sec": 0.977,
+          "peak": 32767.0,
+          "rms": 9718.52,
+          "dynamic_cv": 0.0,
+          "slot": "voice_title_call",
+          "neg_cue_id": -122
+        }
+      ]
+    }
+  }
+}

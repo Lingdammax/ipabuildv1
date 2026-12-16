@@ -1,0 +1,128 @@
+{
+  "dll_path": "E:\\ChuniPort\\dist\\win-x64\\chuni_core.dll",
+  "a000_only_music_count": 1699,
+  "full_mount_sec": 0.877,
+  "full_version_info": {
+    "effective_version": {
+      "name": "CHUNITHM",
+      "major": 2,
+      "minor": 50,
+      "release": 1
+    },
+    "layers": [
+      {
+        "id": "A000",
+        "priority": 0,
+        "root_path": "E:/Game/mate/data/A000",
+        "source_kind": "base",
+        "version": {
+          "name": "CHUNITHM",
+          "major": 2,
+          "minor": 50,
+          "release": 0
+        },
+        "file_count": 47101
+      },
+      {
+        "id": "A001",
+        "priority": 1000,
+        "root_path": "E:/Game/mate/bin/option/A001",
+        "source_kind": "option",
+        "version": {
+          "name": "CHUNITHM",
+          "major": 2,
+          "minor": 50,
+          "release": 1
+        },
+        "file_count": 1602
+      },
+      {
+        "id": "A900",
+        "priority": 1001,
+        "root_path": "E:/Game/mate/bin/option/A900",
+        "source_kind": "option",
+        "version": null,
+        "file_count": 4268
+      }
+    ],
+    "music_count": 2245,
+    "cue_count": 2023,
+    "release_tag_count": 22,
+    "translation_count": 65,
+    "catalog_mode": "free_practice_all"
+  },
+  "catalog_count": 2245,
+  "decimal_non_zero_charts": 3314,
+  "translated_music_entries": 26,
+  "charts": {
+    "total_enabled": 8176,
+    "passed": 8176,
+    "failed": 0,
+    "pass_rate_pct": 100.0,
+    "elapsed_sec": 40.876,
+    "failures_sample": []
+  },
+  "images": {
+    "total_tested": 63,
+    "passed": 63,
+    "failed": 0,
+    "failures": []
+  },
+  "audio": {
+    "total_tested": 5,
+    "passed": 5,
+    "failed": 0,
+    "details": [
+      {
+        "cue_id": 3,
+        "wav_bytes": 24679896
+      },
+      {
+        "cue_id": 5,
+        "wav_bytes": 28066836
+      },
+      {
+        "cue_id": 6,
+        "wav_bytes": 21564576
+      },
+      {
+        "cue_id": 7,
+        "wav_bytes": 27312044
+      },
+      {
+        "cue_id": 9,
+        "wav_bytes": 25140024
+      }
+    ],
+    "failures": []
+  },
+  "sfx_audio": {
+    "total_tested": 3,
+    "passed": 3,
+    "failed": 0,
+    "details": [
+      {
+        "cue_id": -1,
+        "wav_bytes": 120012
+      },
+      {
+        "cue_id": -2,
+        "wav_bytes": 594552
+      },
+      {
+        "cue_id": -3,
+        "wav_bytes": 345692
+      }
+    ],
+    "failures": []
+  },
+  "session_replay": {
+    "music_id": 3,
+    "diff_idx": 0,
+    "total_notes": 333,
+    "score": 160750,
+    "rank": "D",
+    "single_rating": 0.0
+  },
+  "total_elapsed_sec": 46.459
+}

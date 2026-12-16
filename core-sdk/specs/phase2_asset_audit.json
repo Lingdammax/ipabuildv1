@@ -1,0 +1,3438 @@
+{
+  "corpus_roots": {
+    "A000": "E:/Game/mate/data/A000",
+    "option_dir_contents": [],
+    "sound": "E:/Game/mate/data/sound",
+    "svo": "E:/Game/mate/data/svo"
+  },
+  "ddsImage": {
+    "directory_count": 3170,
+    "total_dds_files": 9510,
+    "xml_tags": [
+      "DDSImageData",
+      "DDSImageData/dataName",
+      "DDSImageData/ddsFile0",
+      "DDSImageData/ddsFile0/path",
+      "DDSImageData/ddsFile1",
+      "DDSImageData/ddsFile1/path",
+      "DDSImageData/ddsFile2",
+      "DDSImageData/ddsFile2/path",
+      "DDSImageData/name",
+      "DDSImageData/name/data",
+      "DDSImageData/name/id",
+      "DDSImageData/name/str",
+      "DDSImageData/netOpenName",
+      "DDSImageData/netOpenName/data",
+      "DDSImageData/netOpenName/id",
+      "DDSImageData/netOpenName/str"
+    ],
+    "samples": [
+      {
+        "dataName": "ddsImage000000",
+        "name": {
+          "id": "0",
+          "str": "chara0000_00",
+          "data": ""
+        },
+        "ddsFile0": {
+          "path": "CHU_UI_Character_0000_00_00.dds"
+        },
+        "ddsFile1": {
+          "path": "CHU_UI_Character_0000_00_01.dds"
+        },
+        "ddsFile2": {
+          "path": "CHU_UI_Character_0000_00_02.dds"
+        },
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "_dir": "ddsImage000000",
+        "_dds_files": [
+          "CHU_UI_Character_0000_00_00.dds",
+          "CHU_UI_Character_0000_00_01.dds",
+          "CHU_UI_Character_0000_00_02.dds"
+        ]
+      },
+      {
+        "dataName": "ddsImage000010",
+        "name": {
+          "id": "10",
+          "str": "chara0001_00",
+          "data": ""
+        },
+        "ddsFile0": {
+          "path": "CHU_UI_Character_0001_00_00.dds"
+        },
+        "ddsFile1": {
+          "path": "CHU_UI_Character_0001_00_01.dds"
+        },
+        "ddsFile2": {
+          "path": "CHU_UI_Character_0001_00_02.dds"
+        },
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "_dir": "ddsImage000010",
+        "_dds_files": [
+          "CHU_UI_Character_0001_00_00.dds",
+          "CHU_UI_Character_0001_00_01.dds",
+          "CHU_UI_Character_0001_00_02.dds"
+        ]
+      },
+      {
+        "dataName": "ddsImage000011",
+        "name": {
+          "id": "11",
+          "str": "chara0001_01",
+          "data": ""
+        },
+        "ddsFile0": {
+          "path": "CHU_UI_Character_0001_01_00.dds"
+        },
+        "ddsFile1": {
+          "path": "CHU_UI_Character_0001_01_01.dds"
+        },
+        "ddsFile2": {
+          "path": "CHU_UI_Character_0001_01_02.dds"
+        },
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "_dir": "ddsImage000011",
+        "_dds_files": [
+          "CHU_UI_Character_0001_01_00.dds",
+          "CHU_UI_Character_0001_01_01.dds",
+          "CHU_UI_Character_0001_01_02.dds"
+        ]
+      }
+    ]
+  },
+  "chara": {
+    "directory_count": 2348,
+    "enabled_count": 2348,
+    "linked_to_ddsImage_count": 2348,
+    "linkage_mechanism": "CharaData/defaultImages/{id,str} (and addImages1..N/image/{id,str}) matches DDSImageData/name/{id,str}, which provides ddsFile0 (_00.dds full), ddsFile1 (_01.dds bust), ddsFile2 (_02.dds icon)",
+    "xml_tags": [
+      "CharaData",
+      "CharaData/addImages1",
+      "CharaData/addImages1/changeImg",
+      "CharaData/addImages1/charaName",
+      "CharaData/addImages1/charaName/data",
+      "CharaData/addImages1/charaName/id",
+      "CharaData/addImages1/charaName/str",
+      "CharaData/addImages1/image",
+      "CharaData/addImages1/image/data",
+      "CharaData/addImages1/image/id",
+      "CharaData/addImages1/image/str",
+      "CharaData/addImages1/rank",
+      "CharaData/addImages2",
+      "CharaData/addImages2/changeImg",
+      "CharaData/addImages2/charaName",
+      "CharaData/addImages2/charaName/data",
+      "CharaData/addImages2/charaName/id",
+      "CharaData/addImages2/charaName/str",
+      "CharaData/addImages2/image",
+      "CharaData/addImages2/image/data",
+      "CharaData/addImages2/image/id",
+      "CharaData/addImages2/image/str",
+      "CharaData/addImages2/rank",
+      "CharaData/addImages3",
+      "CharaData/addImages3/changeImg",
+      "CharaData/addImages3/charaName",
+      "CharaData/addImages3/charaName/data",
+      "CharaData/addImages3/charaName/id",
+      "CharaData/addImages3/charaName/str",
+      "CharaData/addImages3/image",
+      "CharaData/addImages3/image/data",
+      "CharaData/addImages3/image/id",
+      "CharaData/addImages3/image/str",
+      "CharaData/addImages3/rank",
+      "CharaData/addImages4",
+      "CharaData/addImages4/changeImg",
+      "CharaData/addImages4/charaName",
+      "CharaData/addImages4/charaName/data",
+      "CharaData/addImages4/charaName/id",
+      "CharaData/addImages4/charaName/str",
+      "CharaData/addImages4/image",
+      "CharaData/addImages4/image/data",
+      "CharaData/addImages4/image/id",
+      "CharaData/addImages4/image/str",
+      "CharaData/addImages4/rank",
+      "CharaData/addImages5",
+      "CharaData/addImages5/changeImg",
+      "CharaData/addImages5/charaName",
+      "CharaData/addImages5/charaName/data",
+      "CharaData/addImages5/charaName/id",
+      "CharaData/addImages5/charaName/str",
+      "CharaData/addImages5/image",
+      "CharaData/addImages5/image/data",
+      "CharaData/addImages5/image/id",
+      "CharaData/addImages5/image/str",
+      "CharaData/addImages5/rank",
+      "CharaData/addImages6",
+      "CharaData/addImages6/changeImg",
+      "CharaData/addImages6/charaName",
+      "CharaData/addImages6/charaName/data",
+      "CharaData/addImages6/charaName/id",
+      "CharaData/addImages6/charaName/str",
+      "CharaData/addImages6/image",
+      "CharaData/addImages6/image/data",
+      "CharaData/addImages6/image/id",
+      "CharaData/addImages6/image/str",
+      "CharaData/addImages6/rank",
+      "CharaData/addImages7",
+      "CharaData/addImages7/changeImg",
+      "CharaData/addImages7/charaName",
+      "CharaData/addImages7/charaName/data",
+      "CharaData/addImages7/charaName/id",
+      "CharaData/addImages7/charaName/str",
+      "CharaData/addImages7/image",
+      "CharaData/addImages7/image/data",
+      "CharaData/addImages7/image/id",
+      "CharaData/addImages7/image/str",
+      "CharaData/addImages7/rank",
+      "CharaData/addImages8",
+      "CharaData/addImages8/changeImg",
+      "CharaData/addImages8/charaName",
+      "CharaData/addImages8/charaName/data",
+      "CharaData/addImages8/charaName/id",
+      "CharaData/addImages8/charaName/str",
+      "CharaData/addImages8/image",
+      "CharaData/addImages8/image/data",
+      "CharaData/addImages8/image/id",
+      "CharaData/addImages8/image/str",
+      "CharaData/addImages8/rank",
+      "CharaData/addImages9",
+      "CharaData/addImages9/changeImg",
+      "CharaData/addImages9/charaName",
+      "CharaData/addImages9/charaName/data",
+      "CharaData/addImages9/charaName/id",
+      "CharaData/addImages9/charaName/str",
+      "CharaData/addImages9/image",
+      "CharaData/addImages9/image/data",
+      "CharaData/addImages9/image/id",
+      "CharaData/addImages9/image/str",
+      "CharaData/addImages9/rank",
+      "CharaData/dataName",
+      "CharaData/defaultHave",
+      "CharaData/defaultImages",
+      "CharaData/defaultImages/data",
+      "CharaData/defaultImages/id",
+      "CharaData/defaultImages/str",
+      "CharaData/disableFlag",
+      "CharaData/explainText",
+      "CharaData/illustratorName",
+      "CharaData/illustratorName/data",
+      "CharaData/illustratorName/id",
+      "CharaData/illustratorName/str",
+      "CharaData/name",
+      "CharaData/name/data",
+      "CharaData/name/id",
+      "CharaData/name/str",
+      "CharaData/netOpenName",
+      "CharaData/netOpenName/data",
+      "CharaData/netOpenName/id",
+      "CharaData/netOpenName/str",
+      "CharaData/normCondition",
+      "CharaData/normCondition/conditions",
+      "CharaData/normCondition/conditions/ConditionSubData",
+      "CharaData/normCondition/conditions/ConditionSubData/charaData",
+      "CharaData/normCondition/conditions/ConditionSubData/charaData/charaName",
+      "CharaData/normCondition/conditions/ConditionSubData/charaData/charaName/data",
+      "CharaData/normCondition/conditions/ConditionSubData/charaData/charaName/id",
+      "CharaData/normCondition/conditions/ConditionSubData/charaData/charaName/str",
+      "CharaData/normCondition/conditions/ConditionSubData/charaData/targetRank",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/allJustice",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/releaseTagName",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/releaseTagName/data",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/releaseTagName/id",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/releaseTagName/str",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/scoreRank",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/scoreRank/data",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/scoreRank/id",
+      "CharaData/normCondition/conditions/ConditionSubData/completeData/scoreRank/str",
+      "CharaData/normCondition/conditions/ConditionSubData/eventData",
+      "CharaData/normCondition/conditions/ConditionSubData/eventData/eventNames",
+      "CharaData/normCondition/conditions/ConditionSubData/eventData/eventNames/list",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/allJustice",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/fullChain",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/fullCombo",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/masterUnderAll",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/musicDif",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/musicDif/data",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/musicDif/id",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/musicDif/str",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/musicName",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/musicName/data",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/musicName/id",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/musicName/str",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/playNum",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/scoreRank",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/scoreRank/data",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/scoreRank/id",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/scoreRank/str",
+      "CharaData/normCondition/conditions/ConditionSubData/musicData/totalPlayNum",
+      "CharaData/normCondition/conditions/ConditionSubData/personData",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/battleRank",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/battleRank/data",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/battleRank/id",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/battleRank/str",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/playerLv",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/playerRating",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/playerRebirthCount",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/totalGamePoint",
+      "CharaData/normCondition/conditions/ConditionSubData/personData/totalNetBattle",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData/genreNames",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData/genreNames/list",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData/musicDif",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData/musicDif/data",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData/musicDif/id",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData/musicDif/str",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData/musicNames",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicData/musicNames/list",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/allJustice",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/fullChain",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/fullCombo",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/gameOver",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/matchingResultType",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/maxComboNum",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/memberNum",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/memberOtherTrophyName",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/memberOtherTrophyName/data",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/memberOtherTrophyName/id",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/memberOtherTrophyName/str",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/memberRanking",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/missNum",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/scoreRank",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/scoreRank/data",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/scoreRank/id",
+      "CharaData/normCondition/conditions/ConditionSubData/playMusicResultData/scoreRank/str",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionFieldWallPosition",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionFieldWallPosition/data",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionFieldWallPosition/id",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionFieldWallPosition/str",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionMirror",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionSpeed",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionSpeed/data",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionSpeed/id",
+      "CharaData/normCondition/conditions/ConditionSubData/playSettingData/playOptionSpeed/str",
+      "CharaData/normCondition/conditions/ConditionSubData/playTotalResultData",
+      "CharaData/normCondition/conditions/ConditionSubData/playTotalResultData/allPlayedMusicName",
+      "CharaData/normCondition/conditions/ConditionSubData/playTotalResultData/allPlayedMusicName/data",
+      "CharaData/normCondition/conditions/ConditionSubData/playTotalResultData/allPlayedMusicName/id",
+      "CharaData/normCondition/conditions/ConditionSubData/playTotalResultData/allPlayedMusicName/str",
+      "CharaData/normCondition/conditions/ConditionSubData/skillData",
+      "CharaData/normCondition/conditions/ConditionSubData/skillData/lvMax",
+      "CharaData/normCondition/conditions/ConditionSubData/travelData",
+      "CharaData/normCondition/conditions/ConditionSubData/travelData/japanRegionID",
+      "CharaData/normCondition/conditions/ConditionSubData/travelData/japanRegionID/data",
+      "CharaData/normCondition/conditions/ConditionSubData/travelData/japanRegionID/id",
+      "CharaData/normCondition/conditions/ConditionSubData/travelData/japanRegionID/str",
+      "CharaData/normCondition/conditions/ConditionSubData/travelData/japanRegionPlayNum",
+      "CharaData/normCondition/conditions/ConditionSubData/travelData/lapNum",
+      "CharaData/normCondition/conditions/ConditionSubData/travelData/playedRegionNum",
+      "CharaData/normCondition/conditions/ConditionSubData/trophyData",
+      "CharaData/normCondition/conditions/ConditionSubData/trophyData/haveTrophyNames",
+      "CharaData/normCondition/conditions/ConditionSubData/trophyData/haveTrophyNames/list",
+      "CharaData/normCondition/conditions/ConditionSubData/type",
+      "CharaData/priority",
+      "CharaData/ranking",
+      "CharaData/ranks",
+      "CharaData/ranks/CharaRankData",
+      "CharaData/ranks/CharaRankData/index",
+      "CharaData/ranks/CharaRankData/rewardSkillSeed",
+      "CharaData/ranks/CharaRankData/rewardSkillSeed/rewardSkillSeed",
+      "CharaData/ranks/CharaRankData/rewardSkillSeed/rewardSkillSeed/data",
+      "CharaData/ranks/CharaRankData/rewardSkillSeed/rewardSkillSeed/id",
+      "CharaData/ranks/CharaRankData/rewardSkillSeed/rewardSkillSeed/str",
+      "CharaData/ranks/CharaRankData/text",
+      "CharaData/ranks/CharaRankData/text/flavorTxtFile",
+      "CharaData/ranks/CharaRankData/text/flavorTxtFile/path",
+      "CharaData/ranks/CharaRankData/type",
+      "CharaData/rareType",
+      "CharaData/releaseTagName",
+      "CharaData/releaseTagName/data",
+      "CharaData/releaseTagName/id",
+      "CharaData/releaseTagName/str",
+      "CharaData/sortName",
+      "CharaData/works",
+      "CharaData/works/data",
+      "CharaData/works/id",
+      "CharaData/works/str"
+    ],
+    "samples": [
+      {
+        "dataName": "chara000000",
+        "id": "0",
+        "name": "チュウニペンギン",
+        "works": "CHUNITHM",
+        "illustratorName": "SEGA",
+        "rareType": "0",
+        "defaultImages": {
+          "id": "0",
+          "str": "chara0000_00",
+          "data": ""
+        },
+        "ddsImage_dir_match": "ddsImage000000",
+        "addImages1_changeImg": "false"
+      },
+      {
+        "dataName": "chara000010",
+        "id": "10",
+        "name": "シズマ・クロサキ",
+        "works": "CHUNITHM",
+        "illustratorName": "曽我部修司(FiFS)",
+        "rareType": "0",
+        "defaultImages": {
+          "id": "10",
+          "str": "chara0001_00",
+          "data": ""
+        },
+        "ddsImage_dir_match": "ddsImage000010",
+        "addImages1_changeImg": "true"
+      },
+      {
+        "dataName": "chara000020",
+        "id": "20",
+        "name": "フィーネ・アルトリネス",
+        "works": "CHUNITHM",
+        "illustratorName": "曽我部修司(FiFS)",
+        "rareType": "0",
+        "defaultImages": {
+          "id": "20",
+          "str": "chara0002_00",
+          "data": ""
+        },
+        "ddsImage_dir_match": "ddsImage000020",
+        "addImages1_changeImg": "true"
+      }
+    ]
+  },
+  "namePlate": {
+    "directory_count": 838,
+    "enabled_count": 838,
+    "dds_verified_count": 838,
+    "xml_tags": [
+      "NamePlateData",
+      "NamePlateData/dataName",
+      "NamePlateData/defaultHave",
+      "NamePlateData/disableFlag",
+      "NamePlateData/explainText",
+      "NamePlateData/image",
+      "NamePlateData/image/path",
+      "NamePlateData/name",
+      "NamePlateData/name/data",
+      "NamePlateData/name/id",
+      "NamePlateData/name/str",
+      "NamePlateData/netOpenName",
+      "NamePlateData/netOpenName/data",
+      "NamePlateData/netOpenName/id",
+      "NamePlateData/netOpenName/str",
+      "NamePlateData/priority",
+      "NamePlateData/sortName"
+    ],
+    "samples": [
+      {
+        "dataName": "namePlate00000001",
+        "netOpenName": {
+          "id": "2800",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "1",
+          "str": "ノーマル",
+          "data": ""
+        },
+        "sortName": "ノ",
+        "image": {
+          "path": "CHU_UI_NamePlate_00000001.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "设置完成后，您可以更换名牌板",
+        "priority": "0",
+        "_dir": "namePlate00000001"
+      },
+      {
+        "dataName": "namePlate00000002",
+        "netOpenName": {
+          "id": "2800",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "2",
+          "str": "チュウニペンギン",
+          "data": ""
+        },
+        "sortName": "チ",
+        "image": {
+          "path": "CHU_UI_NamePlate_00000002.dds"
+        },
+        "defaultHave": "false",
+        "explainText": "设置完成后，您可以更换名牌板",
+        "priority": "0",
+        "_dir": "namePlate00000002"
+      },
+      {
+        "dataName": "namePlate00000003",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "3",
+          "str": "AIR",
+          "data": ""
+        },
+        "sortName": "A",
+        "image": {
+          "path": "CHU_UI_NamePlate_00000003.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "-",
+        "priority": "0",
+        "_dir": "namePlate00000003"
+      }
+    ]
+  },
+  "frame": {
+    "directory_count": 7,
+    "enabled_count": 7,
+    "dds_verified_count": 7,
+    "xml_tags": [
+      "FrameData",
+      "FrameData/dataName",
+      "FrameData/defaultHave",
+      "FrameData/disableFlag",
+      "FrameData/explainText",
+      "FrameData/image",
+      "FrameData/image/path",
+      "FrameData/name",
+      "FrameData/name/data",
+      "FrameData/name/id",
+      "FrameData/name/str",
+      "FrameData/netOpenName",
+      "FrameData/netOpenName/data",
+      "FrameData/netOpenName/id",
+      "FrameData/netOpenName/str",
+      "FrameData/priority",
+      "FrameData/sortName"
+    ],
+    "samples": [
+      {
+        "dataName": "frame00000001",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "1",
+          "str": "NEW",
+          "data": ""
+        },
+        "sortName": "N",
+        "image": {
+          "path": "CHU_UI_Frame_00000001.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "セットすると、フレームを付け替えられます",
+        "priority": "0",
+        "_dir": "frame00000001"
+      },
+      {
+        "dataName": "frame00000002",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "2",
+          "str": "SUN",
+          "data": ""
+        },
+        "sortName": "S",
+        "image": {
+          "path": "CHU_UI_Frame_00000002.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "セットすると、フレームを付け替えられます",
+        "priority": "0",
+        "_dir": "frame00000002"
+      },
+      {
+        "dataName": "frame00000003",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "3",
+          "str": "LMN",
+          "data": ""
+        },
+        "sortName": "L",
+        "image": {
+          "path": "CHU_UI_Frame_00000003.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "セットすると、フレームを付け替えられます",
+        "priority": "0",
+        "_dir": "frame00000003"
+      },
+      {
+        "dataName": "frame00000004",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "4",
+          "str": "VRS",
+          "data": ""
+        },
+        "sortName": "V",
+        "image": {
+          "path": "CHU_UI_Frame_00000004.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "セットすると、フレームを付け替えられます",
+        "priority": "0",
+        "_dir": "frame00000004"
+      },
+      {
+        "dataName": "frame00000005",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "5",
+          "str": "MAT",
+          "data": ""
+        },
+        "sortName": "M",
+        "image": {
+          "path": "CHU_UI_Frame_00000005.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "",
+        "priority": "0",
+        "_dir": "frame00000005"
+      },
+      {
+        "dataName": "frame00001000",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "1000",
+          "str": "LinkedVerse",
+          "data": ""
+        },
+        "sortName": "リ",
+        "image": {
+          "path": "CHU_UI_Frame_00001000.dds"
+        },
+        "defaultHave": "false",
+        "explainText": "",
+        "priority": "0",
+        "_dir": "frame00001000"
+      },
+      {
+        "dataName": "frame00001100",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "1100",
+          "str": "UnlockChallenge",
+          "data": ""
+        },
+        "sortName": "ア",
+        "image": {
+          "path": "CHU_UI_Frame_00001100.dds"
+        },
+        "defaultHave": "false",
+        "explainText": "",
+        "priority": "0",
+        "_dir": "frame00001100"
+      }
+    ]
+  },
+  "trophy": {
+    "directory_count": 7971,
+    "enabled_count": 7971,
+    "dds_verified_count": 72,
+    "xml_tags": [
+      "TrophyData",
+      "TrophyData/dataName",
+      "TrophyData/defaultHave",
+      "TrophyData/disableFlag",
+      "TrophyData/explainText",
+      "TrophyData/image",
+      "TrophyData/image/path",
+      "TrophyData/name",
+      "TrophyData/name/data",
+      "TrophyData/name/id",
+      "TrophyData/name/str",
+      "TrophyData/netOpenName",
+      "TrophyData/netOpenName/data",
+      "TrophyData/netOpenName/id",
+      "TrophyData/netOpenName/str",
+      "TrophyData/normCondition",
+      "TrophyData/normCondition/conditions",
+      "TrophyData/normCondition/conditions/ConditionSubData",
+      "TrophyData/normCondition/conditions/ConditionSubData/charaData",
+      "TrophyData/normCondition/conditions/ConditionSubData/charaData/charaName",
+      "TrophyData/normCondition/conditions/ConditionSubData/charaData/charaName/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/charaData/charaName/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/charaData/charaName/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/charaData/targetRank",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/allJustice",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/releaseTagName",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/releaseTagName/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/releaseTagName/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/releaseTagName/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/scoreRank",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/scoreRank/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/scoreRank/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/completeData/scoreRank/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/eventData",
+      "TrophyData/normCondition/conditions/ConditionSubData/eventData/eventNames",
+      "TrophyData/normCondition/conditions/ConditionSubData/eventData/eventNames/list",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/allJustice",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/fullChain",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/fullCombo",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/masterUnderAll",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/musicDif",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/musicDif/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/musicDif/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/musicDif/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/musicName",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/musicName/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/musicName/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/musicName/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/playNum",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/scoreRank",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/scoreRank/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/scoreRank/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/scoreRank/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/musicData/totalPlayNum",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/battleRank",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/battleRank/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/battleRank/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/battleRank/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/playerLv",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/playerRating",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/playerRebirthCount",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/totalGamePoint",
+      "TrophyData/normCondition/conditions/ConditionSubData/personData/totalNetBattle",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/genreNames",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/genreNames/list",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicDif",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicDif/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicDif/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicDif/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicNames",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicNames/list",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicNames/list/StringID",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicNames/list/StringID/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicNames/list/StringID/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicData/musicNames/list/StringID/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/allJustice",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/fullChain",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/fullCombo",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/gameOver",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/matchingResultType",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/maxComboNum",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/memberNum",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/memberOtherTrophyName",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/memberOtherTrophyName/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/memberOtherTrophyName/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/memberOtherTrophyName/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/memberRanking",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/missNum",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/scoreRank",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/scoreRank/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/scoreRank/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/playMusicResultData/scoreRank/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionFieldWallPosition",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionFieldWallPosition/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionFieldWallPosition/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionFieldWallPosition/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionMirror",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionSpeed",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionSpeed/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionSpeed/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/playSettingData/playOptionSpeed/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/playTotalResultData",
+      "TrophyData/normCondition/conditions/ConditionSubData/playTotalResultData/allPlayedMusicName",
+      "TrophyData/normCondition/conditions/ConditionSubData/playTotalResultData/allPlayedMusicName/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/playTotalResultData/allPlayedMusicName/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/playTotalResultData/allPlayedMusicName/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/skillData",
+      "TrophyData/normCondition/conditions/ConditionSubData/skillData/lvMax",
+      "TrophyData/normCondition/conditions/ConditionSubData/travelData",
+      "TrophyData/normCondition/conditions/ConditionSubData/travelData/japanRegionID",
+      "TrophyData/normCondition/conditions/ConditionSubData/travelData/japanRegionID/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/travelData/japanRegionID/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/travelData/japanRegionID/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/travelData/japanRegionPlayNum",
+      "TrophyData/normCondition/conditions/ConditionSubData/travelData/lapNum",
+      "TrophyData/normCondition/conditions/ConditionSubData/travelData/playedRegionNum",
+      "TrophyData/normCondition/conditions/ConditionSubData/trophyData",
+      "TrophyData/normCondition/conditions/ConditionSubData/trophyData/haveTrophyNames",
+      "TrophyData/normCondition/conditions/ConditionSubData/trophyData/haveTrophyNames/list",
+      "TrophyData/normCondition/conditions/ConditionSubData/trophyData/haveTrophyNames/list/StringID",
+      "TrophyData/normCondition/conditions/ConditionSubData/trophyData/haveTrophyNames/list/StringID/data",
+      "TrophyData/normCondition/conditions/ConditionSubData/trophyData/haveTrophyNames/list/StringID/id",
+      "TrophyData/normCondition/conditions/ConditionSubData/trophyData/haveTrophyNames/list/StringID/str",
+      "TrophyData/normCondition/conditions/ConditionSubData/type",
+      "TrophyData/priority",
+      "TrophyData/rareType"
+    ],
+    "samples": [
+      {
+        "dataName": "trophy000000",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "0",
+          "str": "NEW COMER",
+          "data": ""
+        },
+        "explainText": "デフォルト称号 セットすると、称号を付け替えられます",
+        "defaultHave": "true",
+        "rareType": "0",
+        "image": {
+          "path": ""
+        },
+        "normCondition": {
+          "conditions": ""
+        },
+        "priority": "0",
+        "_dir": "trophy000000"
+      },
+      {
+        "dataName": "trophy000001",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "1",
+          "str": "はじめまして",
+          "data": ""
+        },
+        "explainText": "CHUNITHMから引き継ぎ",
+        "defaultHave": "true",
+        "rareType": "0",
+        "image": {
+          "path": ""
+        },
+        "normCondition": {
+          "conditions": ""
+        },
+        "priority": "0",
+        "_dir": "trophy000001"
+      },
+      {
+        "dataName": "trophy000002",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "2",
+          "str": "エンジョイプレイです",
+          "data": ""
+        },
+        "explainText": "CHUNITHMから引き継ぎ",
+        "defaultHave": "true",
+        "rareType": "0",
+        "image": {
+          "path": ""
+        },
+        "normCondition": {
+          "conditions": ""
+        },
+        "priority": "0",
+        "_dir": "trophy000002"
+      }
+    ],
+    "distributions": {
+      "rareType:0": 133,
+      "rareType:10": 42,
+      "rareType:11": 6,
+      "rareType:13": 893,
+      "rareType:14": 893,
+      "rareType:15": 14,
+      "rareType:16": 14,
+      "rareType:17": 14,
+      "rareType:18": 20,
+      "rareType:19": 20,
+      "rareType:2": 1060,
+      "rareType:20": 20,
+      "rareType:21": 6,
+      "rareType:22": 6,
+      "rareType:3": 369,
+      "rareType:4": 1911,
+      "rareType:5": 489,
+      "rareType:6": 1911,
+      "rareType:7": 43,
+      "rareType:8": 106,
+      "rareType:9": 1
+    }
+  },
+  "avatarAccessory": {
+    "directory_count": 805,
+    "enabled_count": 805,
+    "dds_verified_count": 805,
+    "xml_tags": [
+      "AvatarAccessoryData",
+      "AvatarAccessoryData/category",
+      "AvatarAccessoryData/dataName",
+      "AvatarAccessoryData/defaultHave",
+      "AvatarAccessoryData/disableFlag",
+      "AvatarAccessoryData/explainText",
+      "AvatarAccessoryData/image",
+      "AvatarAccessoryData/image/path",
+      "AvatarAccessoryData/name",
+      "AvatarAccessoryData/name/data",
+      "AvatarAccessoryData/name/id",
+      "AvatarAccessoryData/name/str",
+      "AvatarAccessoryData/netOpenName",
+      "AvatarAccessoryData/netOpenName/data",
+      "AvatarAccessoryData/netOpenName/id",
+      "AvatarAccessoryData/netOpenName/str",
+      "AvatarAccessoryData/priority",
+      "AvatarAccessoryData/sortName",
+      "AvatarAccessoryData/texture",
+      "AvatarAccessoryData/texture/path"
+    ],
+    "samples": [
+      {
+        "dataName": "avatarAccessory01100001",
+        "netOpenName": {
+          "id": "2800",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "1100001",
+          "str": "ノーマル",
+          "data": ""
+        },
+        "sortName": "ノ",
+        "category": "1",
+        "image": {
+          "path": "CHU_UI_Avatar_Icon_01100001.dds"
+        },
+        "texture": {
+          "path": "CHU_UI_Avatar_Tex_01100001.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "设置完成后，您可以更换服装",
+        "priority": "0",
+        "_dir": "avatarAccessory01100001"
+      },
+      {
+        "dataName": "avatarAccessory01200001",
+        "netOpenName": {
+          "id": "2800",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "1200001",
+          "str": "ノーマル",
+          "data": ""
+        },
+        "sortName": "ノ",
+        "category": "2",
+        "image": {
+          "path": "CHU_UI_Avatar_Icon_01200001.dds"
+        },
+        "texture": {
+          "path": "CHU_UI_Avatar_Tex_01200001.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "设置完成后，您可以更换服装",
+        "priority": "0",
+        "_dir": "avatarAccessory01200001"
+      },
+      {
+        "dataName": "avatarAccessory01300001",
+        "netOpenName": {
+          "id": "2800",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "name": {
+          "id": "1300001",
+          "str": "ノーマル",
+          "data": ""
+        },
+        "sortName": "ノ",
+        "category": "3",
+        "image": {
+          "path": "CHU_UI_Avatar_Icon_01300001.dds"
+        },
+        "texture": {
+          "path": "CHU_UI_Avatar_Tex_01300001.dds"
+        },
+        "defaultHave": "true",
+        "explainText": "设置完成后，您可以更换服装",
+        "priority": "0",
+        "_dir": "avatarAccessory01300001"
+      }
+    ],
+    "distributions": {
+      "category:1": 251,
+      "category:2": 216,
+      "category:3": 61,
+      "category:4": 4,
+      "category:5": 204,
+      "category:6": 13,
+      "category:7": 56
+    }
+  },
+  "stage": {
+    "directory_count": 115,
+    "enabled_count": 115,
+    "dds_verified_count": 115,
+    "xml_tags": [
+      "StageData",
+      "StageData/baseFile",
+      "StageData/baseFile/path",
+      "StageData/dataName",
+      "StageData/defaultHave",
+      "StageData/disableFlag",
+      "StageData/enablePlate",
+      "StageData/image",
+      "StageData/image/path",
+      "StageData/isReward",
+      "StageData/name",
+      "StageData/name/data",
+      "StageData/name/id",
+      "StageData/name/str",
+      "StageData/netOpenName",
+      "StageData/netOpenName/data",
+      "StageData/netOpenName/id",
+      "StageData/netOpenName/str",
+      "StageData/notesFieldFile",
+      "StageData/notesFieldFile/path",
+      "StageData/notesFieldLine",
+      "StageData/notesFieldLine/data",
+      "StageData/notesFieldLine/id",
+      "StageData/notesFieldLine/str",
+      "StageData/objectFile",
+      "StageData/objectFile/path",
+      "StageData/priority",
+      "StageData/releaseTagName",
+      "StageData/releaseTagName/data",
+      "StageData/releaseTagName/id",
+      "StageData/releaseTagName/str",
+      "StageData/sortName"
+    ],
+    "samples": [
+      {
+        "dataName": "stage000000",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "releaseTagName": {
+          "id": "1",
+          "str": "v1 1.05.00",
+          "data": ""
+        },
+        "name": {
+          "id": "0",
+          "str": "WORLD'S END",
+          "data": ""
+        },
+        "notesFieldLine": {
+          "id": "1",
+          "str": "Blue",
+          "data": "ブルー"
+        },
+        "notesFieldFile": {
+          "path": "nf_worldsend_0001_noise.afb"
+        },
+        "baseFile": {
+          "path": "st_worldsend_0001_noise.afb"
+        },
+        "objectFile": {
+          "path": ""
+        },
+        "defaultHave": "false",
+        "image": {
+          "path": "CHU_UI_Stage_00000.dds"
+        },
+        "enablePlate": "false",
+        "isReward": "false",
+        "sortName": "",
+        "priority": "0",
+        "_dir": "stage000000"
+      },
+      {
+        "dataName": "stage000001",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "releaseTagName": {
+          "id": "0",
+          "str": "v1 1.00.00",
+          "data": ""
+        },
+        "name": {
+          "id": "1",
+          "str": "CHUNITHM",
+          "data": ""
+        },
+        "notesFieldLine": {
+          "id": "0",
+          "str": "Orange",
+          "data": "オレンジ"
+        },
+        "notesFieldFile": {
+          "path": "nf_label_basic_0001_yellowring.afb"
+        },
+        "baseFile": {
+          "path": "st_label_basic_0001_yellowring.afb"
+        },
+        "objectFile": {
+          "path": ""
+        },
+        "defaultHave": "false",
+        "image": {
+          "path": "CHU_UI_Stage_00001.dds"
+        },
+        "enablePlate": "true",
+        "isReward": "false",
+        "sortName": "",
+        "priority": "0",
+        "_dir": "stage000001"
+      },
+      {
+        "dataName": "stage000002",
+        "netOpenName": {
+          "id": "2900",
+          "str": "v2_50 00_0",
+          "data": ""
+        },
+        "disableFlag": "false",
+        "releaseTagName": {
+          "id": "2",
+          "str": "v1 1.10.00",
+          "data": ""
+        },
+        "name": {
+          "id": "2",
+          "str": "CHUNITHM AIR",
+          "data": ""
+        },
+        "notesFieldLine": {
+          "id": "7",
+          "str": "SkyBlue",
+          "data": "スカイブルー"
+        },
+        "notesFieldFile": {
+          "path": "nf_label_basic_0002_air.afb"
+        },
+        "baseFile": {
+          "path": "st_label_basic_0002_air.afb"
+        },
+        "objectFile": {
+          "path": ""
+        },
+        "defaultHave": "false",
+        "image": {
+          "path": "CHU_UI_Stage_00002.dds"
+        },
+        "enablePlate": "true",
+        "isReward": "false",
+        "sortName": "",
+        "priority": "0",
+        "_dir": "stage000002"
+      }
+    ],
+    "data_svo_count": 457
+  },
+  "systemVoice_and_sound": {
+    "systemVoice_count": 66,
+    "systemVoice_xml_tags": [
+      "SystemVoiceData",
+      "SystemVoiceData/cue",
+      "SystemVoiceData/cue/data",
+      "SystemVoiceData/cue/id",
+      "SystemVoiceData/cue/str",
+      "SystemVoiceData/dataName",
+      "SystemVoiceData/defaultHave",
+      "SystemVoiceData/disableFlag",
+      "SystemVoiceData/explainText",
+      "SystemVoiceData/image",
+      "SystemVoiceData/image/path",
+      "SystemVoiceData/name",
+      "SystemVoiceData/name/data",
+      "SystemVoiceData/name/id",
+      "SystemVoiceData/name/str",
+      "SystemVoiceData/netOpenName",
+      "SystemVoiceData/netOpenName/data",
+      "SystemVoiceData/netOpenName/id",
+      "SystemVoiceData/netOpenName/str",
+      "SystemVoiceData/priority",
+      "SystemVoiceData/sortName"
+    ],
+    "systemVoice_entries": [
+      {
+        "dir": "systemVoice0001",
+        "id": "1",
+        "name": "チュウニペンギン",
+        "cue": {
+          "id": "10001",
+          "str": "systemvoice0001",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000001.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000001.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0002",
+        "id": "2",
+        "name": "G．O．D",
+        "cue": {
+          "id": "10002",
+          "str": "systemvoice0002",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000002.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000002.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0003",
+        "id": "3",
+        "name": "月鈴 白奈",
+        "cue": {
+          "id": "10003",
+          "str": "systemvoice0003",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000003.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000003.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0004",
+        "id": "4",
+        "name": "箱部 なる",
+        "cue": {
+          "id": "10004",
+          "str": "systemvoice0004",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000004.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000004.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0005",
+        "id": "5",
+        "name": "スザク",
+        "cue": {
+          "id": "10005",
+          "str": "systemvoice0005",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000005.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000005.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0006",
+        "id": "6",
+        "name": "天王洲 なずな",
+        "cue": {
+          "id": "10006",
+          "str": "systemvoice0006",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000006.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000006.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0007",
+        "id": "7",
+        "name": "明坂 芹菜",
+        "cue": {
+          "id": "10007",
+          "str": "systemvoice0007",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000007.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000007.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0008",
+        "id": "8",
+        "name": "トリスメギストス",
+        "cue": {
+          "id": "10008",
+          "str": "systemvoice0008",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000008.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000008.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0009",
+        "id": "9",
+        "name": "MIR-202【アルテミス・レナ】",
+        "cue": {
+          "id": "10009",
+          "str": "systemvoice0009",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000009.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000009.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0010",
+        "id": "10",
+        "name": "小仏 凪",
+        "cue": {
+          "id": "10010",
+          "str": "systemvoice0010",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000010.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000010.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0011",
+        "id": "11",
+        "name": "御形 アリシアナ",
+        "cue": {
+          "id": "10011",
+          "str": "systemvoice0011",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000011.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000011.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0012",
+        "id": "12",
+        "name": "リリアリス・コルチカム",
+        "cue": {
+          "id": "10012",
+          "str": "systemvoice0012",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000012.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000012.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0013",
+        "id": "13",
+        "name": "月鈴 那知",
+        "cue": {
+          "id": "10013",
+          "str": "systemvoice0013",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000013.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000013.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0014",
+        "id": "14",
+        "name": "リヒトシュッツェ",
+        "cue": {
+          "id": "10014",
+          "str": "systemvoice0014",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000014.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000014.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0015",
+        "id": "15",
+        "name": "HAR-ヒロイン09【ネレイダム】",
+        "cue": {
+          "id": "10015",
+          "str": "systemvoice0015",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000015.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000015.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0016",
+        "id": "16",
+        "name": "五十嵐 撫子",
+        "cue": {
+          "id": "10016",
+          "str": "systemvoice0016",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000016.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000016.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0017",
+        "id": "17",
+        "name": "ダオ・トッテナ",
+        "cue": {
+          "id": "10017",
+          "str": "systemvoice0017",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000017.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000017.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0018",
+        "id": "18",
+        "name": "萩原 七々瀬",
+        "cue": {
+          "id": "10018",
+          "str": "systemvoice0018",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000018.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000018.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0019",
+        "id": "19",
+        "name": "八咫烏 鋼太郎",
+        "cue": {
+          "id": "10019",
+          "str": "systemvoice0019",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000019.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000019.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0020",
+        "id": "20",
+        "name": "黒亀 北斗",
+        "cue": {
+          "id": "10020",
+          "str": "systemvoice0020",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000020.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000020.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0021",
+        "id": "21",
+        "name": "暴虐のギーゼグール",
+        "cue": {
+          "id": "10021",
+          "str": "systemvoice0021",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000021.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000021.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0022",
+        "id": "22",
+        "name": "小野 美苗",
+        "cue": {
+          "id": "10022",
+          "str": "systemvoice0022",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000022.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000022.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0023",
+        "id": "23",
+        "name": "渋沢 ノノ",
+        "cue": {
+          "id": "10023",
+          "str": "systemvoice0023",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000023.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000023.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0024",
+        "id": "24",
+        "name": "葛城 華",
+        "cue": {
+          "id": "10024",
+          "str": "systemvoice0024",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000024.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000024.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0025",
+        "id": "25",
+        "name": "新井 桃子",
+        "cue": {
+          "id": "10025",
+          "str": "systemvoice0025",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000025.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000025.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0026",
+        "id": "26",
+        "name": "MIR-201【ヘカティ・ベアトリクス】",
+        "cue": {
+          "id": "10026",
+          "str": "systemvoice0026",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000026.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000026.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0027",
+        "id": "27",
+        "name": "テスタメントネメシス",
+        "cue": {
+          "id": "10027",
+          "str": "systemvoice0027",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000027.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000027.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0028",
+        "id": "28",
+        "name": "DJ-MEGA",
+        "cue": {
+          "id": "10028",
+          "str": "systemvoice0028",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000028.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000028.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0029",
+        "id": "29",
+        "name": "藤堂 陽南袴",
+        "cue": {
+          "id": "10029",
+          "str": "systemvoice0029",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000029.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000029.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0030",
+        "id": "30",
+        "name": "桔梗 小夜曲",
+        "cue": {
+          "id": "10030",
+          "str": "systemvoice0030",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000030.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000030.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0031",
+        "id": "31",
+        "name": "MDA-01【シリウス】",
+        "cue": {
+          "id": "10031",
+          "str": "systemvoice0031",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000031.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000031.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0032",
+        "id": "32",
+        "name": "芒崎 奏",
+        "cue": {
+          "id": "10032",
+          "str": "systemvoice0032",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000032.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000032.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0033",
+        "id": "33",
+        "name": "ティフォン",
+        "cue": {
+          "id": "10033",
+          "str": "systemvoice0033",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000033.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000033.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0034",
+        "id": "34",
+        "name": "イングリット・オーリック・コーネル",
+        "cue": {
+          "id": "10034",
+          "str": "systemvoice0034",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000034.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000034.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0035",
+        "id": "35",
+        "name": "シルヴィアス",
+        "cue": {
+          "id": "10035",
+          "str": "systemvoice0035",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000035.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000035.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0036",
+        "id": "36",
+        "name": "ジョニー・サイアスティン",
+        "cue": {
+          "id": "10036",
+          "str": "systemvoice0036",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000036.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000036.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0037",
+        "id": "37",
+        "name": "魔法使いアルテラ",
+        "cue": {
+          "id": "10037",
+          "str": "systemvoice0037",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000037.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000037.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0038",
+        "id": "38",
+        "name": "新田 ちえ",
+        "cue": {
+          "id": "10038",
+          "str": "systemvoice0038",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000038.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000038.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0039",
+        "id": "39",
+        "name": "MDA-21【レグルス】",
+        "cue": {
+          "id": "10039",
+          "str": "systemvoice0039",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000039.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000039.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0040",
+        "id": "40",
+        "name": "ジュナ・サラキア",
+        "cue": {
+          "id": "10040",
+          "str": "systemvoice0040",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000040.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000040.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0041",
+        "id": "41",
+        "name": "マリーメイア・クレスケンス",
+        "cue": {
+          "id": "10041",
+          "str": "systemvoice0041",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000041.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000041.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0042",
+        "id": "42",
+        "name": "伊賀崎ノ楠子",
+        "cue": {
+          "id": "10042",
+          "str": "systemvoice0042",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000042.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000042.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0043",
+        "id": "43",
+        "name": "ワイズマン",
+        "cue": {
+          "id": "10043",
+          "str": "systemvoice0043",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000043.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000043.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0044",
+        "id": "44",
+        "name": "ヴェルゼビュートネメシス",
+        "cue": {
+          "id": "10044",
+          "str": "systemvoice0044",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000044.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000044.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0045",
+        "id": "45",
+        "name": "イロドリミドリ／色彩過剰のダイアリーミュージック",
+        "cue": {
+          "id": "10045",
+          "str": "systemvoice0045",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000045.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000045.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0046",
+        "id": "46",
+        "name": "オールドブルー",
+        "cue": {
+          "id": "10046",
+          "str": "systemvoice0046",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000046.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000046.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0047",
+        "id": "47",
+        "name": "クーデルカ・プルミエール",
+        "cue": {
+          "id": "10047",
+          "str": "systemvoice0047",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000047.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000047.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0048",
+        "id": "48",
+        "name": "エイハヴ",
+        "cue": {
+          "id": "10048",
+          "str": "systemvoice0048",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000048.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000048.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0049",
+        "id": "49",
+        "name": "第八皇女エルルーン",
+        "cue": {
+          "id": "10049",
+          "str": "systemvoice0049",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000049.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000049.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0050",
+        "id": "50",
+        "name": "宍戸 美鈴",
+        "cue": {
+          "id": "10050",
+          "str": "systemvoice0050",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000050.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000050.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0051",
+        "id": "51",
+        "name": "リー・メイメイ",
+        "cue": {
+          "id": "10051",
+          "str": "systemvoice0051",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000051.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000051.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0052",
+        "id": "52",
+        "name": "ティータ・アヴェニアス",
+        "cue": {
+          "id": "10052",
+          "str": "systemvoice0052",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000052.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000052.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0053",
+        "id": "53",
+        "name": "MIR-203【セレネ・シェリル】",
+        "cue": {
+          "id": "10053",
+          "str": "systemvoice0053",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000053.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000053.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0054",
+        "id": "54",
+        "name": "御影 昴",
+        "cue": {
+          "id": "10054",
+          "str": "systemvoice0054",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000054.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000054.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0059",
+        "id": "59",
+        "name": "アンプルール",
+        "cue": {
+          "id": "10059",
+          "str": "systemvoice0059",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000059.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000059.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0060",
+        "id": "60",
+        "name": "ステラリウス・エオン・ブリルノーヴァ",
+        "cue": {
+          "id": "10060",
+          "str": "systemvoice0060",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000060.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000060.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0062",
+        "id": "62",
+        "name": "ゆっくりペンギン",
+        "cue": {
+          "id": "10062",
+          "str": "systemvoice0062",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000062.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000062.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0063",
+        "id": "63",
+        "name": "ミカ・ドミナンスⅢ",
+        "cue": {
+          "id": "10063",
+          "str": "systemvoice0063",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000063.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000063.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0064",
+        "id": "64",
+        "name": "不来方 とあ",
+        "cue": {
+          "id": "10064",
+          "str": "systemvoice0064",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000064.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000064.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0065",
+        "id": "65",
+        "name": "鬼蝮 ユリア",
+        "cue": {
+          "id": "10065",
+          "str": "systemvoice0065",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000065.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000065.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemVoice0066",
+        "id": "66",
+        "name": "ユニ",
+        "cue": {
+          "id": "10066",
+          "str": "systemvoice0066",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000066.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000066.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemvoice0055",
+        "id": "55",
+        "name": "向来 隼",
+        "cue": {
+          "id": "10055",
+          "str": "systemvoice0055",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000055.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000055.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemvoice0056",
+        "id": "56",
+        "name": "ナイ",
+        "cue": {
+          "id": "10056",
+          "str": "systemvoice0056",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000056.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000056.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemvoice0057",
+        "id": "57",
+        "name": "京極院 桜花",
+        "cue": {
+          "id": "10057",
+          "str": "systemvoice0057",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000057.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000057.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemvoice0058",
+        "id": "58",
+        "name": "スカイフェザー",
+        "cue": {
+          "id": "10058",
+          "str": "systemvoice0058",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000058.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000058.dds",
+          "SystemVoice.xml"
+        ]
+      },
+      {
+        "dir": "systemvoice0061",
+        "id": "61",
+        "name": "セーレ・ヘイズ",
+        "cue": {
+          "id": "10061",
+          "str": "systemvoice0061",
+          "data": ""
+        },
+        "image": "CHU_UI_SystemVoice_00000061.dds",
+        "defaultHave": "true",
+        "disableFlag": "false",
+        "files": [
+          "CHU_UI_SystemVoice_00000061.dds",
+          "SystemVoice.xml"
+        ]
+      }
+    ],
+    "sound_dir_files": [
+      {
+        "name": "chu.acb",
+        "size_bytes": 49976928
+      },
+      {
+        "name": "chu.acf",
+        "size_bytes": 15520
+      },
+      {
+        "name": "chu.awb",
+        "size_bytes": 107840381
+      },
+      {
+        "name": "chu.h",
+        "size_bytes": 67431
+      },
+      {
+        "name": "chu_acf.h",
+        "size_bytes": 10725
+      }
+    ],
+    "chu_h_total_cue_defines": 941,
+    "chu_h_category_counts": {
+      "voice_other": 527,
+      "other": 1,
+      "se_other": 238,
+      "se_gameplay": 68,
+      "se_ui_nav": 47,
+      "bgm": 51,
+      "voice_result_or_title": 9
+    },
+    "chu_h_categories": {
+      "bgm": [
+        {
+          "define": "CRI_CHU_BGM_RESULT",
+          "cue_id": 185
+        },
+        {
+          "define": "CRI_CHU_BGM_ADV",
+          "cue_id": 186
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY",
+          "cue_id": 187
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT",
+          "cue_id": 261
+        },
+        {
+          "define": "CRI_CHU_BGM_NAMEENTRY",
+          "cue_id": 262
+        },
+        {
+          "define": "CRI_CHU_BGM_MATCHING",
+          "cue_id": 268
+        },
+        {
+          "define": "CRI_CHU_BGM_RANDOM",
+          "cue_id": 269
+        },
+        {
+          "define": "CRI_CHU_BGM_COURSE",
+          "cue_id": 413
+        },
+        {
+          "define": "CRI_CHU_BGM_DUEL",
+          "cue_id": 491
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_COMPETITION",
+          "cue_id": 494
+        },
+        {
+          "define": "CRI_CHU_BGM_ONLINE_MATCHING",
+          "cue_id": 502
+        },
+        {
+          "define": "CRI_CHU_BGM_ONLINE_RESULT",
+          "cue_id": 562
+        },
+        {
+          "define": "CRI_CHU_BGM_ONLINE_ENTRY",
+          "cue_id": 680
+        },
+        {
+          "define": "CRI_CHU_BGM_COMPETITION",
+          "cue_id": 826
+        },
+        {
+          "define": "CRI_CHU_BGM_LVRS_SELECT",
+          "cue_id": 827
+        },
+        {
+          "define": "CRI_CHU_BGM_LVRS_GENERAL",
+          "cue_id": 828
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_01_ORIGIN",
+          "cue_id": 829
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_02_AIR",
+          "cue_id": 830
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_10_VERSE",
+          "cue_id": 831
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_09_LUMINOUS",
+          "cue_id": 832
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_08_SUN",
+          "cue_id": 833
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_07_NEW",
+          "cue_id": 834
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_06_PARADISE",
+          "cue_id": 835
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_05_CRYSTAL",
+          "cue_id": 836
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_04_AMAZON",
+          "cue_id": 837
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_03_STAR",
+          "cue_id": 838
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_01_ORIGIN",
+          "cue_id": 839
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_02_AIR",
+          "cue_id": 840
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_10_VERSE",
+          "cue_id": 841
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_09_LUMINOUS",
+          "cue_id": 842
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_08_SUN",
+          "cue_id": 843
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_07_NEW",
+          "cue_id": 844
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_06_PARADISE",
+          "cue_id": 845
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_05_CRYSTAL",
+          "cue_id": 846
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_04_AMAZON",
+          "cue_id": 847
+        },
+        {
+          "define": "CRI_CHU_BGM_RESULT_03_STAR",
+          "cue_id": 848
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_01_ORIGIN",
+          "cue_id": 849
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_10_VERSE",
+          "cue_id": 850
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_09_LUMINOUS",
+          "cue_id": 851
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_08_SUN",
+          "cue_id": 852
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_07_NEW",
+          "cue_id": 853
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_06_PARADISE",
+          "cue_id": 854
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_05_CRYSTAL",
+          "cue_id": 855
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_04_AMAZON",
+          "cue_id": 856
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_03_STAR",
+          "cue_id": 857
+        },
+        {
+          "define": "CRI_CHU_BGM_TOTALRESULT_02_AIR",
+          "cue_id": 858
+        },
+        {
+          "define": "CRI_CHU_BGM_LVRS_MATCHING",
+          "cue_id": 969
+        },
+        {
+          "define": "CRI_CHU_BGM_LVRS_URA_MATCHING",
+          "cue_id": 970
+        },
+        {
+          "define": "CRI_CHU_BGM_ENTRY_11_MATE",
+          "cue_id": 1057
+        },
+        {
+          "define": "CRI_CHU_BGM_MATE_GENERAL",
+          "cue_id": 1058
+        },
+        {
+          "define": "CRI_CHU_BGM_MATE_GENERAL_NOMELODY",
+          "cue_id": 1067
+        }
+      ],
+      "voice_countdown_or_start": [],
+      "voice_result_or_title": [
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_1_CHU",
+          "cue_id": 572
+        },
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_2_CHU",
+          "cue_id": 573
+        },
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_3_CHU",
+          "cue_id": 574
+        },
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_1_SHO",
+          "cue_id": 728
+        },
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_2_SHO",
+          "cue_id": 729
+        },
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_3_SHO",
+          "cue_id": 730
+        },
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_1_MITSU",
+          "cue_id": 778
+        },
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_2_MITSU",
+          "cue_id": 779
+        },
+        {
+          "define": "CRI_CHU_VO_ONLINE_VSRESULT_3_MITSU",
+          "cue_id": 780
+        }
+      ],
+      "se_gameplay": [
+        {
+          "define": "CRI_CHU_SE_TOUCH_HOLD_LOOP",
+          "cue_id": 47
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_LOOP",
+          "cue_id": 48
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_LOOP02",
+          "cue_id": 49
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_ATTACK",
+          "cue_id": 50
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_JCRITICAL_ACTION",
+          "cue_id": 54
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_ATTACK_ACTION",
+          "cue_id": 55
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_CRITICAL_ACTION",
+          "cue_id": 56
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_LOOP_ACTION",
+          "cue_id": 57
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_CUT_UP",
+          "cue_id": 58
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_CRITICAL",
+          "cue_id": 59
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_JCRITICAL",
+          "cue_id": 60
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_MISS",
+          "cue_id": 61
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_HOLD_JCRITICAL",
+          "cue_id": 71
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_JCRITICAL",
+          "cue_id": 72
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_HOLD_CRITICAL",
+          "cue_id": 80
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_CRITICAL",
+          "cue_id": 81
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_HOLD_ATTACK",
+          "cue_id": 82
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_ATTACK",
+          "cue_id": 83
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_HOLD_IN",
+          "cue_id": 84
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_HOLD_LOOP",
+          "cue_id": 85
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_HOLD_ATTACK",
+          "cue_id": 86
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_HOLD_CRITICAL",
+          "cue_id": 87
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_HOLD_JCRITICAL",
+          "cue_id": 88
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_HOLD_BEAT",
+          "cue_id": 89
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_HOLD_ATTACK_LOOP",
+          "cue_id": 90
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_HOLD_CRITICAL_LOOP",
+          "cue_id": 91
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_HOLD_JCRITICAL_LOOP",
+          "cue_id": 92
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_ATTACK_LOOP",
+          "cue_id": 93
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_CRITICAL_LOOP",
+          "cue_id": 94
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_JCRITICAL_LOOP",
+          "cue_id": 95
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_FLICK_ATTACK",
+          "cue_id": 97
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_FLICK_JUSTICE",
+          "cue_id": 98
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_FLICK_JCRITICAL",
+          "cue_id": 99
+        },
+        {
+          "define": "CRI_CHU_SE_SKILL_CHARA_AIRRIDE",
+          "cue_id": 211
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_ATTACK1",
+          "cue_id": 222
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_CRITICAL1",
+          "cue_id": 223
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_JCRITICAL1",
+          "cue_id": 224
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_ATTACK2",
+          "cue_id": 225
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_CRITICAL2",
+          "cue_id": 226
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_JCRITICAL2",
+          "cue_id": 227
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_ATTACK3",
+          "cue_id": 228
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_CRITICAL3",
+          "cue_id": 229
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_JCRITICAL3",
+          "cue_id": 230
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_ATTACK4",
+          "cue_id": 231
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_CRITICAL4",
+          "cue_id": 232
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_JCRITICAL4",
+          "cue_id": 233
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_TAP_JCRITICAL_0",
+          "cue_id": 260
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_NONTAP_JCRITICAL",
+          "cue_id": 302
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_NONTAP_MISS",
+          "cue_id": 303
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_NONTAP_CRITICAL",
+          "cue_id": 304
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_NONTAP_ATTACK",
+          "cue_id": 305
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_CUT_DOWN",
+          "cue_id": 306
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_HOLD_MISS_LOOP",
+          "cue_id": 407
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_SLIDE_MISS_LOOP",
+          "cue_id": 408
+        },
+        {
+          "define": "CRI_CHU_SE_DUEL_ATTACK_1",
+          "cue_id": 486
+        },
+        {
+          "define": "CRI_CHU_SE_DUEL_ATTACK_2",
+          "cue_id": 487
+        },
+        {
+          "define": "CRI_CHU_SE_DUEL_DAMAGE",
+          "cue_id": 488
+        },
+        {
+          "define": "CRI_CHU_SE_DUEL_CRITICALATTACK_1",
+          "cue_id": 497
+        },
+        {
+          "define": "CRI_CHU_SE_DUEL_CRITICALATTACK_2",
+          "cue_id": 498
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_CUT_BREAK",
+          "cue_id": 578
+        },
+        {
+          "define": "CRI_CHU_SE_AIR_HOLD_ARCH",
+          "cue_id": 579
+        },
+        {
+          "define": "CRI_CHU_SE_MATE_MONEY_AIR_1",
+          "cue_id": 1076
+        },
+        {
+          "define": "CRI_CHU_SE_MATE_MONEY_AIR_2",
+          "cue_id": 1079
+        },
+        {
+          "define": "CRI_CHU_SE_MATE_MONEY_AIR_3",
+          "cue_id": 1080
+        },
+        {
+          "define": "CRI_CHU_SE_MATE_MONEY_AIR_4",
+          "cue_id": 1081
+        },
+        {
+          "define": "CRI_CHU_SE_MATE_MONEY_AIR_5",
+          "cue_id": 1082
+        },
+        {
+          "define": "CRI_CHU_SE_MATE_MONEY_AIR_6",
+          "cue_id": 1083
+        },
+        {
+          "define": "CRI_CHU_SE_MATE_MONEY_AIR_7",
+          "cue_id": 1084
+        }
+      ],
+      "se_ui_nav": [
+        {
+          "define": "CRI_CHU_SE_SELECT_LEVEL_DOWN",
+          "cue_id": 62
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_LEVEL_UP",
+          "cue_id": 63
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_OPTION_OFF",
+          "cue_id": 64
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_OPTION_ON",
+          "cue_id": 65
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_PANEL_CURSOR",
+          "cue_id": 66
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_PANEL_IN",
+          "cue_id": 67
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_PANEL_OUT",
+          "cue_id": 68
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_PANEL_START",
+          "cue_id": 69
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_PANEL_OK",
+          "cue_id": 70
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_LEVEL_UP2",
+          "cue_id": 77
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_LEVEL_UP3",
+          "cue_id": 78
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_LEVEL_UP4",
+          "cue_id": 79
+        },
+        {
+          "define": "CRI_CHU_SE_SYSTEM_ENTER",
+          "cue_id": 143
+        },
+        {
+          "define": "CRI_CHU_SE_SYSTEM_CANCEL",
+          "cue_id": 144
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_ENTER",
+          "cue_id": 152
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_UNLOCK",
+          "cue_id": 155
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_OPTION_IN",
+          "cue_id": 156
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_OPTION_OUT",
+          "cue_id": 157
+        },
+        {
+          "define": "CRI_CHU_SE_SYSTEM_CURSOR",
+          "cue_id": 209
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_MATCHING_JOIN",
+          "cue_id": 263
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_MATCHING_LEAVE",
+          "cue_id": 264
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_MATCHING_INVITE",
+          "cue_id": 265
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_MATCHING_READY",
+          "cue_id": 266
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_MATCHING_ALLREADY",
+          "cue_id": 267
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_CHARA_SKILL",
+          "cue_id": 271
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_CHARA_DETAIL",
+          "cue_id": 272
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_ONEMORE",
+          "cue_id": 294
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_CHARA_BREAKTHROUGH",
+          "cue_id": 307
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_SELECT_MODE",
+          "cue_id": 414
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_ENTER_COURSE",
+          "cue_id": 415
+        },
+        {
+          "define": "CRI_CHU_SE_COURSE_RESULT_ENTER",
+          "cue_id": 416
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_ENTER_MODE",
+          "cue_id": 422
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_SORT_IN",
+          "cue_id": 475
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_SORT_OK",
+          "cue_id": 476
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_CHARA_TRANSFORM",
+          "cue_id": 501
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_ENTER_AVATAR",
+          "cue_id": 576
+        },
+        {
+          "define": "CRI_CHU_SE_ONLINE_COSTUME_ENTER",
+          "cue_id": 594
+        },
+        {
+          "define": "CRI_CHU_SE_CONTINUITY_ENTER",
+          "cue_id": 678
+        },
+        {
+          "define": "CRI_CHU_SE_CONTINUITY_CANCEL",
+          "cue_id": 679
+        },
+        {
+          "define": "CRI_CHU_SE_ONLINE_PSELECTION_TITLE",
+          "cue_id": 790
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_MISSION_TRANSITION",
+          "cue_id": 813
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_FAVORITE_SET",
+          "cue_id": 814
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_FAVORITE_CANCEL",
+          "cue_id": 815
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_SUGGEST_OPEN",
+          "cue_id": 817
+        },
+        {
+          "define": "CRI_CHU_SE_SELECT_SUGGEST_CLOSE",
+          "cue_id": 818
+        },
+        {
+          "define": "CRI_CHU_SE_LVRS_GATE",
+          "cue_id": 860
+        },
+        {
+          "define": "CRI_CHU_SE_LVRS_GATE_OPEN",
+          "cue_id": 968
+        }
+      ],
+      "voice_other_sample": [
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_001",
+          "cue_id": 0
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_002",
+          "cue_id": 1
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_003",
+          "cue_id": 2
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_004",
+          "cue_id": 3
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_005",
+          "cue_id": 4
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_006",
+          "cue_id": 5
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_007",
+          "cue_id": 6
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_008",
+          "cue_id": 7
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_009",
+          "cue_id": 8
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_010",
+          "cue_id": 9
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_011",
+          "cue_id": 10
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_012",
+          "cue_id": 11
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_013",
+          "cue_id": 12
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_014",
+          "cue_id": 13
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_015",
+          "cue_id": 14
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_016",
+          "cue_id": 15
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_017",
+          "cue_id": 16
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_018",
+          "cue_id": 17
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_019",
+          "cue_id": 18
+        },
+        {
+          "define": "CRI_CHU_VO_TUTORIAL_020",
+          "cue_id": 19
+        }
+      ],
+      "se_other_sample": [
+        {
+          "define": "CRI_CHU_SE_TOUCH_ANSWER",
+          "cue_id": 44
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_BLANK",
+          "cue_id": 45
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_CHARA_LASER",
+          "cue_id": 46
+        },
+        {
+          "define": "CRI_CHU_SE_USERBOX_PURCHASE",
+          "cue_id": 52
+        },
+        {
+          "define": "CRI_CHU_SE_USERBOX_TITLE",
+          "cue_id": 53
+        },
+        {
+          "define": "CRI_CHU_SE_ADV_TITLE",
+          "cue_id": 73
+        },
+        {
+          "define": "CRI_CHU_SE_OVER_VOICE01",
+          "cue_id": 74
+        },
+        {
+          "define": "CRI_CHU_SE_ADV_TOUCH",
+          "cue_id": 75
+        },
+        {
+          "define": "CRI_CHU_SE_OVER_SEEYOU",
+          "cue_id": 76
+        },
+        {
+          "define": "CRI_CHU_SE_RESULT",
+          "cue_id": 96
+        },
+        {
+          "define": "CRI_CHU_SE_RESULT_SCORE",
+          "cue_id": 100
+        },
+        {
+          "define": "CRI_CHU_SE_RESULT_SUCCESS",
+          "cue_id": 101
+        },
+        {
+          "define": "CRI_CHU_SE_COUNT",
+          "cue_id": 102
+        },
+        {
+          "define": "CRI_CHU_SE_TOUCH_CHARA_FIRE",
+          "cue_id": 103
+        },
+        {
+          "define": "CRI_CHU_SE_RESULT_DETAIL",
+          "cue_id": 104
+        },
+        {
+          "define": "CRI_CHU_SE_SYSTEM_COIN",
+          "cue_id": 138
+        },
+        {
+          "define": "CRI_CHU_SE_SYSTEM_CREDIT",
+          "cue_id": 139
+        },
+        {
+          "define": "CRI_CHU_SE_SYSTEM_NOTICE",
+          "cue_id": 140
+        },
+        {
+          "define": "CRI_CHU_SE_SYSTEM_NUM_UP",
+          "cue_id": 141
+        },
+        {
+          "define": "CRI_CHU_SE_SYSTEM_NUM_DOWN",
+          "cue_id": 142
+        },
+        {
+          "define": "CRI_CHU_SE_ADV_START",
+          "cue_id": 145
+        },
+        {
+          "define": "CRI_CHU_SE_ADV_AIME",
+          "cue_id": 146
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_COUNT",
+          "cue_id": 147
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_COUNT_ZERO",
+          "cue_id": 148
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_AIME_READ_LOOP",
+          "cue_id": 149
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_AIME_ERROR",
+          "cue_id": 150
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_DIALOG",
+          "cue_id": 151
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_BONUS",
+          "cue_id": 153
+        },
+        {
+          "define": "CRI_CHU_SE_ENTRY_TICKET",
+          "cue_id": 154
+        },
+        {
+          "define": "CRI_CHU_SE_TUTORIAL_POINT",
+          "cue_id": 158
+        }
+      ],
+      "other_sample": [
+        {
+          "define": "CRI_CHU__6_CHANNEL_ID",
+          "cue_id": 43
+        }
+      ]
+    }
+  },
+  "cueFile_and_music_preview": {
+    "cueFile_count": 1708,
+    "cueFile_xml_tags": [
+      "CueFileData",
+      "CueFileData/acbFile",
+      "CueFileData/acbFile/path",
+      "CueFileData/awbFile",
+      "CueFileData/awbFile/path",
+      "CueFileData/dataName",
+      "CueFileData/name",
+      "CueFileData/name/data",
+      "CueFileData/name/id",
+      "CueFileData/name/str"
+    ],
+    "cueFile_samples": [
+      {
+        "dataName": "cueFile000003",
+        "name": {
+          "id": "3",
+          "str": "music0003",
+          "data": ""
+        },
+        "acbFile": {
+          "path": "music0003.acb"
+        },
+        "awbFile": {
+          "path": "music0003.awb"
+        }
+      },
+      {
+        "dataName": "cueFile000006",
+        "name": {
+          "id": "6",
+          "str": "music0006",
+          "data": ""
+        },
+        "acbFile": {
+          "path": "music0006.acb"
+        },
+        "awbFile": {
+          "path": "music0006.awb"
+        }
+      }
+    ],
+    "music_count": 1699,
+    "music_xml_tags": [
+      "MusicData",
+      "MusicData/artistName",
+      "MusicData/artistName/data",
+      "MusicData/artistName/id",
+      "MusicData/artistName/str",
+      "MusicData/cueFileName",
+      "MusicData/cueFileName/data",
+      "MusicData/cueFileName/id",
+      "MusicData/cueFileName/str",
+      "MusicData/dataName",
+      "MusicData/disableFlag",
+      "MusicData/enableUltima",
+      "MusicData/exType",
+      "MusicData/firstLock",
+      "MusicData/fumens",
+      "MusicData/fumens/MusicFumenData",
+      "MusicData/fumens/MusicFumenData/defaultBpm",
+      "MusicData/fumens/MusicFumenData/enable",
+      "MusicData/fumens/MusicFumenData/file",
+      "MusicData/fumens/MusicFumenData/file/path",
+      "MusicData/fumens/MusicFumenData/level",
+      "MusicData/fumens/MusicFumenData/levelDecimal",
+      "MusicData/fumens/MusicFumenData/notesDesigner",
+      "MusicData/fumens/MusicFumenData/type",
+      "MusicData/fumens/MusicFumenData/type/data",
+      "MusicData/fumens/MusicFumenData/type/id",
+      "MusicData/fumens/MusicFumenData/type/str",
+      "MusicData/genreNames",
+      "MusicData/genreNames/list",
+      "MusicData/genreNames/list/StringID",
+      "MusicData/genreNames/list/StringID/data",
+      "MusicData/genreNames/list/StringID/id",
+      "MusicData/genreNames/list/StringID/str",
+      "MusicData/isGiftMusic",
+      "MusicData/jaketFile",
+      "MusicData/jaketFile/path",
+      "MusicData/labelName",
+      "MusicData/labelName/data",
+      "MusicData/labelName/id",
+      "MusicData/labelName/str",
+      "MusicData/name",
+      "MusicData/name/data",
+      "MusicData/name/id",
+      "MusicData/name/str",
+      "MusicData/netOpenName",
+      "MusicData/netOpenName/data",
+      "MusicData/netOpenName/id",
+      "MusicData/netOpenName/str",
+      "MusicData/priority",
+      "MusicData/releaseDate",
+      "MusicData/releaseTagName",
+      "MusicData/releaseTagName/data",
+      "MusicData/releaseTagName/id",
+      "MusicData/releaseTagName/str",
+      "MusicData/sortName",
+      "MusicData/stageName",
+      "MusicData/stageName/data",
+      "MusicData/stageName/id",
+      "MusicData/stageName/str",
+      "MusicData/starDifType",
+      "MusicData/worksName",
+      "MusicData/worksName/data",
+      "MusicData/worksName/id",
+      "MusicData/worksName/str",
+      "MusicData/worldsEndTagName",
+      "MusicData/worldsEndTagName/data",
+      "MusicData/worldsEndTagName/id",
+      "MusicData/worldsEndTagName/str"
+    ],
+    "preview_timestamp_tags_found": [],
+    "preview_note": "Neither Music.xml nor CueFile.xml contains explicit previewStartTime tags in A000; preview clips rely on .acb cue metadata or heuristic chorus offset (e.g. 30s / 30% into track)."
+  }
+}

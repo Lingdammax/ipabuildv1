@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "generated_at": "2026-12-16T08:14:00+08:00",
+  "env": {
+    "JAVA_HOME": "E:/ChuniPort/toolchain/jdk17",
+    "JAVA_HOME_REAL": "E:/ChuniPort/toolchain/jdk-17.0.21.1+2",
+    "ANDROID_SDK_ROOT": "E:/ChuniPort/toolchain/android-sdk",
+    "ANDROID_HOME": "E:/ChuniPort/toolchain/android-sdk",
+    "ANDROID_USER_HOME": "E:/ChuniPort/toolchain/android-sdk/.android",
+    "ANDROID_NDK_HOME": "E:/ChuniPort/toolchain/android-sdk/ndk/27.0.12077973",
+    "ANDROID_NDK_STANDALONE": "E:/ChuniPort/toolchain/android-ndk-r27c",
+    "GRADLE_USER_HOME": "E:/ChuniPort/toolchain/gradle",
+    "PUB_CACHE": "E:/ChuniPort/toolchain/pub-cache",
+    "FLUTTER_ROOT": "E:/flutter",
+    "FLUTTER_BIN": "E:/flutter/bin/flutter.bat",
+    "VS_BUILD_ROOT": "E:/Visualstudio/build",
+    "MSVC_CMAKE": "E:/Visualstudio/build/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
+    "MSVC_CL": "E:/Visualstudio/build/VC/Tools/MSVC/14.42.34433/bin/Hostx64/x64/cl.exe"
+  },
+  "versions": {
+    "java": "openjdk 17.0.21.1 (Temurin-17.0.21.1+2)",
+    "flutter": "3.44.8",
+    "dart": "3.12.2",
+    "adb": "1.0.41 (Version 37.0.3-16887417)",
+    "android_platform": "platforms;android-35",
+    "android_build_tools": "35.0.0",
+    "android_ndk": "27.0.12077973",
+    "cmake": "4.3.1-msvc1",
+    "msvc_cl": "14.42.34433"
+  },
+  "checks": {
+    "jdk17_verified": true,
+    "android_sdk_cmdline_tools": true,
+    "android_licenses_accepted": true,
+    "platform_tools_verified": true,
+    "platforms_android_35_verified": true,
+    "build_tools_35_0_0_verified": true,
+    "ndk_27_0_12077973_verified": true,
+    "flutter_pub_get_ok": true,
+    "msvc_cmake_verified": true,
+    "c_drive_untouched": true
+  },
+  "markers": {
+    "ndk27_ready": "E:/ChuniPort/toolchain/ndk27.ready"
+  }
+}

@@ -1,0 +1,155 @@
+name: Build ChuniMate Native iOS arm64 IPA
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ios-arm64-ipa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-ios-ipa:
+    name: macOS 15 Native Rust + Flutter iOS arm64 IPA
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain (iOS arm64 + arm64-sim)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core-sdk
+
+      - name: Build ChuniCore.xcframework (17 C-ABI symbols)
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x core-sdk/scripts/build_ios_xcframework.sh mobile-app/ios/scripts/link_chuni_core_ios.sh
+          ./core-sdk/scripts/build_ios_xcframework.sh mobile-app/ios/Frameworks
+          ls -lh mobile-app/ios/Frameworks/ChuniCore.xcframework/ios-arm64/libchuni_core.a
+          bash mobile-app/ios/scripts/link_chuni_core_ios.sh
+          cat mobile-app/ios/Flutter/ChuniCore.xcconfig
+
+      - name: Setup Flutter 3.44.8 (Dart 3.12.2)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: '3.44.8'
+          cache: true
+
+      - name: Print macOS / Xcode / Flutter / Rust versions
+        shell: bash
+        run: |
+          rustc --version
+          cargo --version
+          flutter --version
+          xcodebuild -version
+          pod --version || true
+
+      - name: Flutter pub get & analyze
+        working-directory: mobile-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter analyze
+
+      - name: Refresh ChuniCore.xcconfig & build iOS Release (--no-codesign)
+        working-directory: mobile-app
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash ios/scripts/link_chuni_core_ios.sh
+          cat ios/Flutter/ChuniCore.xcconfig
+          flutter build ios --release --no-codesign
+
+      - name: Verify Runner arm64 binary & all 17 Rust C-ABI symbols (nm -gU)
+        shell: bash
+        run: |
+          set -euo pipefail
+          RUNNER_BIN="mobile-app/build/ios/iphoneos/Runner.app/Runner"
+          if [[ ! -f "${RUNNER_BIN}" ]]; then
+            echo "::error::Runner binary missing at ${RUNNER_BIN}"
+            exit 1
+          fi
+          file "${RUNNER_BIN}"
+          lipo -info "${RUNNER_BIN}" || true
+          nm -gU "${RUNNER_BIN}" | grep '_chuni_' | tee chuni_symbols_nm.txt
+
+          REQUIRED_SYMBOLS=(
+            _chuni_last_error
+            _chuni_string_free
+            _chuni_buffer_free
+            _chuni_vfs_mount
+            _chuni_vfs_unmount
+            _chuni_vfs_version_info
+            _chuni_catalog_query
+            _chuni_chart_load
+            _chuni_session_create
+            _chuni_session_step
+            _chuni_session_result
+            _chuni_session_destroy
+            _chuni_media_decode_image
+            _chuni_media_transcode_audio_to_path
+            _chuni_net_load_segatools
+            _chuni_net_request
+            _chuni_pack_import_or_upgrade
+          )
+          for sym in "${REQUIRED_SYMBOLS[@]}"; do
+            if ! grep -q " ${sym}$" chuni_symbols_nm.txt; then
+              echo "::error::Missing required C-ABI symbol in Runner binary: ${sym}"
+              exit 1
+            fi
+          done
+          echo "SUCCESS: All ${#REQUIRED_SYMBOLS[@]}/17 frozen C-ABI symbols verified in Runner arm64 Mach-O binary!"
+
+      - name: Package ChuniMate-iOS-arm64.ipa
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf ipa_stage ChuniMate-iOS-arm64.ipa ChuniMate-iOS-arm64.ipa.sha256
+          mkdir -p ipa_stage/Payload
+          cp -R mobile-app/build/ios/iphoneos/Runner.app ipa_stage/Payload/Runner.app
+          (cd ipa_stage && zip -r -y ../ChuniMate-iOS-arm64.ipa Payload)
+          shasum -a 256 ChuniMate-iOS-arm64.ipa | tee ChuniMate-iOS-arm64.ipa.sha256
+          ls -lh ChuniMate-iOS-arm64.ipa
+
+      - name: Upload ChuniMate-iOS-arm64.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ChuniMate-iOS-arm64-ipa
+          path: |
+            ChuniMate-iOS-arm64.ipa
+            ChuniMate-iOS-arm64.ipa.sha256
+            chuni_symbols_nm.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish GitHub Release v2.50-ios-latest
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.50-ios-latest
+          name: ChuniMate iOS arm64 (v2.50-ios-latest)
+          body: |
+            Clean-room native iOS `arm64` build of ChuniMate with statically linked Rust `ChuniCore.xcframework` (all 17 frozen C-ABI symbols verified via `nm -gU`).
+            - Unsigned IPA for AltStore / SideStore / TrollStore / Sideloadly
+            - Commit: `${{ github.sha }}`
+          prerelease: false
+          make_latest: true
+          files: |
+            ChuniMate-iOS-arm64.ipa
+            ChuniMate-iOS-arm64.ipa.sha256
+            chuni_symbols_nm.txt

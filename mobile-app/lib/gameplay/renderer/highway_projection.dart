@@ -1,0 +1,1055 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+import 'dart:ui';
+
+import '../../core_types/core_types.dart';
+
+/// Piecewise-quadratic Soflan segment:
+/// `speed(t) = s0 + accel * (t - startMs)`
+/// `Phi(t)   = startVisualMs + s0 * dt + 0.5 * accel * dt^2`.
+class _SoflanSegment {
+  const _SoflanSegment({
+    required this.startMs,
+    required this.endMs,
+    required this.speed0,
+    required this.accel,
+    required this.startVisualMs,
+  });
+
+  final double startMs;
+  final double endMs; // double.infinity for final open segment
+  final double speed0;
+  final double accel; // 0 for constant speed, non-zero for linear ramp
+  final double startVisualMs;
+
+  double evalVisual(double t) {
+    final dt = t - startMs;
+    return startVisualMs + speed0 * dt + 0.5 * accel * dt * dt;
+  }
+
+  double evalSpeed(double t) => speed0 + accel * (t - startMs);
+}
+
+/// Precomputed exact piecewise-quadratic Soflan visual-distance integral engine
+/// aligned with `specs/highway_3d_sync.md` Section 2.2.
+///
+/// Computes `Phi_g(t) = ∫_0^t s_g(u) du` in O(log M) per query, supporting:
+/// - Positive acceleration (`speed > 1.0`)
+/// - Slowdown (`0 < speed < 1.0`)
+/// - Complete freeze (`speed == 0.0`)
+/// - Reverse scroll (`speed < 0.0`)
+/// - Linear speed ramps (`rampDurationEvents: true`) and constant windowed SFL
+/// - Independent `hiSpeedGroup` tracks
+class SoflanTimeline {
+  SoflanTimeline._(this._groupSegments);
+
+  /// Identity timeline (constant 1.0x speed everywhere).
+  static final SoflanTimeline identity = SoflanTimeline.fromEvents(const []);
+
+  final Map<int, List<_SoflanSegment>> _groupSegments;
+
+  /// Builds a precomputed Soflan timeline from [SpeedEvent]s.
+  ///
+  /// - When [rampDurationEvents] is `false` (default, standard `.c2s` `SFL`/`TIL`):
+  ///   events with `durationMs > 0` override speed on `[timeMs, timeMs + durationMs)`
+  ///   and revert to the underlying baseline speed afterward; events with
+  ///   `durationMs <= 0` act as persistent step changes.
+  /// - When [rampDurationEvents] is `true` (`specs/highway_3d_sync.md` Section 2.2):
+  ///   events with `durationMs > 0` smoothly ramp speed linearly from `s_prev`
+  ///   to `speedMultiplier` over `[timeMs, timeMs + durationMs]` and hold
+  ///   `speedMultiplier` afterward (exact quadratic visual integral).
+  factory SoflanTimeline.fromEvents(
+    List<SpeedEvent> events, {
+    bool rampDurationEvents = false,
+  }) {
+    if (events.isEmpty) {
+      return SoflanTimeline._(const {
+        0: [
+          _SoflanSegment(
+            startMs: 0.0,
+            endMs: double.infinity,
+            speed0: 1.0,
+            accel: 0.0,
+            startVisualMs: 0.0,
+          ),
+        ],
+      });
+    }
+
+    final byGroup = <int, List<SpeedEvent>>{};
+    for (final ev in events) {
+      (byGroup[ev.hiSpeedGroup] ??= []).add(ev);
+    }
+    byGroup.putIfAbsent(0, () => const []);
+
+    final groupSegments = <int, List<_SoflanSegment>>{};
+    for (final entry in byGroup.entries) {
+      groupSegments[entry.key] = rampDurationEvents
+          ? _buildRampSegments(entry.value)
+          : _buildWindowedSegments(entry.value);
+    }
+
+    return SoflanTimeline._(groupSegments);
+  }
+
+  static List<_SoflanSegment> _buildRampSegments(List<SpeedEvent> rawEvents) {
+    if (rawEvents.isEmpty) {
+      return const [
+        _SoflanSegment(
+          startMs: 0.0,
+          endMs: double.infinity,
+          speed0: 1.0,
+          accel: 0.0,
+          startVisualMs: 0.0,
+        ),
+      ];
+    }
+
+    final sorted = [...rawEvents]..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final segments = <_SoflanSegment>[];
+    double curT = math.min(0.0, sorted.first.timeMs);
+    double curSpeed = 1.0;
+    double accVisual = curT; // integrate from 0 at 1.0x
+
+    for (int i = 0; i < sorted.length; i++) {
+      final ev = sorted[i];
+      final t0 = ev.timeMs.isFinite ? ev.timeMs : 0.0;
+      final nextEvT = (i + 1 < sorted.length)
+          ? sorted[i + 1].timeMs
+          : double.infinity;
+
+      if (t0 > curT + 1e-9) {
+        segments.add(
+          _SoflanSegment(
+            startMs: curT,
+            endMs: t0,
+            speed0: curSpeed,
+            accel: 0.0,
+            startVisualMs: accVisual,
+          ),
+        );
+        accVisual += (t0 - curT) * curSpeed;
+        curT = t0;
+      }
+
+      if (ev.durationMs > 1e-9 && ev.durationMs.isFinite) {
+        final rampEnd = math.min(t0 + ev.durationMs, nextEvT);
+        final dt = rampEnd - t0;
+        final accel = (ev.speedMultiplier - curSpeed) / ev.durationMs;
+        if (dt > 1e-9) {
+          segments.add(
+            _SoflanSegment(
+              startMs: t0,
+              endMs: rampEnd,
+              speed0: curSpeed,
+              accel: accel,
+              startVisualMs: accVisual,
+            ),
+          );
+          accVisual += curSpeed * dt + 0.5 * accel * dt * dt;
+          curSpeed = curSpeed + accel * dt;
+          curT = rampEnd;
+        } else {
+          curSpeed = ev.speedMultiplier;
+        }
+      } else {
+        curSpeed = ev.speedMultiplier;
+      }
+    }
+
+    segments.add(
+      _SoflanSegment(
+        startMs: curT,
+        endMs: double.infinity,
+        speed0: curSpeed,
+        accel: 0.0,
+        startVisualMs: accVisual,
+      ),
+    );
+    return segments;
+  }
+
+  static List<_SoflanSegment> _buildWindowedSegments(
+    List<SpeedEvent> rawEvents,
+  ) {
+    if (rawEvents.isEmpty) {
+      return const [
+        _SoflanSegment(
+          startMs: 0.0,
+          endMs: double.infinity,
+          speed0: 1.0,
+          accel: 0.0,
+          startVisualMs: 0.0,
+        ),
+      ];
+    }
+
+    final bpSet = <double>{0.0};
+    for (final ev in rawEvents) {
+      final t0 = ev.timeMs.isFinite ? ev.timeMs : 0.0;
+      bpSet.add(t0);
+      if (ev.durationMs > 0.0 && ev.durationMs.isFinite) {
+        bpSet.add(t0 + ev.durationMs);
+      }
+    }
+    final breakpoints = bpSet.toList()..sort();
+
+    final persistent = rawEvents.where((e) => e.durationMs <= 0.0).toList()
+      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final windowed = rawEvents.where((e) => e.durationMs > 0.0).toList()
+      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+
+    double speedAtSample(double sampleMs) {
+      double baseSpeed = 1.0;
+      for (final p in persistent) {
+        if (p.timeMs <= sampleMs) {
+          baseSpeed = p.speedMultiplier;
+        } else {
+          break;
+        }
+      }
+      bool hasWindow = false;
+      double winSpeed = baseSpeed;
+      for (final w in windowed) {
+        if (w.timeMs <= sampleMs && sampleMs < w.timeMs + w.durationMs) {
+          winSpeed = w.speedMultiplier;
+          hasWindow = true;
+        }
+      }
+      return hasWindow ? winSpeed : baseSpeed;
+    }
+
+    final segments = <_SoflanSegment>[];
+    double accVisual = 0.0;
+
+    final firstBp = breakpoints.first;
+    if (firstBp > 0.0) {
+      segments.add(
+        _SoflanSegment(
+          startMs: 0.0,
+          endMs: firstBp,
+          speed0: 1.0,
+          accel: 0.0,
+          startVisualMs: 0.0,
+        ),
+      );
+      accVisual = firstBp;
+    }
+
+    for (int i = 0; i < breakpoints.length; i++) {
+      final start = breakpoints[i];
+      final end = (i + 1 < breakpoints.length)
+          ? breakpoints[i + 1]
+          : double.infinity;
+      if (end - start < 1e-9) continue;
+
+      final sampleT = end.isFinite ? (start + end) * 0.5 : start + 1.0;
+      final spd = speedAtSample(sampleT);
+
+      if (segments.isNotEmpty &&
+          segments.last.accel == 0.0 &&
+          (segments.last.speed0 - spd).abs() < 1e-9 &&
+          (segments.last.endMs - start).abs() < 1e-9) {
+        final prev = segments.removeLast();
+        segments.add(
+          _SoflanSegment(
+            startMs: prev.startMs,
+            endMs: end,
+            speed0: prev.speed0,
+            accel: 0.0,
+            startVisualMs: prev.startVisualMs,
+          ),
+        );
+      } else {
+        segments.add(
+          _SoflanSegment(
+            startMs: start,
+            endMs: end,
+            speed0: spd,
+            accel: 0.0,
+            startVisualMs: accVisual,
+          ),
+        );
+      }
+
+      if (end.isFinite) {
+        accVisual += (end - start) * spd;
+      }
+    }
+
+    return segments.isEmpty
+        ? const [
+            _SoflanSegment(
+              startMs: 0.0,
+              endMs: double.infinity,
+              speed0: 1.0,
+              accel: 0.0,
+              startVisualMs: 0.0,
+            ),
+          ]
+        : segments;
+  }
+
+  List<_SoflanSegment> _segmentsFor(int hiSpeedGroup) {
+    return _groupSegments[hiSpeedGroup] ?? _groupSegments[0]!;
+  }
+
+  /// Integrated visual position `Phi_g(timeMs)` in visual milliseconds (vms).
+  double visualPositionMs(double timeMs, {int hiSpeedGroup = 0}) {
+    final segs = _segmentsFor(hiSpeedGroup);
+    if (timeMs < segs.first.startMs) {
+      return segs.first.startVisualMs + (timeMs - segs.first.startMs);
+    }
+
+    int lo = 0;
+    int hi = segs.length - 1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final seg = segs[mid];
+      if (timeMs < seg.startMs) {
+        hi = mid - 1;
+      } else if (timeMs >= seg.endMs) {
+        lo = mid + 1;
+      } else {
+        return seg.evalVisual(timeMs);
+      }
+    }
+
+    return segs.last.evalVisual(timeMs);
+  }
+
+  /// Relative visual distance `Phi_g(targetTimeMs) - Phi_g(currentTimeMs)`.
+  ///
+  /// Identity invariant: `relativeVisualMs(t, t) == 0.0` regardless of stops or reversals.
+  double relativeVisualMs(
+    double targetTimeMs,
+    double currentTimeMs, {
+    int hiSpeedGroup = 0,
+  }) {
+    return visualPositionMs(targetTimeMs, hiSpeedGroup: hiSpeedGroup) -
+        visualPositionMs(currentTimeMs, hiSpeedGroup: hiSpeedGroup);
+  }
+
+  /// Instantaneous speed multiplier `s_g(timeMs)`.
+  double speedAt(double timeMs, {int hiSpeedGroup = 0}) {
+    final segs = _segmentsFor(hiSpeedGroup);
+    if (timeMs < segs.first.startMs) return 1.0;
+    int lo = 0;
+    int hi = segs.length - 1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final seg = segs[mid];
+      if (timeMs < seg.startMs) {
+        hi = mid - 1;
+      } else if (timeMs >= seg.endMs) {
+        lo = mid + 1;
+      } else {
+        return seg.evalSpeed(timeMs);
+      }
+    }
+    return segs.last.evalSpeed(timeMs);
+  }
+
+  /// Computes exact visual envelope `[minPhi, maxPhi]` over `[startMs, endMs]`,
+  /// checking endpoints, internal SpeedEvent breakpoints, and ramp stationary
+  /// points where `s_g(t*) == 0` (`specs/highway_3d_sync.md` Section 2.3).
+  (double minPhi, double maxPhi) visualEnvelopeMs(
+    double startMs,
+    double endMs, {
+    int hiSpeedGroup = 0,
+  }) {
+    final loT = math.min(startMs, endMs);
+    final hiT = math.max(startMs, endMs);
+    final pStart = visualPositionMs(loT, hiSpeedGroup: hiSpeedGroup);
+    final pEnd = visualPositionMs(hiT, hiSpeedGroup: hiSpeedGroup);
+    double minP = math.min(pStart, pEnd);
+    double maxP = math.max(pStart, pEnd);
+
+    final segs = _segmentsFor(hiSpeedGroup);
+    for (int i = 0; i < segs.length; i++) {
+      final seg = segs[i];
+      if (seg.endMs <= loT) continue;
+      if (seg.startMs >= hiT) break;
+
+      if (seg.startMs > loT && seg.startMs < hiT) {
+        final v = seg.startVisualMs;
+        if (v < minP) minP = v;
+        if (v > maxP) maxP = v;
+      }
+      if (seg.accel.abs() > 1e-12) {
+        final tStar = seg.startMs - seg.speed0 / seg.accel;
+        if (tStar > math.max(loT, seg.startMs) &&
+            tStar < math.min(hiT, seg.endMs)) {
+          final v = seg.evalVisual(tStar);
+          if (v < minP) minP = v;
+          if (v > maxP) maxP = v;
+        }
+      }
+    }
+    return (minP, maxP);
+  }
+}
+
+/// Load-time precomputed non-monotone suffix-minimum culling index for
+/// reverse Soflan charts (`specs/highway_3d_sync.md` Section 2.3).
+///
+/// Guarantees O(K_vis) frame scanning without EVER missing notes that fold back
+/// into the visible window during negative-speed (`speed < 0`) segments.
+class SoflanChartIndex {
+  SoflanChartIndex._({
+    required this.timeline,
+    required this.notePhiMin,
+    required this.notePhiMax,
+    required this.suffixPhiMin,
+    required this.noteCount,
+  });
+
+  factory SoflanChartIndex.build(
+    CompiledChart chart, {
+    bool rampDurationEvents = false,
+  }) {
+    final timeline = SoflanTimeline.fromEvents(
+      chart.speedEvents,
+      rampDurationEvents: rampDurationEvents,
+    );
+    final n = chart.notes.length;
+    final phiMin = Float64List(n);
+    final phiMax = Float64List(n);
+    final sufMin = Float64List(n);
+
+    for (int i = 0; i < n; i++) {
+      final note = chart.notes[i];
+      final env = timeline.visualEnvelopeMs(
+        note.timeMs,
+        note.effectiveEndMs,
+        hiSpeedGroup: note.hiSpeedGroup,
+      );
+      phiMin[i] = env.$1;
+      phiMax[i] = env.$2;
+    }
+
+    double runningMin = double.infinity;
+    for (int i = n - 1; i >= 0; i--) {
+      if (phiMin[i] < runningMin) runningMin = phiMin[i];
+      sufMin[i] = runningMin;
+    }
+
+    return SoflanChartIndex._(
+      timeline: timeline,
+      notePhiMin: phiMin,
+      notePhiMax: phiMax,
+      suffixPhiMin: sufMin,
+      noteCount: n,
+    );
+  }
+
+  final SoflanTimeline timeline;
+  final Float64List notePhiMin;
+  final Float64List notePhiMax;
+  final Float64List suffixPhiMin;
+  final int noteCount;
+
+  /// Returns indices of all notes whose visual envelope intersects `[phiLow, phiHigh]`
+  /// for group 0 (useful for tests & non-monotone reverse Soflan validation).
+  List<int> queryVisibleIndices({
+    required double currentTimeMs,
+    required double minRelativeVisualMs,
+    required double maxRelativeVisualMs,
+  }) {
+    final nowPhi0 = timeline.visualPositionMs(currentTimeMs);
+    final phiLow = nowPhi0 + minRelativeVisualMs;
+    final phiHigh = nowPhi0 + maxRelativeVisualMs;
+    final result = <int>[];
+    for (int i = 0; i < noteCount; i++) {
+      if (suffixPhiMin[i] > phiHigh) break;
+      if (notePhiMax[i] < phiLow || notePhiMin[i] > phiHigh) continue;
+      result.add(i);
+    }
+    return result;
+  }
+}
+
+/// Result of clipping a 1D depth segment `(z0, lane0, width0) -> (z1, lane1, width1)`
+/// against a visible depth interval `[minZ, maxZ]`.
+class ClippedDepthSegment {
+  const ClippedDepthSegment({
+    required this.z0,
+    required this.lane0,
+    required this.width0,
+    required this.z1,
+    required this.lane1,
+    required this.width1,
+  });
+
+  final double z0;
+  final double lane0;
+  final double width0;
+  final double z1;
+  final double lane1;
+  final double width1;
+}
+
+/// Result of 3D camera-space near-plane clipping (`z_c >= z_near`).
+class ClippedCameraSegment {
+  const ClippedCameraSegment({
+    required this.xc0,
+    required this.yc0,
+    required this.zc0,
+    required this.xc1,
+    required this.yc1,
+    required this.zc1,
+  });
+
+  final double xc0;
+  final double yc0;
+  final double zc0;
+  final double xc1;
+  final double yc1;
+  final double zc1;
+}
+
+/// Projected 2D screen point with exact 3D camera-space depth and normalized `(u, v)`.
+class ProjectedPoint {
+  const ProjectedPoint({
+    required this.x,
+    required this.y,
+    required this.u,
+    required this.v,
+    required this.scale,
+    required this.zNorm,
+    required this.worldZ,
+    required this.cameraZ,
+  });
+
+  final double x;
+  final double y;
+  final double u;
+  final double v;
+  final double scale;
+  final double zNorm;
+  final double worldZ;
+  final double cameraZ;
+
+  Offset get offset => Offset(x, y);
+}
+
+/// 16-Track 3D Pinhole Perspective Camera & Highway Projection Model
+/// strictly aligned with `specs/highway_3d_sync.md` Sections 1 & 2.
+///
+/// Key mathematical guarantees:
+/// - **Theorem 1.1 (Zero-Seam Touch Slider Alignment)**:
+///   At `Y = 0, Z = zBot (-0.248035)`, every lane divider `k = 0..16` maps
+///   precisely to `u = k / 16` and `v = 1.0` across all aspect ratios!
+/// - **Anti-Distortion Near-Plane Guard**:
+///   Camera space `z_c` is clamped / clipped at `zNearCamera = 0.35`, preventing
+///   singularities (`1 / 0`) or inverted polygons behind the camera.
+/// - **3D Track Cover Depth Inversion**:
+///   `trackCoverRatio` in `[0.0, 0.65]` maps linearly in screen `v` from
+///   `vFar` to `vJudge` and inverts analytically to 3D world depth `zCover`,
+///   so elevated 3D `AIR` arrows (`Y in [0.06, 0.50]`) are NEVER decapitated!
+class HighwayProjection {
+  HighwayProjection({
+    required this.viewportSize,
+    double noteSpeed = 7.5,
+    double trackCoverRatio = 0.0,
+    this.viewportOrigin = Offset.zero,
+    double? sliderHeightRatio,
+    double? highwayWidthRatio,
+    double? highwayHeightRatio,
+  })  : noteSpeed = noteSpeed.clamp(1.0, 16.0),
+        trackCoverRatio = trackCoverRatio.clamp(0.0, 0.65),
+        _isLayoutDocked = sliderHeightRatio != null ||
+            highwayWidthRatio != null ||
+            highwayHeightRatio != null,
+        _sliderHeightRatio =
+            (sliderHeightRatio ?? ChuniLayoutMath.defaultSliderHeightRatio)
+                .clamp(
+                  ChuniLayoutMath.minSliderHeightRatio,
+                  ChuniLayoutMath.maxSliderHeightRatio,
+                ),
+        _highwayWidthRatio =
+            (highwayWidthRatio ?? ChuniLayoutMath.defaultHighwayWidthRatio)
+                .clamp(
+                  ChuniLayoutMath.minHighwayWidthRatio,
+                  ChuniLayoutMath.maxHighwayWidthRatio,
+                ),
+        _highwayHeightRatio =
+            (highwayHeightRatio ?? ChuniLayoutMath.defaultHighwayHeightRatio)
+                .clamp(
+                  ChuniLayoutMath.minHighwayHeightRatio,
+                  ChuniLayoutMath.maxHighwayHeightRatio,
+                ) {
+    _visibleDurationMs = baseApproachMsAtSpeed1 / this.noteSpeed;
+    _kz = zFar / _visibleDurationMs; // == noteSpeed / 375.0 world-units/ms
+    _centerX = viewportOrigin.dx + viewportSize.width * 0.5;
+    _safeNearClip = zBot / zFar;
+
+    if (!_isLayoutDocked) {
+      _depthCompression = 1.0;
+      _zcFarEff = zcFar;
+      _vFarRaw = vFar;
+      _xScale = 1.0;
+      _yScale = 1.0;
+      _vJudgeTarget = vJudge;
+      _vFarTarget = vFar;
+      _sliderTopY = viewportOrigin.dy + viewportSize.height;
+      _judgeY = viewportOrigin.dy + vJudge * viewportSize.height;
+      _vanishingY = viewportOrigin.dy + vFar * viewportSize.height;
+      _highwaySpanY = math.max(1.0, _judgeY - _vanishingY);
+      _bottomWidthRatio = judgeWidthRatio;
+      _topWidthRatio = farWidthRatio;
+
+      final vCov = vFar + this.trackCoverRatio * (vJudge - vFar);
+      _coverBottomY = viewportOrigin.dy + vCov * viewportSize.height;
+      _zCover = this.trackCoverRatio <= 1e-6
+          ? zFar
+          : worldZFromV(vCov).clamp(0.0, zFar);
+      _maxVisibleZ = (_zCover / zFar).clamp(0.0, 1.0);
+    } else {
+      final safeW = math.max(1.0, viewportSize.width);
+      final safeH = math.max(1.0, viewportSize.height);
+
+      // Authentic CHUNITHM perspective ratio (~0.356 top/bottom width) via
+      // compressed camera far plane `layoutZFarCam = 4.0`, preserving exact
+      // projective straight lines for every lane divider & long-note edge.
+      _depthCompression = layoutZFarCam / zFar;
+      _zcFarEff = camHeight * sinTheta + (layoutZFarCam + camBack) * cosTheta;
+      final ycFarEff =
+          -camHeight * cosTheta + (layoutZFarCam + camBack) * sinTheta;
+      _vFarRaw = 0.5 - 0.5 * fy * ycFarEff / _zcFarEff;
+
+      // Exact 1:1 horizontal span matching GroundSliderWidget active 16-lane track
+      // (after subtracting left/right Air bezels) whenever
+      // `highwayWidthRatio == sliderWidthRatio`.
+      final bounds = ChuniLayoutMath.resolveHorizontalTrackBounds(
+        viewportWidth: safeW,
+        widthRatio: _highwayWidthRatio,
+        originX: viewportOrigin.dx,
+      );
+      _bottomWidthRatio = bounds.trackWidth / safeW;
+      _xScale = _bottomWidthRatio / judgeWidthRatio;
+      _topWidthRatio = _bottomWidthRatio * (zcJudge / _zcFarEff);
+
+      // Dock judgeY flush right above GroundSliderWidget's top golden LED bezel
+      // at ANY `sliderHeightRatio` (0.16..0.44), and scale horizon reach by
+      // `highwayHeightRatio` (0.65..1.15).
+      final sliderH =
+          ChuniLayoutMath.resolveSliderHeight(safeH, _sliderHeightRatio);
+      _sliderTopY = viewportOrigin.dy + safeH - sliderH;
+      final judgeGapPx = (sliderH * 0.025).clamp(4.0, 8.0);
+      _judgeY = _sliderTopY - judgeGapPx;
+
+      final hudClearance = (safeH * 0.135).clamp(44.0, 128.0);
+      final baseSpanY = math.max(
+        48.0,
+        _judgeY - (viewportOrigin.dy + hudClearance),
+      );
+      final minVanishingY = viewportOrigin.dy + math.max(24.0, safeH * 0.04);
+      final maxSpanY = math.max(40.0, _judgeY - minVanishingY);
+      final minSpanY = math.min(maxSpanY, math.max(40.0, safeH * 0.18));
+      _highwaySpanY =
+          (baseSpanY * _highwayHeightRatio).clamp(minSpanY, maxSpanY).toDouble();
+      _vanishingY = _judgeY - _highwaySpanY;
+
+      _vJudgeTarget = (_judgeY - viewportOrigin.dy) / safeH;
+      _vFarTarget = (_vanishingY - viewportOrigin.dy) / safeH;
+      _yScale = (_vJudgeTarget - _vFarTarget) /
+          math.max(1e-4, vJudge - _vFarRaw);
+
+      final vCovScreen =
+          _vFarTarget + this.trackCoverRatio * (_vJudgeTarget - _vFarTarget);
+      _coverBottomY = viewportOrigin.dy + vCovScreen * safeH;
+      final vCovRaw = _vFarRaw + this.trackCoverRatio * (vJudge - _vFarRaw);
+      _zCover = this.trackCoverRatio <= 1e-6
+          ? zFar
+          : (worldZFromV(vCovRaw) / _depthCompression).clamp(0.0, zFar);
+      _maxVisibleZ = (_zCover / zFar).clamp(0.0, 1.0);
+    }
+  }
+
+  /// Creates a slider-docked, 1:1 lane-aligned [HighwayProjection] directly
+  /// from [GameplaySettings].
+  factory HighwayProjection.fromSettings({
+    required Size viewportSize,
+    required GameplaySettings settings,
+    Offset viewportOrigin = Offset.zero,
+  }) {
+    return HighwayProjection(
+      viewportSize: viewportSize,
+      noteSpeed: settings.noteSpeed,
+      trackCoverRatio: settings.trackCoverRatio,
+      viewportOrigin: viewportOrigin,
+      sliderHeightRatio: settings.sliderHeightRatio,
+      highwayWidthRatio: settings.highwayWidthRatio,
+      highwayHeightRatio: settings.highwayHeightRatio,
+    );
+  }
+
+  /// Standard calibrated camera & frustum constants (`specs/highway_3d_sync.md` 1.2).
+  static const int laneCount = 16;
+  static const double camHeight = 1.4000;
+  static const double camBack = 1.6000;
+  static const double pitchRad = 23.5 * math.pi / 180.0;
+  static const double fovYRad = 45.0 * math.pi / 180.0;
+  static final double sinTheta = math.sin(pitchRad); // 0.3987491
+  static final double cosTheta = math.cos(pitchRad); // 0.9170601
+  static final double fy = 1.0 / math.tan(fovYRad * 0.5); // sqrt(2) + 1 = 2.4142136
+  static final double zBot =
+      camHeight / math.tan(pitchRad + fovYRad * 0.5) - camBack; // -0.248035
+  static final double fx =
+      camHeight * sinTheta + (zBot + camBack) * cosTheta; // 1.798120
+  static const double zJudge = 0.0;
+  static const double zFar = 12.0;
+  static const double layoutZFarCam = 4.0;
+  static const double zNearCamera = 0.3500;
+
+  /// Base visible lookahead window at speed 1.0 (`T_vis(V) = 4500 / V` ms;
+  /// at default speed 7.5 -> 600ms, matching `specs/highway_3d_sync.md` 2.2).
+  static const double baseApproachMsAtSpeed1 = 4500.0;
+
+  /// Precomputed judge-line and far-horizon camera-space parameters.
+  static final double zcJudge = camHeight * sinTheta + camBack * cosTheta;
+  static final double ycJudge = -camHeight * cosTheta + camBack * sinTheta;
+  static final double vJudge = 0.5 - 0.5 * fy * ycJudge / zcJudge; // ~0.88491
+
+  static final double zcFar =
+      camHeight * sinTheta + (zFar + camBack) * cosTheta;
+  static final double ycFar =
+      -camHeight * cosTheta + (zFar + camBack) * sinTheta;
+  static final double vFar = 0.5 - 0.5 * fy * ycFar / zcFar; // ~0.11656
+
+  /// Normalized bottom-width and top-width ratios for UI reference.
+  static final double judgeWidthRatio = fx / zcJudge; // ~0.8877
+  static final double farWidthRatio = fx / zcFar; // ~0.1380
+
+  final Size viewportSize;
+  final Offset viewportOrigin;
+  final double noteSpeed;
+  final double trackCoverRatio;
+  final bool _isLayoutDocked;
+  final double _sliderHeightRatio;
+  final double _highwayWidthRatio;
+  final double _highwayHeightRatio;
+
+  late final double _visibleDurationMs;
+  late final double _kz;
+  late final double _depthCompression;
+  late final double _zcFarEff;
+  late final double _vFarRaw;
+  late final double _xScale;
+  late final double _yScale;
+  late final double _vJudgeTarget;
+  late final double _vFarTarget;
+  late final double _sliderTopY;
+  late final double _judgeY;
+  late final double _vanishingY;
+  late final double _highwaySpanY;
+  late final double _centerX;
+  late final double _coverBottomY;
+  late final double _zCover;
+  late final double _maxVisibleZ;
+  late final double _safeNearClip;
+  late final double _bottomWidthRatio;
+  late final double _topWidthRatio;
+
+  double get visibleDurationMs => _visibleDurationMs;
+  double get kz => _kz;
+  double get judgeY => _judgeY;
+  double get vanishingY => _vanishingY;
+  double get highwaySpanY => _highwaySpanY;
+  double get centerX => _centerX;
+  double get coverBottomY => _coverBottomY;
+  double get sliderTopY => _sliderTopY;
+  bool get isLayoutDocked => _isLayoutDocked;
+  double get sliderHeightRatio => _sliderHeightRatio;
+  double get highwayWidthRatio => _highwayWidthRatio;
+  double get highwayHeightRatio => _highwayHeightRatio;
+
+  /// Exact 3D world depth clip plane `Z_cover(trackCoverRatio)` in `[0, zFar]`.
+  double get zCover => _zCover;
+
+  /// Normalized `zCover / zFar` in `[0.0, 1.0]`.
+  double get maxVisibleZ => _maxVisibleZ;
+
+  /// Normalized bottom-edge clip `zBot / zFar`.
+  double get safeNearClip => _safeNearClip;
+
+  /// Perspective ratio `farWidth / judgeWidth`.
+  double get perspectiveRatio => zcJudge / _zcFarEff;
+
+  double get vanishingYRatio => _vFarTarget;
+  double get judgeYRatio => _vJudgeTarget;
+  double get topWidthRatio => _topWidthRatio;
+  double get bottomWidthRatio => _bottomWidthRatio;
+
+  /// Maps continuous lane coordinate `[0..16]` to normalized world `X in [-1..+1]`.
+  static double laneToWorldX(double lane) => (lane - 8.0) / 8.0;
+
+  /// Collapses canonical 32-bit `sliderMask32` (`k = 2 * lane + row`) into a
+  /// 16-bit per-lane pressed mask (`bit i = lane i pressed on either row`).
+  static int laneMask16FromSlider32(int sliderMask32) {
+    int mask16 = 0;
+    for (int lane = 0; lane < laneCount; lane++) {
+      if (((sliderMask32 >>> (lane * 2)) & 0x3) != 0) {
+        mask16 |= (1 << lane);
+      }
+    }
+    return mask16;
+  }
+
+  /// Converts Soflan relative visual distance (ms) to 3D world depth `Z`.
+  double visualMsToWorldZ(double visualDeltaMs) => visualDeltaMs * _kz;
+
+  /// Converts Soflan relative visual distance (ms) to normalized depth `zNorm = Z / zFar`.
+  double visualMsToZ(double visualDeltaMs) =>
+      visualDeltaMs / _visibleDurationMs;
+
+  /// Converts normalized depth `zNorm` (`0 = judge, 1 = far`) to world depth `Z`.
+  static double normToWorldZ(double zNorm) => zNorm * zFar;
+
+  /// Converts world depth `Z` to normalized depth `zNorm = Z / zFar`.
+  static double worldZToNorm(double worldZ) => worldZ / zFar;
+
+  /// Camera-space `(xc, yc, zc)` for world point `(X, Y, Z)`.
+  static (double xc, double yc, double zc) worldToCamera(
+    double worldX,
+    double worldY,
+    double worldZ,
+  ) {
+    final yc = (worldY - camHeight) * cosTheta + (worldZ + camBack) * sinTheta;
+    final zc = (camHeight - worldY) * sinTheta + (worldZ + camBack) * cosTheta;
+    return (worldX, yc, zc);
+  }
+
+  /// Exact 3D Sutherland-Hodgman near-plane clip in camera space (`z_c >= zNearCamera`).
+  ///
+  /// Returns `null` if both endpoints lie behind `zNearCamera`.
+  static ClippedCameraSegment? clipCameraSegment({
+    required double xc0,
+    required double yc0,
+    required double zc0,
+    required double xc1,
+    required double yc1,
+    required double zc1,
+  }) {
+    if (zc0 < zNearCamera && zc1 < zNearCamera) return null;
+    double ax = xc0, ay = yc0, az = zc0;
+    double bx = xc1, by = yc1, bz = zc1;
+
+    if (az < zNearCamera) {
+      final t = (zNearCamera - az) / (bz - az);
+      ax = ax + (bx - ax) * t;
+      ay = ay + (by - ay) * t;
+      az = zNearCamera;
+    } else if (bz < zNearCamera) {
+      final t = (zNearCamera - az) / (bz - az);
+      bx = ax + (bx - ax) * t;
+      by = ay + (by - ay) * t;
+      bz = zNearCamera;
+    }
+
+    return ClippedCameraSegment(
+      xc0: ax,
+      yc0: ay,
+      zc0: az,
+      xc1: bx,
+      yc1: by,
+      zc1: bz,
+    );
+  }
+
+  /// Exact analytical inverse ground projection: viewport `v` -> world depth `Z`.
+  static double worldZFromV(double v) {
+    final eta = (1.0 - 2.0 * v) / fy;
+    final denom = math.max(1e-4, sinTheta - eta * cosTheta);
+    return camHeight * (cosTheta + eta * sinTheta) / denom - camBack;
+  }
+
+  /// Exact inverse of [screenYAtZ]: recovers normalized `zNorm = Z / zFar` from screen Y.
+  double zFromScreenY(double screenY) {
+    final vScreen =
+        (screenY - viewportOrigin.dy) / math.max(1.0, viewportSize.height);
+    final rawV = vJudge - (_vJudgeTarget - vScreen) / math.max(1e-4, _yScale);
+    final zCam = worldZFromV(rawV);
+    return (zCam / _depthCompression) / zFar;
+  }
+
+  /// Projects an arbitrary 3D world point `(worldX, worldY, worldZ)` to screen coordinates.
+  ProjectedPoint projectWorld3D(double worldX, double worldY, double worldZ) {
+    final zCam = worldZ * _depthCompression;
+    final yc = (worldY - camHeight) * cosTheta + (zCam + camBack) * sinTheta;
+    final rawZc =
+        (camHeight - worldY) * sinTheta + (zCam + camBack) * cosTheta;
+    final zc = math.max(rawZc, zNearCamera);
+    final q = 1.0 / zc;
+    final rawU = 0.5 + 0.5 * fx * worldX * q;
+    final rawV = 0.5 - 0.5 * fy * yc * q;
+    final u = 0.5 + _xScale * (rawU - 0.5);
+    final v = _vJudgeTarget - _yScale * (vJudge - rawV);
+    return ProjectedPoint(
+      x: viewportOrigin.dx + u * viewportSize.width,
+      y: viewportOrigin.dy + v * viewportSize.height,
+      u: u,
+      v: v,
+      scale: zcJudge * q,
+      zNorm: worldZ / zFar,
+      worldZ: worldZ,
+      cameraZ: zc,
+    );
+  }
+
+  /// Perspective scale factor `s(zNorm) = zcJudge / zc(0, 0, zNorm * zFar)`.
+  /// `s(0.0) == 1.0` at judgment line, `s(1.0) == perspectiveRatio` at horizon.
+  double scaleAtZ(double zNorm) {
+    final zCam = math.max(zNorm * zFar, zBot) * _depthCompression;
+    final zc = math.max(
+      camHeight * sinTheta + (zCam + camBack) * cosTheta,
+      zNearCamera,
+    );
+    return zcJudge / zc;
+  }
+
+  /// Screen Y coordinate for ground point at normalized depth `zNorm`.
+  double screenYAtZ(double zNorm) {
+    final worldZ = math.max(zNorm * zFar, zBot);
+    return projectWorld3D(0.0, 0.0, worldZ).y;
+  }
+
+  /// Screen X coordinate for ground point `(lane, zNorm)`.
+  double screenXAt(double lane, double zNorm) {
+    final worldZ = math.max(zNorm * zFar, zBot);
+    return projectWorld3D(laneToWorldX(lane), 0.0, worldZ).x;
+  }
+
+  /// Exact screen X coordinate of the left boundary of [lane] (`0..16`) at
+  /// normalized depth [zNorm] (defaults to `0.0`, the judgment line).
+  ///
+  /// When docked (`HighwayProjection.fromSettings`) with
+  /// `highwayWidthRatio == sliderWidthRatio`, `laneLeftX(i)` at `zNorm = 0.0`
+  /// equals `GroundSliderWidget.laneDividerX(..., i)` to sub-pixel precision.
+  double laneLeftX(num lane, {double zNorm = 0.0}) =>
+      screenXAt(lane.toDouble(), zNorm);
+
+  /// Exact screen X coordinate of the right boundary of [lane] at [zNorm].
+  double laneRightX(num lane, {double zNorm = 0.0}) =>
+      screenXAt(lane.toDouble() + 1.0, zNorm);
+
+  /// Exact screen X coordinate of the center of [lane] at [zNorm].
+  double laneCenterX(num lane, {double zNorm = 0.0}) =>
+      screenXAt(lane.toDouble() + 0.5, zNorm);
+
+  /// Projects a ground point `(lane, zNorm)` onto screen coordinates.
+  ProjectedPoint projectGround(double lane, double zNorm) {
+    final worldZ = math.max(zNorm * zFar, zBot);
+    return projectWorld3D(laneToWorldX(lane), 0.0, worldZ);
+  }
+
+  /// Projects an elevated 3D Air point `(lane, zNorm, heightUnits)` using
+  /// true 3D camera height `Y = 0.30 * heightUnits` (`specs/highway_3d_sync.md` 1.1).
+  ProjectedPoint projectAir(
+    double lane,
+    double zNorm, {
+    double heightUnits = 1.0,
+  }) {
+    final worldZ = math.max(zNorm * zFar, zBot);
+    return projectWorld3D(laneToWorldX(lane), 0.30 * heightUnits, worldZ);
+  }
+
+  /// Returns whether a note at normalized depth `zNorm` lies inside the visible
+  /// 3D world frustum `[safeNearClip, maxVisibleZ]`.
+  bool isZVisible(double zNorm, {bool ignoreTrackCover = false}) {
+    final zMax = ignoreTrackCover ? 1.0 : _maxVisibleZ;
+    return zNorm >= _safeNearClip && zNorm <= zMax;
+  }
+
+  /// Returns whether a note at 3D world depth `worldZ` lies inside `[zBot, zCover]`.
+  bool isWorldZVisible(double worldZ, {bool ignoreTrackCover = false}) {
+    final hi = ignoreTrackCover ? zFar : _zCover;
+    return worldZ >= zBot && worldZ <= hi;
+  }
+
+  /// Clips a depth segment `(z0, lane0, width0) -> (z1, lane1, width1)` in
+  /// normalized depth space against `[minZ, maxZ]` (defaults to `[safeNearClip, maxVisibleZ]`).
+  ///
+  /// Handles both forward (`z0 <= z1`) and reverse Soflan (`z0 > z1`) segments cleanly.
+  ClippedDepthSegment? clipSegment({
+    required double z0,
+    required double lane0,
+    required double width0,
+    required double z1,
+    required double lane1,
+    required double width1,
+    double? minZ,
+    double? maxZ,
+  }) {
+    final lo = minZ ?? _safeNearClip;
+    final hi = maxZ ?? _maxVisibleZ;
+    if (lo > hi) return null;
+
+    if ((z0 < lo && z1 < lo) || (z0 > hi && z1 > hi)) {
+      return null;
+    }
+
+    final dz = z1 - z0;
+    if (dz.abs() < 1e-9) {
+      if (z0 < lo || z0 > hi) return null;
+      return ClippedDepthSegment(
+        z0: z0,
+        lane0: lane0,
+        width0: width0,
+        z1: z1,
+        lane1: lane1,
+        width1: width1,
+      );
+    }
+
+    double tMin = 0.0;
+    double tMax = 1.0;
+
+    final tLo = (lo - z0) / dz;
+    final tHi = (hi - z0) / dz;
+
+    if (dz > 0) {
+      if (tLo > tMin) tMin = tLo;
+      if (tHi < tMax) tMax = tHi;
+    } else {
+      if (tHi > tMin) tMin = tHi;
+      if (tLo < tMax) tMax = tLo;
+    }
+
+    if (tMin > tMax) return null;
+
+    return ClippedDepthSegment(
+      z0: z0 + dz * tMin,
+      lane0: lane0 + (lane1 - lane0) * tMin,
+      width0: width0 + (width1 - width0) * tMin,
+      z1: z0 + dz * tMax,
+      lane1: lane0 + (lane1 - lane0) * tMax,
+      width1: width0 + (width1 - width0) * tMax,
+    );
+  }
+
+  /// Perspective-affine error bound subdivision count (`specs/highway_3d_sync.md` 2.5):
+  /// ensures adjacent micro-quad camera depth ratio `rho <= 1.12` (UV error < 0.08%).
+  int perspectiveSubdivisions(double zNorm0, double zNorm1) {
+    final zCam0 = math.max(zNorm0 * zFar, zBot) * _depthCompression;
+    final zCam1 = math.max(zNorm1 * zFar, zBot) * _depthCompression;
+    final zc0 = math.max(
+      camHeight * sinTheta + (zCam0 + camBack) * cosTheta,
+      zNearCamera,
+    );
+    final zc1 = math.max(
+      camHeight * sinTheta + (zCam1 + camBack) * cosTheta,
+      zNearCamera,
+    );
+    final rho = math.max(zc0, zc1) / math.max(1e-4, math.min(zc0, zc1));
+    if (rho <= 1.12) return 1;
+    if (rho <= 1.25) return 2;
+    return 4;
+  }
+
+  /// Half-thickness in pixels for a note bar at normalized depth `zNorm`.
+  double noteHalfThicknessPx(double zNorm, {double baseThicknessPx = 7.5}) {
+    return math.max(1.2, baseThicknessPx * scaleAtZ(zNorm));
+  }
+}

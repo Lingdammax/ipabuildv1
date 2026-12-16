@@ -1,0 +1,1334 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
+
+import '../arcade_assets/arcade_assets.dart';
+import '../audio/audio.dart';
+import '../core_types/core_types.dart';
+import '../engine_bridge/engine_bridge.dart';
+import '../features/features.dart';
+import '../input/input.dart';
+import '../ui/flow/flow.dart';
+import '../ui/header_and_userbox/header_and_userbox.dart';
+import '../ui/select/select.dart';
+
+/// Central application state coordinator wiring all clean-room ChuniMate
+/// subsystems together: storage, localization, hybrid Rust/Dart engine bridge,
+/// layered VFS & pack upgrades, network source/offline sync, low-latency audio
+/// with extracted audio kit discovery, GPU DDS/SVO/AFB texture atlas, A000
+/// cosmetic catalog & UserBox loadout, jacket cache, multi-touch/Air input
+/// coordinator, and Wi-Fi wireless receiver.
+class ChuniAppController extends ChangeNotifier {
+  ChuniAppController({
+    LocalStorageService? storage,
+    ChuniTranslationLoader? translation,
+    ChuniEngineBridge? bridge,
+    ChuniAudioEngine? audioEngine,
+    ChuniInputCoordinator? inputCoordinator,
+    WirelessControllerServer? wirelessServer,
+    ArcadeTextureAtlas? textureAtlas,
+    ArcadeA000Catalog? a000Catalog,
+    WindowsDisplayController? windowsDisplayController,
+    this.extractedUiKitDir = ArcadeTextureAtlas.defaultExtractedUiKitDir,
+    this.extractedAudioKitDir = ChuSfxResolver.defaultExtractedAudioKitDir,
+    this.autoDetectMateFiles = true,
+    this.enableHardwareAudio = true,
+    this.enableWindowsDisplayControl = true,
+    this.enableBundledStarterPack = true,
+    this.initStepTimeout = const Duration(seconds: 8),
+    this.starterPackTimeout = const Duration(seconds: 60),
+    this.bundledStarterPackExistsChecker,
+    this.bundledStarterPackLoader,
+  })  : storage = storage ?? LocalStorageService(),
+        translation = translation ?? ChuniTranslationLoader(),
+        bridge = bridge ?? HybridChuniEngineBridge(),
+        audioEngine = audioEngine ??
+            ChuniAudioEngine(enableHardwareAudio: enableHardwareAudio),
+        inputCoordinator = inputCoordinator ?? ChuniInputCoordinator() {
+    if (textureAtlas != null) {
+      this.textureAtlas = textureAtlas;
+      _ownsTextureAtlas = false;
+    } else if (autoDetectMateFiles) {
+      this.textureAtlas = ArcadeTextureAtlas.instance;
+      _ownsTextureAtlas = false;
+    } else {
+      this.textureAtlas = ArcadeTextureAtlas(
+        autoDetectDefaultDirs: false,
+        bridge: this.bridge,
+      );
+      _ownsTextureAtlas = true;
+    }
+
+    if (a000Catalog != null) {
+      this.a000Catalog = a000Catalog;
+    } else if (autoDetectMateFiles) {
+      this.a000Catalog = ArcadeA000Catalog.instance;
+    } else {
+      this.a000Catalog = ArcadeA000Catalog(autoDetectDefaultDirs: false);
+    }
+
+    this.wirelessServer = wirelessServer ??
+        WirelessControllerServer(
+          coordinator: this.inputCoordinator,
+          autoEchoLedFeedback: true,
+        );
+    networkManager = NetworkProfileManager(
+      storage: this.storage,
+      bridge: this.bridge,
+    );
+    packManager = PackUpgradeManager(
+      bridge: this.bridge,
+      storage: this.storage,
+    );
+    jacketCache = JacketTextureCache(bridge: this.bridge);
+
+    if (windowsDisplayController != null) {
+      windowsDisplay = windowsDisplayController;
+      _ownsWindowsDisplay = false;
+    } else {
+      windowsDisplay = WindowsDisplayController();
+      _ownsWindowsDisplay = true;
+    }
+
+    this.storage.addListener(_forwardNotify);
+    this.translation.addListener(_forwardNotify);
+    networkManager.addListener(_forwardNotify);
+    packManager.addListener(_forwardNotify);
+    windowsDisplay.addListener(_forwardNotify);
+  }
+
+  final LocalStorageService storage;
+  final ChuniTranslationLoader translation;
+  final ChuniEngineBridge bridge;
+  final ChuniAudioEngine audioEngine;
+  final ChuniInputCoordinator inputCoordinator;
+  late final ArcadeTextureAtlas textureAtlas;
+  late final ArcadeA000Catalog a000Catalog;
+  late final bool _ownsTextureAtlas;
+  late final WirelessControllerServer wirelessServer;
+  late final NetworkProfileManager networkManager;
+  late final PackUpgradeManager packManager;
+  late final JacketTextureCache jacketCache;
+  late final WindowsDisplayController windowsDisplay;
+  late final bool _ownsWindowsDisplay;
+
+  final String extractedUiKitDir;
+  final String extractedAudioKitDir;
+  final bool autoDetectMateFiles;
+  final bool enableHardwareAudio;
+  final bool enableWindowsDisplayControl;
+  final bool enableBundledStarterPack;
+  final Duration initStepTimeout;
+  final Duration starterPackTimeout;
+  final Future<bool> Function(String assetPath)? bundledStarterPackExistsChecker;
+  final Future<ByteData> Function(String assetPath)? bundledStarterPackLoader;
+
+  bool _isReady = false;
+  bool _isInitializing = false;
+  bool _disposed = false;
+  String? _initError;
+  String _initStatusMessage = 'MOUNTING CLEAN-ROOM ENGINE & VFS CATALOG...';
+  List<SongEntry> _catalog = const [];
+
+  ArcadeLoadoutSelection _loadout = const ArcadeLoadoutSelection();
+  bool _hasPersistedLoadout = false;
+  AudioKitDiscoveryReport? _audioKitReport;
+
+  SongEntry? _showcaseSong;
+  int _showcaseDiffIdx = 3;
+
+  static bool get _isWindowsRuntime => !kIsWeb && Platform.isWindows;
+
+  bool get isReady => _isReady;
+  bool get isInitializing => _isInitializing;
+  String? get initError => _initError;
+  String get initStatusMessage => _initStatusMessage;
+  List<SongEntry> get catalog => _catalog;
+  VfsVersionInfo? get versionInfo =>
+      packManager.versionInfo ?? bridge.versionInfo;
+
+  GameplaySettings get settings => storage.settings;
+  PlayerProfile get activeProfile => storage.activeProfile;
+  SegatoolsConfig get segatoolsConfig => storage.segatoolsConfig;
+  ArcadeLoadoutSelection get loadout => _loadout;
+  AudioKitDiscoveryReport? get audioKitReport => _audioKitReport;
+
+  SongEntry? get showcaseSong => _showcaseSong ?? firstPlayableSong;
+  int get showcaseDiffIdx => _showcaseDiffIdx;
+
+  SongEntry? get firstPlayableSong =>
+      _catalog.isNotEmpty ? _catalog.first : null;
+
+  /// Writable cache directory used for debounced song previews and audio cache.
+  String? get writablePreviewCacheDir {
+    if (storage.inMemoryOnly) return null;
+    try {
+      return p.join(storage.rootDirectory.path, 'preview_cache');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  ArcadeStageEntry? get activeStageEntry =>
+      a000Catalog.findStage(_loadout.stageId);
+
+  ArcadeFrameEntry? get activeFrameEntry =>
+      a000Catalog.findFrame(_loadout.frameId);
+
+  /// Resolves the best available DDS portrait path for [characterId] (or the
+  /// active loadout/profile character).
+  /// `tier`: 0 = full `1080x1080` (`_00.dds`), 1 = bust (`_01.dds`), 2 = icon (`_02.dds`).
+  String resolveCharacterPortraitPath({
+    int? characterId,
+    int tier = 0,
+  }) {
+    final targetId = characterId ?? _loadout.characterId;
+    final entry = a000Catalog.findCharacter(targetId) ??
+        a000Catalog.findCharacter(activeProfile.characterId) ??
+        (a000Catalog.characters.isNotEmpty
+            ? a000Catalog.characters.first
+            : null);
+    if (entry != null) {
+      if (tier == 2) {
+        return entry.iconDdsRelPath ??
+            entry.bustDdsRelPath ??
+            entry.fullDdsRelPath;
+      }
+      if (tier == 1) {
+        return entry.bustDdsRelPath ?? entry.fullDdsRelPath;
+      }
+      return entry.fullDdsRelPath;
+    }
+    return ArcadeHeaderPresets.characterPortraitRelPath(targetId, tier: tier);
+  }
+
+  /// Resolves the best available DDS nameplate path for [namePlateId].
+  String resolveNamePlatePath({int? namePlateId}) {
+    final targetId = namePlateId ?? _loadout.namePlateId;
+    final entry = a000Catalog.findNamePlate(targetId) ??
+        (a000Catalog.namePlates.isNotEmpty
+            ? a000Catalog.namePlates.first
+            : null);
+    if (entry != null) return entry.ddsRelPath;
+    return ArcadeHeaderPresets.namePlateRelPath(targetId);
+  }
+
+  void _forwardNotify() {
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void _setInitStatus(String message) {
+    if (_disposed || _initStatusMessage == message) return;
+    _initStatusMessage = message;
+    notifyListeners();
+  }
+
+  String? _resolveEffectiveMateRoot() {
+    final configured = storage.vfsMountConfig.mateRoot.trim();
+    if (configured.isNotEmpty) {
+      // Never probe Windows drive letters (e.g. E:/Game/mate) on Android/iOS.
+      final looksLikeWindowsDrive =
+          configured.length >= 2 && configured[1] == ':';
+      if ((!looksLikeWindowsDrive || _isWindowsRuntime) &&
+          Directory(configured).existsSync()) {
+        return configured;
+      }
+    }
+    if (autoDetectMateFiles &&
+        _isWindowsRuntime &&
+        Directory(p.join(ArcadeTextureAtlas.defaultMateRoot, 'data'))
+            .existsSync()) {
+      return ArcadeTextureAtlas.defaultMateRoot;
+    }
+    return null;
+  }
+
+  /// Resolves an extracted `.chupack` root directory (containing `extracted_ui_kit`,
+  /// `extracted_audio_kit`, `surfboard`, `dds`, `stage`, `namePlate`, or `ddsImage`)
+  /// so mobile builds with bundled or imported `.chupack`s get full arcade visuals & audio.
+  String? _resolvePackAssetRoot() {
+    final candidates = <String>[];
+    if (!storage.inMemoryOnly) {
+      final configuredPack = storage.vfsMountConfig.packDir.trim();
+      if (configuredPack.isNotEmpty) candidates.add(configuredPack);
+      try {
+        candidates.add(storage.defaultPacksDirectoryPath);
+      } catch (_) {}
+    }
+    for (final layer in versionInfo?.layers ?? const <VfsLayerInfo>[]) {
+      if (layer.path.isNotEmpty && !layer.path.startsWith('builtin://')) {
+        candidates.add(layer.path);
+      }
+    }
+
+    bool hasPackAssets(String dirPath) {
+      final d = Directory(dirPath);
+      if (!d.existsSync()) return false;
+      return Directory(p.join(dirPath, 'extracted_ui_kit')).existsSync() ||
+          Directory(p.join(dirPath, 'extracted_audio_kit')).existsSync() ||
+          Directory(p.join(dirPath, 'surfboard')).existsSync() ||
+          Directory(p.join(dirPath, 'dds')).existsSync() ||
+          Directory(p.join(dirPath, 'stage')).existsSync() ||
+          Directory(p.join(dirPath, 'namePlate')).existsSync() ||
+          Directory(p.join(dirPath, 'ddsImage')).existsSync();
+    }
+
+    for (final cand in candidates) {
+      try {
+        if (hasPackAssets(cand)) return cand;
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  String _resolveEffectiveExtractedUiKitDir(String? packAssetRoot) {
+    if (packAssetRoot != null && packAssetRoot.isNotEmpty) {
+      final packUi = p.join(packAssetRoot, 'extracted_ui_kit');
+      if (Directory(packUi).existsSync()) return packUi;
+    }
+    if (!autoDetectMateFiles || extractedUiKitDir.isEmpty) return '';
+    final isDefaultWinPath =
+        extractedUiKitDir == ArcadeTextureAtlas.defaultExtractedUiKitDir;
+    if (isDefaultWinPath && !_isWindowsRuntime) return '';
+    return Directory(extractedUiKitDir).existsSync() ? extractedUiKitDir : '';
+  }
+
+  String _resolveEffectiveExtractedAudioKitDir(String? packAssetRoot) {
+    if (packAssetRoot != null && packAssetRoot.isNotEmpty) {
+      final packAudio = p.join(packAssetRoot, 'extracted_audio_kit');
+      if (Directory(packAudio).existsSync()) return packAudio;
+    }
+    if (!autoDetectMateFiles || extractedAudioKitDir.isEmpty) return '';
+    final isDefaultWinPath =
+        extractedAudioKitDir == ChuSfxResolver.defaultExtractedAudioKitDir;
+    if (isDefaultWinPath && !_isWindowsRuntime) return '';
+    return Directory(extractedAudioKitDir).existsSync()
+        ? extractedAudioKitDir
+        : '';
+  }
+
+  /// Initializes every subsystem safely with bounded timeouts and zero writes
+  /// to read-only game paths so startup can never hang indefinitely on splash.
+  Future<void> initialize() async {
+    if (_isReady || _isInitializing || _disposed) return;
+    _isInitializing = true;
+    _initError = null;
+    _initStatusMessage = 'INITIALIZING LOCAL STORAGE...';
+    notifyListeners();
+
+    try {
+      // 1. Local JSON persistence (always writes to app-writable folder).
+      try {
+        await storage.initialize().timeout(initStepTimeout);
+        await _loadPersistedLoadout().timeout(initStepTimeout);
+      } catch (e) {
+        _initError = 'storage: $e';
+      }
+
+      if (!storage.inMemoryOnly && storage.isInitialized) {
+        try {
+          audioEngine.setWritableCacheDir(
+            p.join(storage.rootDirectory.path, 'sfx_cache'),
+          );
+        } catch (_) {}
+      }
+
+      // 2. Localization loader (only auto-probes Windows E:/Game/mate path on Windows).
+      translation.languageCode = storage.settings.languageCode;
+      if (autoDetectMateFiles && _isWindowsRuntime) {
+        try {
+          await translation.autoLoadDefault().timeout(initStepTimeout);
+        } catch (_) {}
+      }
+
+      // 3. Auto-detect plaintext segatools.ini on first run (Windows only).
+      if (autoDetectMateFiles &&
+          _isWindowsRuntime &&
+          storage.segatoolsConfig.rawIniPath.isEmpty &&
+          storage.segatoolsConfig.dnsDefault.isEmpty) {
+        try {
+          final detectedIni = networkManager.detectDefaultSegatoolsPath();
+          if (detectedIni != null) {
+            final preservedMode = storage.segatoolsConfig.networkSyncMode;
+            final imported = await networkManager
+                .importSegatoolsFromFile(
+                  detectedIni,
+                  alsoImportSiblingFelica: true,
+                )
+                .timeout(initStepTimeout);
+            if (imported.networkSyncMode != preservedMode) {
+              await networkManager
+                  .updateConfig(
+                    imported.copyWith(networkSyncMode: preservedMode),
+                  )
+                  .timeout(initStepTimeout);
+            }
+          }
+        } catch (_) {}
+      }
+
+      // 4. Mount layered VFS (read-only E:/Game/mate, packs, or demo fallback).
+      _setInitStatus('MOUNTING CLEAN-ROOM ENGINE & VFS CATALOG...');
+      try {
+        await packManager.mountCurrent().timeout(initStepTimeout);
+      } catch (_) {
+        // Fallback mount with no mateRoot guarantees built-in demo songs load cleanly.
+        try {
+          await bridge
+              .mount(
+                mateRoot: null,
+                packDir: storage.isInitialized
+                    ? storage.defaultPacksDirectoryPath
+                    : null,
+                extraLayers: const [],
+              )
+              .timeout(initStepTimeout);
+        } catch (_) {}
+      }
+
+      // 4b. iOS auto-discovery for Files App (Documents) & Runner.app/BundledPack/*.chupack.
+      if (enableBundledStarterPack && !storage.inMemoryOnly && !kIsWeb && Platform.isIOS) {
+        try {
+          await packManager
+              .maybeInstallIosExternalPacks(onStatus: _setInitStatus)
+              .timeout(starterPackTimeout);
+        } catch (e) {
+          debugPrint('[ChuniMate] iOS external pack auto-install skipped: $e');
+        }
+      }
+
+      // 4c. Optional first-boot bundled starter-pack auto-extraction (no-op for lean APKs).
+      if (enableBundledStarterPack &&
+          !storage.inMemoryOnly &&
+          !packManager.hasRealMountedCharts) {
+        try {
+          await packManager
+              .maybeInstallBundledStarterPack(
+                assetExistsChecker: bundledStarterPackExistsChecker,
+                assetLoader: bundledStarterPackLoader,
+                onStatus: _setInitStatus,
+              )
+              .timeout(starterPackTimeout);
+        } catch (e) {
+          debugPrint('[ChuniMate] starter pack auto-install skipped: $e');
+        }
+      }
+
+      _setInitStatus('LOADING SONG CATALOG...');
+      try {
+        await reloadCatalog(clearCaches: false).timeout(initStepTimeout);
+      } catch (_) {}
+
+      // 5. Configure GPU Texture Atlas, A000 Catalog, and pack translations.
+      final effectiveMateRoot = _resolveEffectiveMateRoot();
+      final packAssetRoot = _resolvePackAssetRoot();
+      final effectiveAssetRoot = effectiveMateRoot ?? packAssetRoot;
+      final effectiveUiKitDir =
+          _resolveEffectiveExtractedUiKitDir(packAssetRoot);
+      final effectiveAudioKitDir =
+          _resolveEffectiveExtractedAudioKitDir(packAssetRoot);
+
+      if (packAssetRoot != null && translation.fileEntryCount == 0) {
+        final packTrans = File(p.join(packAssetRoot, 'chusan_trans.txt'));
+        if (packTrans.existsSync()) {
+          try {
+            await translation
+                .loadFromFile(packTrans.path)
+                .timeout(initStepTimeout);
+          } catch (_) {}
+        }
+      }
+
+      textureAtlas.configure(
+        mateRoot: effectiveAssetRoot,
+        extractedUiKitDir: effectiveUiKitDir,
+        bridge: bridge,
+      );
+      if (effectiveMateRoot != null) {
+        a000Catalog.configure(
+          mateRoot: effectiveMateRoot,
+          clearCache: false,
+        );
+      } else if (packAssetRoot != null) {
+        a000Catalog.configure(
+          a000Root: packAssetRoot,
+          clearCache: false,
+        );
+      }
+
+      // 6. Initialize low-latency audio engine & discover extracted audio slots.
+      _setInitStatus('INITIALIZING LOW-LATENCY AUDIO ENGINE...');
+      audioEngine.applySettings(storage.settings);
+      try {
+        await audioEngine.initialize().timeout(initStepTimeout);
+      } catch (e) {
+        debugPrint('[ChuniMate] audioEngine.initialize timeout/error: $e');
+      }
+
+      if (effectiveAudioKitDir.isNotEmpty ||
+          (autoDetectMateFiles && effectiveMateRoot != null)) {
+        final sfxCacheDir = (!storage.inMemoryOnly && storage.isInitialized)
+            ? p.join(storage.rootDirectory.path, 'sfx_cache')
+            : null;
+        final needsIosOggTranscode = !kIsWeb && Platform.isIOS;
+        try {
+          _audioKitReport = await audioEngine
+              .discoverAudioKit(
+                extractedAudioKitDir: effectiveAudioKitDir,
+                mateRoot: effectiveMateRoot,
+                bridge: needsIosOggTranscode ? bridge : null,
+                cacheDir: sfxCacheDir,
+              )
+              .timeout(
+                needsIosOggTranscode
+                    ? const Duration(seconds: 30)
+                    : initStepTimeout,
+              );
+        } catch (_) {}
+
+        if (sfxCacheDir != null && effectiveMateRoot != null) {
+          // Fire-and-forget optional bridge fallback for any cues not in extracted kit.
+          // ignore: unawaited_futures
+          audioEngine
+              .discoverAudioKit(
+                extractedAudioKitDir: effectiveAudioKitDir,
+                mateRoot: effectiveMateRoot,
+                bridge: bridge,
+                cacheDir: sfxCacheDir,
+              )
+              .then((report) {
+                if (!_disposed) {
+                  _audioKitReport = report;
+                }
+              })
+              .catchError((_) {});
+        }
+      }
+
+      // 7. Kick off non-blocking A000 scan & core UI texture warm-up on real installs or packs.
+      if (effectiveAssetRoot != null &&
+          (autoDetectMateFiles || packAssetRoot != null)) {
+        // ignore: unawaited_futures
+        a000Catalog
+            .scanAll(parseXmlMetadata: true, maxTrophies: 240)
+            .then((_) {
+              if (!_disposed) {
+                _hydrateAuthenticLoadoutDefaults();
+                notifyListeners();
+              }
+            })
+            .catchError((_) {});
+        // ignore: unawaited_futures
+        textureAtlas
+            .preloadCoreArcadeAssets(
+              includeUi: true,
+              includeGameplayNotes: false,
+              includeEffects: false,
+            )
+            .catchError((_) => 0);
+      }
+
+      // 8. Align input coordinator with persisted Air input mode.
+      inputCoordinator.air.mode = storage.settings.airInputMode;
+
+      // 9. Apply persisted Windows exclusive fullscreen + anti-touch-gesture
+      //    protection (automatically skipped on non-Windows, headless tests,
+      //    and --capture-showcase runs).
+      if (enableWindowsDisplayControl &&
+          storage.settings.windowsExclusiveFullscreen) {
+        try {
+          await windowsDisplay
+              .setExclusiveFullscreen(true)
+              .timeout(initStepTimeout);
+        } catch (_) {}
+      }
+
+      debugPrint(
+        '[ChuniMate] boot complete: isReady=true '
+        'backend=${versionInfo?.engineBackend.name ?? "unknown"} '
+        'mountedSongs=${_catalog.length} '
+        'uiKit=${effectiveUiKitDir.isNotEmpty} '
+        'audioKit=${effectiveAudioKitDir.isNotEmpty}',
+      );
+    } catch (e) {
+      _initError = e.toString();
+      debugPrint('[ChuniMate] boot error (recovering to ready): $e');
+    } finally {
+      _isInitializing = false;
+      _isReady = true;
+      _initStatusMessage = 'READY';
+      if (!_disposed) {
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _loadPersistedLoadout() async {
+    final profile = storage.activeProfile;
+    _loadout = _loadout.copyWith(
+      characterId: profile.characterId,
+      characterName: profile.characterName,
+    );
+    if (storage.inMemoryOnly) return;
+
+    try {
+      final sidecar = File(
+        p.join(storage.rootDirectory.path, 'arcade_loadout.json'),
+      );
+      if (await sidecar.exists()) {
+        final raw = await sidecar.readAsString();
+        final decoded = jsonDecode(raw);
+        if (decoded is Map<String, dynamic>) {
+          _loadout = ArcadeLoadoutSelection.fromJson(decoded);
+          _hasPersistedLoadout = true;
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// Persists an updated [ArcadeLoadoutSelection] (character portrait,
+  /// nameplate, trophy, penguin accessories, stage, frame) to a sidecar JSON
+  /// inside `storage.rootDirectory` without altering `LocalStorageService`.
+  Future<void> updateLoadout(ArcadeLoadoutSelection next) async {
+    _loadout = next;
+    _hasPersistedLoadout = true;
+    if (!storage.inMemoryOnly) {
+      try {
+        final outPath = p.join(
+          storage.rootDirectory.path,
+          'arcade_loadout.json',
+        );
+        assertSafeWritablePath(outPath);
+        final file = File(outPath);
+        if (!await file.parent.exists()) {
+          await file.parent.create(recursive: true);
+        }
+        await file.writeAsString(
+          const JsonEncoder.withIndent('  ').convert(next.toJson()),
+        );
+      } catch (_) {}
+    }
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  void _hydrateAuthenticLoadoutDefaults({bool forceVibrantShowcase = false}) {
+    if (_hasPersistedLoadout && !forceVibrantShowcase) return;
+
+    int charId = _loadout.characterId;
+    String charName = _loadout.characterName;
+    if (a000Catalog.characters.isNotEmpty) {
+      final matched = forceVibrantShowcase
+          ? null
+          : a000Catalog.findCharacter(activeProfile.characterId);
+      if (matched != null) {
+        charId = matched.id;
+        charName = _resolveHumanCharacterName(matched.id, matched.name);
+      } else {
+        // Pick a rich character portrait (prefer a heroine/lead portrait over id=0 if available)
+        final preferred = a000Catalog.characters.firstWhere(
+          (c) => c.id > 0 && c.fullDdsRelPath.isNotEmpty,
+          orElse: () => a000Catalog.characters.first,
+        );
+        charId = preferred.id;
+        charName = _resolveHumanCharacterName(preferred.id, preferred.name);
+      }
+    }
+
+    int plateId = _loadout.namePlateId;
+    if (a000Catalog.namePlates.isNotEmpty) {
+      final existing =
+          forceVibrantShowcase ? null : a000Catalog.findNamePlate(plateId);
+      if (existing == null) {
+        // Pick an expressive colorful nameplate from the A000 catalog
+        final pickIndex = a000Catalog.namePlates.length > 5 ? 5 : 0;
+        plateId = a000Catalog.namePlates[pickIndex].id;
+      }
+    }
+
+    int trophyId = _loadout.trophyId;
+    String trophyName = _loadout.trophyName;
+    int trophyRare = _loadout.trophyRareType;
+    if (a000Catalog.trophies.isNotEmpty) {
+      final preferredTrophy = a000Catalog.trophies.firstWhere(
+        (t) => t.rareType >= 4 && t.name.trim().isNotEmpty,
+        orElse: () => a000Catalog.trophies.firstWhere(
+          (t) => t.rareType >= 3 && t.name.trim().isNotEmpty,
+          orElse: () => a000Catalog.trophies.first,
+        ),
+      );
+      trophyId = preferredTrophy.id;
+      trophyName = preferredTrophy.name;
+      trophyRare = preferredTrophy.rareType;
+    }
+
+    // IMPORTANT: In A000/stage, stage000000..stage000010 and 72 others share
+    // Sega's yellow "DUMMY / CHU_UI_Stage 960 x 450 px" placeholder DDS.
+    // Always prefer verified real non-DUMMY stages (stage000011 CHUNITHM VERSE,
+    // stage024201, stage024901, stage026401) and filter out known DUMMY IDs.
+    int stageId = _loadout.stageId;
+    if (a000Catalog.stages.isNotEmpty) {
+      final preferredStage = a000Catalog.findStage(11) ??
+          a000Catalog.findStage(24201) ??
+          a000Catalog.findStage(24901) ??
+          a000Catalog.findStage(26401) ??
+          a000Catalog.stages.firstWhere(
+            (s) =>
+                s.id > 0 &&
+                s.id != 99999 &&
+                !ArcadeLoadoutSelection.isKnownDummyStageId(s.id) &&
+                !s.name.contains('設定なし') &&
+                s.imageDdsRelPath.isNotEmpty,
+            orElse: () => a000Catalog.stages.first,
+          );
+      stageId = preferredStage.id;
+    }
+
+    int frameId = _loadout.frameId;
+    if (a000Catalog.frames.isNotEmpty) {
+      final preferredFrame = a000Catalog.findFrame(4) ??
+          a000Catalog.findFrame(frameId) ??
+          a000Catalog.frames.first;
+      frameId = preferredFrame.id;
+    }
+
+    var avatar = _loadout.avatar;
+    int? pickAccessory(ArcadeAvatarCategory cat, int? current) {
+      final items = a000Catalog.accessoriesByCategory(cat);
+      if (items.isEmpty) return current;
+      if (current != null && items.any((e) => e.id == current)) {
+        return current;
+      }
+      return items.first.id;
+    }
+
+    avatar = ArcadeAvatarLoadout(
+      wearId: pickAccessory(ArcadeAvatarCategory.wear, avatar.wearId),
+      headId: pickAccessory(ArcadeAvatarCategory.head, avatar.headId),
+      faceId: pickAccessory(ArcadeAvatarCategory.face, avatar.faceId),
+      skinId: pickAccessory(ArcadeAvatarCategory.skin, avatar.skinId),
+      itemId: pickAccessory(ArcadeAvatarCategory.item, avatar.itemId),
+      frontId: pickAccessory(ArcadeAvatarCategory.front, avatar.frontId),
+      backId: pickAccessory(ArcadeAvatarCategory.back, avatar.backId),
+      expressionIndex: avatar.expressionIndex,
+    );
+
+    _loadout = _loadout.copyWith(
+      characterId: charId,
+      characterName: charName,
+      namePlateId: plateId,
+      trophyId: trophyId,
+      trophyName: trophyName,
+      trophyRareType: trophyRare,
+      stageId: stageId,
+      frameId: frameId,
+      avatar: avatar,
+      playerLevel: forceVibrantShowcase ? 42 : _loadout.playerLevel,
+      classEmblem: 'CLASS ∞',
+      teamTag: 'CHUNIMATE X-VERSE',
+    );
+  }
+
+  /// Preloads all core UI/gameplay/result textures, scans `A000`, picks a
+  /// vibrant showcase song with a real DDS jacket and enabled MASTER chart,
+  /// and pre-decodes its jacket (plus neighboring carousel jackets), active
+  /// character portrait (`_00.dds`, `_01.dds`, `_02.dds`), active nameplate +
+  /// UserBox grid thumbnails, and active penguin accessories so every
+  /// `--capture-showcase` frame renders 100% real textures on frame 1 with
+  /// ZERO loading spinners or placeholders.
+  Future<void> warmUpAuthenticAssetsForShowcase() async {
+    if (_disposed) return;
+
+    // 1. Scan real A000 metadata (namePlates, portraits, trophies, avatarAccessories, stages, frames).
+    try {
+      await a000Catalog.scanAll(parseXmlMetadata: true, maxTrophies: 240);
+      final sampledTrophies = await a000Catalog.loadTrophies(
+        parseXmlMetadata: true,
+        maxItems: 120,
+      );
+      if (sampledTrophies.isNotEmpty) {
+        final pick = sampledTrophies.firstWhere(
+          (t) => t.rareType >= 4 && t.name.trim().isNotEmpty,
+          orElse: () => sampledTrophies.firstWhere(
+            (t) => t.rareType >= 3 && t.name.trim().isNotEmpty,
+            orElse: () => sampledTrophies.first,
+          ),
+        );
+        _loadout = _loadout.copyWith(
+          trophyId: pick.id,
+          trophyName: pick.name,
+          trophyRareType: pick.rareType,
+        );
+      }
+    } catch (_) {}
+
+    // 2. Hydrate vibrant authentic loadout from scanned A000 entries.
+    _hydrateAuthenticLoadoutDefaults(forceVibrantShowcase: true);
+
+    // 3. Preload core UI, gameplay SVO/DDS notes, and AFB FX sheets.
+    await textureAtlas.preloadCoreArcadeAssets(
+      includeUi: true,
+      includeGameplayNotes: true,
+      includeEffects: true,
+    );
+
+    // 4. Preload auxiliary Screen 1–6 surfboard textures not in coreUiTexturePaths.
+    const extraUiTextures = <String>[
+      'data/surfboard/texture/CHU_UI_Common_BK_01_Mate.dds',
+      'data/surfboard/texture/CHU_UI_Common_BK_02_Mate_a.dds',
+      'data/surfboard/texture/CHU_UI_Advertise_00_eff_00.dds',
+      'data/surfboard/texture/CHU_UI_select_00.dds',
+      ArcadeHeaderPresets.teamEmblemSheet,
+      ArcadeHeaderPresets.userboxFrameSheet,
+      ArcadeHeaderPresets.userboxTabSheet,
+      ArcadeHeaderPresets.optionBoxSheet,
+      ArcadeHeaderPresets.commonButtonsSheet,
+      ArcadeHeaderPresets.skillDataSheet,
+      ArcadeAtlasPresets.avatarBox,
+    ];
+    await Future.wait<void>(
+      extraUiTextures.map((path) => textureAtlas.loadTexture(path).then((_) {})),
+    );
+
+    // 5. Verify & pre-decode active character portrait (_00, _01, _02) + UserBox grid thumbnails.
+    ArcadeCharacterPortraitEntry? verifiedChar;
+    final candidateChars = <ArcadeCharacterPortraitEntry>[
+      if (a000Catalog.findCharacter(_loadout.characterId) != null)
+        a000Catalog.findCharacter(_loadout.characterId)!,
+      ...a000Catalog.characters.take(16),
+    ];
+    for (final c in candidateChars) {
+      final img = await textureAtlas.loadTexture(c.fullDdsRelPath);
+      if (img != null && img.width >= 64) {
+        verifiedChar = c;
+        break;
+      }
+    }
+    if (verifiedChar != null) {
+      _loadout = _loadout.copyWith(
+        characterId: verifiedChar.id,
+        characterName: _resolveHumanCharacterName(
+          verifiedChar.id,
+          verifiedChar.name,
+        ),
+      );
+      await Future.wait<void>(<Future<void>>[
+        textureAtlas.loadTexture(verifiedChar.fullDdsRelPath).then((_) {}),
+        if (verifiedChar.bustDdsRelPath != null)
+          textureAtlas.loadTexture(verifiedChar.bustDdsRelPath!).then((_) {}),
+        if (verifiedChar.iconDdsRelPath != null)
+          textureAtlas.loadTexture(verifiedChar.iconDdsRelPath!).then((_) {}),
+      ]);
+    }
+    // Pre-decode first 12 character icons for UserBox grid
+    for (final c in a000Catalog.characters.take(12)) {
+      final path = c.iconDdsRelPath ?? c.bustDdsRelPath ?? c.fullDdsRelPath;
+      await textureAtlas.loadTexture(path);
+    }
+
+    // 6. Verify & pre-decode active nameplate + first 16 nameplates for UserBox grid.
+    ArcadeNamePlateEntry? verifiedPlate;
+    final candidatePlates = <ArcadeNamePlateEntry>[
+      if (a000Catalog.findNamePlate(_loadout.namePlateId) != null)
+        a000Catalog.findNamePlate(_loadout.namePlateId)!,
+      ...a000Catalog.namePlates.take(16),
+    ];
+    for (final plate in candidatePlates) {
+      final img = await textureAtlas.loadTexture(plate.ddsRelPath);
+      if (img != null && img.width >= 64) {
+        verifiedPlate ??= plate;
+      }
+    }
+    if (verifiedPlate != null) {
+      _loadout = _loadout.copyWith(namePlateId: verifiedPlate.id);
+    }
+
+    // 7. Pre-decode active penguin avatar accessories + active stage & frame.
+    final avatarPaths = <String>[];
+    for (final cat in const <ArcadeAvatarCategory>[
+      ArcadeAvatarCategory.wear,
+      ArcadeAvatarCategory.head,
+      ArcadeAvatarCategory.face,
+      ArcadeAvatarCategory.skin,
+      ArcadeAvatarCategory.item,
+      ArcadeAvatarCategory.front,
+      ArcadeAvatarCategory.back,
+    ]) {
+      final id = _loadout.avatar.idForCategory(cat);
+      if (id == null) continue;
+      for (final item in a000Catalog.accessoriesByCategory(cat)) {
+        if (item.id == id) {
+          if (item.textureDdsRelPath.isNotEmpty) {
+            avatarPaths.add(item.textureDdsRelPath);
+          }
+          if (item.iconDdsRelPath.isNotEmpty) {
+            avatarPaths.add(item.iconDdsRelPath);
+          }
+          break;
+        }
+      }
+    }
+    final activeStage = activeStageEntry;
+    final activeFrame = activeFrameEntry;
+    await Future.wait<void>(<Future<void>>[
+      ...avatarPaths.map((p) => textureAtlas.loadTexture(p).then((_) {})),
+      if (activeStage != null && activeStage.imageDdsRelPath.isNotEmpty)
+        textureAtlas.loadTexture(activeStage.imageDdsRelPath).then((_) {}),
+      if (activeFrame != null && activeFrame.imageDdsRelPath.isNotEmpty)
+        textureAtlas.loadTexture(activeFrame.imageDdsRelPath).then((_) {}),
+    ]);
+
+    // 8. Pick a vibrant showcase song with a real decoded DDS jacket and rich MASTER chart.
+    await _selectAndWarmShowcaseSong();
+
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  Future<void> _selectAndWarmShowcaseSong() async {
+    if (_catalog.isEmpty) return;
+
+    // Build prioritized candidates: MASTER enabled with constant 13.5..15.2 & non-empty jacket.
+    final candidates = <SongEntry>[];
+    for (final song in _catalog) {
+      final master = song.fumenFor(3);
+      if (master != null &&
+          master.enabled &&
+          song.jacketRelPath.isNotEmpty &&
+          master.constant >= 13.5 &&
+          master.constant <= 15.2) {
+        candidates.add(song);
+      }
+    }
+    // Prefer a mid-catalog or high-ID vibrant track (e.g., iconic X-VERSE/NEW/PARADISE era)
+    // while still checking early tracks if needed.
+    final orderedCandidates = <SongEntry>[
+      if (candidates.length > 24) ...candidates.sublist(candidates.length ~/ 3),
+      ...candidates,
+      ..._catalog,
+    ];
+
+    SongEntry? picked;
+    int pickedDiff = 3;
+    final triedIds = <int>{};
+    for (final song in orderedCandidates) {
+      if (!triedIds.add(song.musicId)) continue;
+      if (triedIds.length > 60 && picked != null) break;
+
+      final diffIdx = (song.fumenFor(3)?.enabled == true)
+          ? 3
+          : _firstEnabledDiffIdx(song);
+      if (song.jacketRelPath.isEmpty) continue;
+
+      final jacketImg = await jacketCache.request(song.jacketRelPath);
+      if (jacketImg == null) continue;
+
+      // Also warm ArcadeTextureAtlas for ResultScreen jacket display
+      await textureAtlas.loadTexture(song.jacketRelPath);
+
+      try {
+        final chart = await bridge.loadChart(song.musicId, diffIdx);
+        if (chart.notes.length >= 120 || triedIds.length > 25) {
+          picked = song;
+          pickedDiff = diffIdx;
+          break;
+        }
+      } catch (_) {
+        continue;
+      }
+    }
+
+    picked ??= _catalog.first;
+    _showcaseSong = picked;
+    _showcaseDiffIdx = pickedDiff;
+
+    // Pre-decode neighboring songs' jackets around the picked song so all
+    // visible flanking cards in the 3D coverflow carousel are crisp on frame 1!
+    final centerIdx = _catalog.indexWhere((s) => s.musicId == picked!.musicId);
+    if (centerIdx >= 0) {
+      final start = (centerIdx - 5).clamp(0, _catalog.length - 1);
+      final end = (centerIdx + 5).clamp(0, _catalog.length - 1);
+      for (int i = start; i <= end; i++) {
+        final neighbor = _catalog[i];
+        if (neighbor.jacketRelPath.isNotEmpty) {
+          await jacketCache.request(neighbor.jacketRelPath);
+        }
+      }
+    }
+  }
+
+  int _firstEnabledDiffIdx(SongEntry song) {
+    for (final d in const [3, 2, 1, 0, 4, 5]) {
+      if (song.fumenFor(d)?.enabled == true) return d;
+    }
+    return 3;
+  }
+
+  /// Queries the latest song catalog from the mounted VFS and optionally
+  /// clears decoded texture caches after a VFS pack upgrade.
+  Future<void> reloadCatalog({bool clearCaches = true}) async {
+    if (clearCaches) {
+      jacketCache.clear();
+      DdsArtworkCache.instance.clear();
+    }
+    try {
+      final songs = await bridge.queryCatalog(includeLocked: true);
+      _catalog = songs;
+    } catch (_) {
+      _catalog = const [];
+    }
+    if (!_disposed) {
+      notifyListeners();
+    }
+  }
+
+  /// Persists updated gameplay settings and propagates them to live subsystems.
+  Future<void> updateSettings(GameplaySettings next) async {
+    final prevFullscreen = storage.settings.windowsExclusiveFullscreen;
+    await storage.updateSettings(next);
+    audioEngine.applySettings(next);
+    inputCoordinator.air.mode = next.airInputMode;
+    if (translation.languageCode != next.languageCode) {
+      translation.languageCode = next.languageCode;
+    }
+    if (enableWindowsDisplayControl &&
+        (prevFullscreen != next.windowsExclusiveFullscreen ||
+            windowsDisplay.isExclusiveFullscreen !=
+                next.windowsExclusiveFullscreen)) {
+      await windowsDisplay.setExclusiveFullscreen(
+        next.windowsExclusiveFullscreen,
+      );
+    }
+  }
+
+  /// Toggles Windows exclusive fullscreen + anti-touch-gesture protection and
+  /// persists the updated [GameplaySettings].
+  Future<bool> toggleWindowsExclusiveFullscreen() async {
+    final nextEnabled = !storage.settings.windowsExclusiveFullscreen;
+    await updateSettings(
+      storage.settings.copyWith(windowsExclusiveFullscreen: nextEnabled),
+    );
+    return nextEnabled;
+  }
+
+  /// Returns open-audio extensions supported natively by the current platform's
+  /// `MediaPlayer` / `AVPlayer` backend without requiring WAV transcoding.
+  ///
+  /// - Android (`MediaPlayer` + `c2.android.vorbis.decoder`) natively plays
+  ///   `.ogg`, `.flac`, `.mp3`, and `.wav` directly with 0 ms transcode cost.
+  /// - Windows Media Foundation lacks built-in `.ogg` Vorbis support, so `.ogg`
+  ///   continues through Rust WAV transcoding on Windows.
+  static List<String> directPlayableBgmExtensions({
+    bool? isAndroidOverride,
+    bool? isWindowsOverride,
+  }) {
+    final isAndroid = isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+    final isWindows = isWindowsOverride ?? _isWindowsRuntime;
+    if (isAndroid) {
+      return const <String>['ogg', 'flac', 'mp3', 'wav'];
+    }
+    if (isWindows) {
+      return const <String>['wav', 'mp3', 'flac'];
+    }
+    return const <String>['wav', 'mp3', 'm4a', 'flac'];
+  }
+
+  /// Resolves an already-extracted open-audio song file (`cueFile/cueFileXXXXXX/musicXXXX.<ext>`)
+  /// from mounted pack/VFS directories if directly playable on this platform.
+  Future<String?> resolveDirectOpenAudioForSong(
+    SongEntry song, {
+    List<String>? allowedExtensions,
+  }) async {
+    if (song.cueId <= 0) return null;
+    final exts = allowedExtensions ?? directPlayableBgmExtensions();
+    if (exts.isEmpty) return null;
+
+    final cueDirName = 'cueFile${song.cueId.toString().padLeft(6, '0')}';
+    final musicName = 'music${song.cueId.toString().padLeft(4, '0')}';
+
+    final roots = <String>[];
+    void addRoot(String? raw) {
+      if (raw == null) return;
+      final t = raw.trim();
+      if (t.isEmpty || t.startsWith('builtin://')) return;
+      if (!roots.contains(t)) roots.add(t);
+    }
+
+    // Highest-priority mounted layers first.
+    final layers = versionInfo?.layers ?? const <VfsLayerInfo>[];
+    for (int i = layers.length - 1; i >= 0; i--) {
+      addRoot(layers[i].path);
+    }
+    if (!storage.inMemoryOnly) {
+      addRoot(storage.vfsMountConfig.packDir);
+      for (final extra in storage.vfsMountConfig.extraLayers) {
+        addRoot(extra);
+      }
+      try {
+        addRoot(storage.defaultPacksDirectoryPath);
+      } catch (_) {}
+    }
+
+    for (final root in roots) {
+      final cueDir = p.join(root, 'cueFile', cueDirName);
+      for (final ext in exts) {
+        final cand = File(p.join(cueDir, '$musicName.$ext'));
+        try {
+          if (await cand.exists() && await cand.length() > 44) {
+            return cand.path;
+          }
+        } catch (_) {}
+      }
+    }
+    return null;
+  }
+
+  /// Resolves or transcodes a song's cue audio inside the app-writable cache
+  /// directory (never touching read-only game directories).
+  ///
+  /// On Android, directly returns already-extracted `.ogg` song tracks from
+  /// `.chupack` layers in <1 ms instead of blocking entry to decode a 35 MB WAV.
+  Future<String?> prepareBgmWavForSong(SongEntry song) async {
+    if (song.cueId <= 0) return null;
+    try {
+      final directPath = await resolveDirectOpenAudioForSong(song);
+      if (directPath != null && directPath.isNotEmpty) {
+        return directPath;
+      }
+      if (storage.inMemoryOnly) return null;
+      final cacheDir = Directory(
+        p.join(storage.rootDirectory.path, 'bgm_cache'),
+      );
+      if (!cacheDir.existsSync()) {
+        await cacheDir.create(recursive: true);
+      }
+      final outPath = p.join(cacheDir.path, 'cue_${song.cueId}.wav');
+      assertSafeWritablePath(outPath);
+      final outFile = File(outPath);
+      if (outFile.existsSync() && outFile.lengthSync() > 44) {
+        return outPath;
+      }
+      return await bridge.transcodeAudioToWav(song.cueId, outPath);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Persists a finished play result locally and syncs/queues according to the
+  /// active online/offline network mode.
+  Future<PlayResult> submitPlayResult(
+    PlayResult result, {
+    SongEntry? song,
+  }) async {
+    final isNewVersion = _isNewVersionSong(song);
+    return networkManager.submitPlayResult(
+      result,
+      isNewVersion: isNewVersion,
+    );
+  }
+
+  bool _isNewVersionSong(SongEntry? song) {
+    if (song == null) return false;
+    final tag = song.versionTag.toLowerCase();
+    return tag.contains('2_50') ||
+        tag.contains('2.50') ||
+        tag.contains('verse') ||
+        tag.contains('new');
+  }
+
+  /// Builds representative Best30 sample records for QA result screen showcase.
+  List<RatingRecord> buildQaDemoBest30({SongEntry? song}) {
+    final target = song ?? showcaseSong;
+    final nowIso = DateTime.now().toIso8601String();
+    return [
+      RatingRecord(
+        musicId: target?.musicId ?? 2048,
+        diffIdx: 3,
+        songTitle: target?.translatedTitle ??
+            target?.title ??
+            'Luminaria Overdrive',
+        constant: target?.fumenFor(3)?.constant ?? 14.8,
+        bestScore: 1009420,
+        rating: ChuniRatingMath.singleSongRating(
+          target?.fumenFor(3)?.constant ?? 14.8,
+          1009420,
+        ),
+        rank: 'SSS+',
+        isFullCombo: true,
+        isAllJustice: true,
+        updatedAtIso: nowIso,
+      ),
+      RatingRecord(
+        musicId: 1002,
+        diffIdx: 3,
+        songTitle: 'End Time',
+        constant: 14.9,
+        bestScore: 1008350,
+        rating: ChuniRatingMath.singleSongRating(14.9, 1008350),
+        rank: 'SSS',
+        isFullCombo: true,
+        updatedAtIso: nowIso,
+      ),
+      RatingRecord(
+        musicId: 1003,
+        diffIdx: 3,
+        songTitle: 'TiamaT:F minor',
+        constant: 15.1,
+        bestScore: 1007680,
+        rating: ChuniRatingMath.singleSongRating(15.1, 1007680),
+        rank: 'SSS',
+        isFullCombo: false,
+        updatedAtIso: nowIso,
+      ),
+    ];
+  }
+
+  /// Builds representative New20 sample records for QA result screen showcase.
+  List<RatingRecord> buildQaDemoNew20() {
+    final nowIso = DateTime.now().toIso8601String();
+    return [
+      RatingRecord(
+        musicId: 3001,
+        diffIdx: 4,
+        songTitle: 'Verse Horizon',
+        constant: 15.0,
+        bestScore: 1009120,
+        rating: ChuniRatingMath.singleSongRating(15.0, 1009120),
+        rank: 'SSS+',
+        isNewVersion: true,
+        isFullCombo: true,
+        isAllJustice: true,
+        updatedAtIso: nowIso,
+      ),
+      RatingRecord(
+        musicId: 3002,
+        diffIdx: 3,
+        songTitle: 'Cybernetic Pulse v2.50',
+        constant: 14.5,
+        bestScore: 1008100,
+        rating: ChuniRatingMath.singleSongRating(14.5, 1008100),
+        rank: 'SSS',
+        isNewVersion: true,
+        isFullCombo: true,
+        updatedAtIso: nowIso,
+      ),
+    ];
+  }
+
+  /// Resolves a human-readable character name from read-only `A000/chara/`
+  /// (`Chara.xml`) when `ddsImage` metadata only carries a raw technical tag
+  /// like `chara0001_00`.
+  String _resolveHumanCharacterName(int charaId, String fallbackName) {
+    final trimmed = fallbackName.trim();
+    final looksTechnical = trimmed.isEmpty ||
+        RegExp(r'^(chara|ddsImage)\d+', caseSensitive: false).hasMatch(trimmed);
+    if (!looksTechnical) return trimmed;
+
+    final mateRoot = _resolveEffectiveMateRoot();
+    final packRoot = _resolvePackAssetRoot();
+    final padded = charaId.toString().padLeft(6, '0');
+    final candidates = <String>[
+      if (mateRoot != null && mateRoot.isNotEmpty)
+        p.join(mateRoot, 'data', 'A000', 'chara', 'chara$padded', 'Chara.xml'),
+      if (packRoot != null && packRoot.isNotEmpty)
+        p.join(packRoot, 'chara', 'chara$padded', 'Chara.xml'),
+    ];
+    for (final xmlPath in candidates) {
+      final xmlFile = File(xmlPath);
+      if (xmlFile.existsSync()) {
+        try {
+          final xml = xmlFile.readAsStringSync();
+          final m = RegExp(
+            r'<name>\s*<id>\d+</id>\s*<str>([^<]+)</str>',
+            dotAll: true,
+          ).firstMatch(xml);
+          final parsed = m?.group(1)?.trim();
+          if (parsed != null && parsed.isNotEmpty) {
+            return parsed;
+          }
+        } catch (_) {}
+      }
+    }
+    return trimmed.isEmpty ? 'CHUNI PENGUIN' : trimmed;
+  }
+
+  /// Builds a representative arcade [PlayResult] for QA / visual inspection.
+  ///
+  /// Uses a mathematically consistent 1,480-note timing distribution matching
+  /// `justiceCritical: 1432`, `justice: 48`, `fastCount: 16`, `lateCount: 32`
+  /// so the 7-column Fast/Late bias graph and summary badges align 100%.
+  PlayResult buildQaDemoResult({SongEntry? song, int diffIdx = 3}) {
+    final target = song ?? showcaseSong;
+    final constant = target?.fumenFor(diffIdx)?.constant ?? 14.8;
+    const score = 1009420;
+
+    // 16 FAST Justice (-44..-36ms), 32 LATE Justice (+36..+46ms),
+    // 1432 Center JC (-12..+12ms, slight +2.4ms mean skew).
+    final deltas = <double>[
+      for (int i = 0; i < 16; i++) -36.0 - (i % 9) * 1.1,
+      for (int i = 0; i < 32; i++) 36.0 + (i % 10) * 1.2,
+      for (int i = 0; i < 1432; i++) ((i % 25) - 12) * 0.95 + 1.8,
+    ];
+
+    return PlayResult(
+      musicId: target?.musicId ?? 2048,
+      diffIdx: diffIdx,
+      songTitle: target?.translatedTitle ?? target?.title ?? 'Luminaria Overdrive',
+      constant: constant > 0 ? constant : 14.8,
+      score: score,
+      rank: ChuniRatingMath.rankForScore(score),
+      singleRating: ChuniRatingMath.singleSongRating(
+        constant > 0 ? constant : 14.8,
+        score,
+      ),
+      maxCombo: 1480,
+      totalNotes: 1480,
+      justiceCritical: 1432,
+      justice: 48,
+      attack: 0,
+      miss: 0,
+      fastCount: 16,
+      lateCount: 32,
+      isFullCombo: true,
+      isAllJustice: true,
+      deltaHistoryMs: deltas,
+      playedAtIso: DateTime.now().toIso8601String(),
+      syncedOnline: networkManager.isOnlineMode,
+      practiceMode: false,
+    );
+  }
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    storage.removeListener(_forwardNotify);
+    translation.removeListener(_forwardNotify);
+    networkManager.removeListener(_forwardNotify);
+    packManager.removeListener(_forwardNotify);
+    windowsDisplay.removeListener(_forwardNotify);
+    if (_ownsWindowsDisplay) {
+      windowsDisplay.dispose();
+    }
+    wirelessServer.dispose();
+    inputCoordinator.dispose();
+    jacketCache.dispose();
+    if (_ownsTextureAtlas) {
+      textureAtlas.dispose();
+    }
+    packManager.dispose();
+    networkManager.dispose();
+    audioEngine.dispose();
+    bridge.dispose();
+    translation.dispose();
+    storage.dispose();
+    super.dispose();
+  }
+}
