@@ -5,6 +5,7 @@ import UIKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var proMotionLink: CADisplayLink?
+  private var iosAudioMixer: ChuniIosAudioMixer?
 
   override func application(
     _ application: UIApplication,
@@ -17,6 +18,7 @@ import UIKit
   override func applicationDidBecomeActive(_ application: UIApplication) {
     super.applicationDidBecomeActive(application)
     configureGameplayDisplay(for: application)
+    iosAudioMixer?.handleAppDidBecomeActive()
   }
 
   override func applicationWillResignActive(_ application: UIApplication) {
@@ -33,6 +35,14 @@ import UIKit
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ChuniIosAudioMixer") {
+      iosAudioMixer = ChuniIosAudioMixer.registerAndCreate(with: registrar)
+    }
+  }
+
+  func handleSceneDidBecomeActive() {
+    configureGameplayDisplay(for: UIApplication.shared)
+    iosAudioMixer?.handleAppDidBecomeActive()
   }
 
   func configureGameplayDisplay(for application: UIApplication) {
@@ -41,8 +51,18 @@ import UIKit
     startProMotionHintIfSupported()
   }
 
+  private func activeMaximumFramesPerSecond() -> Int {
+    let sceneMax = UIApplication.shared.connectedScenes
+      .compactMap { ($0 as? UIWindowScene)?.screen.maximumFramesPerSecond }
+      .max()
+    if let sceneMax = sceneMax, sceneMax > 0 {
+      return sceneMax
+    }
+    return 60
+  }
+
   func startProMotionHintIfSupported() {
-    let maxFps = UIScreen.main.maximumFramesPerSecond
+    let maxFps = activeMaximumFramesPerSecond()
     guard maxFps > 60 else { return }
 
     if proMotionLink != nil {
@@ -72,5 +92,20 @@ import UIKit
 
   @objc private func handleProMotionTick() {
     // Intentionally empty: keeps ProMotion refresh rate hints active while in foreground.
+  }
+}
+
+/// Custom root `FlutterViewController` that defers all system edge gestures
+/// (iPadOS Dock, iPhone Home Bar, Control Center / Notification Center) so
+/// rapid bottom-edge rhythm taps require a deliberate double-swipe.
+@objc(ChuniFlutterViewController)
+final class ChuniFlutterViewController: FlutterViewController {
+  override var preferredScreenEdgesDeferringSystemGestures: UIRectEdge {
+    return .all
+  }
+
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
   }
 }

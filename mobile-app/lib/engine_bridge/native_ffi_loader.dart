@@ -632,7 +632,7 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
   SessionSnapshot _lastSnapshot = SessionSnapshot.empty;
 
   int _judgedUnits = 0;
-  double _earnedWeight = 0.0;
+  int _earnedWeightX100 = 0;
   int _jc = 0;
   int _j = 0;
   int _a = 0;
@@ -720,6 +720,7 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
 
     final s = _lastSnapshot;
     final constant = song?.fumenFor(chart.diffIdx)?.constant ?? chart.constant;
+    final allJudged = _totalUnits > 0 && _judgedUnits >= _totalUnits;
     return PlayResult(
       musicId: song?.musicId ?? chart.musicId,
       diffIdx: chart.diffIdx,
@@ -736,8 +737,8 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
       miss: s.miss,
       fastCount: s.fastCount,
       lateCount: s.lateCount,
-      isFullCombo: s.isFullCombo,
-      isAllJustice: s.isAllJustice,
+      isFullCombo: allJudged && s.isFullCombo && _m == 0,
+      isAllJustice: allJudged && s.isAllJustice && _a == 0 && _m == 0,
       deltaHistoryMs: s.deltaHistoryMs,
       playedAtIso: DateTime.now().toUtc().toIso8601String(),
       practiceMode: practiceMode,
@@ -783,15 +784,15 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
       switch (kind) {
         case JudgeKind.justiceCritical:
           _jc++;
-          _earnedWeight += 1.01;
+          _earnedWeightX100 += 101;
           break;
         case JudgeKind.justice:
           _j++;
-          _earnedWeight += 1.00;
+          _earnedWeightX100 += 100;
           break;
         case JudgeKind.attack:
           _a++;
-          _earnedWeight += 0.50;
+          _earnedWeightX100 += 50;
           _isAllJustice = false;
           break;
         case JudgeKind.miss:
@@ -802,17 +803,21 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
       }
       if (kind != JudgeKind.miss) {
         _deltaHistoryMs.add(deltaMs);
-        final isFast = item['is_fast'] == true || deltaMs < -16.67;
-        final isLate = item['is_late'] == true || deltaMs > 16.67;
+        final isFast = kind == JudgeKind.justiceCritical
+            ? deltaMs < -JudgeEvent.jhvDeadbandMs
+            : (item['is_fast'] == true || deltaMs < -1.0);
+        final isLate = kind == JudgeKind.justiceCritical
+            ? deltaMs > JudgeEvent.jhvDeadbandMs
+            : (item['is_late'] == true || deltaMs > 1.0);
         if (isFast) _fastCount++;
         if (isLate) _lateCount++;
       }
     }
 
     final remaining = _totalUnits > _judgedUnits ? (_totalUnits - _judgedUnits) : 0;
-    final computedMaxPossible =
-        (((_earnedWeight + remaining * 1.01) / _totalUnits) * 1000000.0)
-            .round()
+    final computedMaxPossible = _totalUnits <= 0
+        ? 0
+        : (((_earnedWeightX100 + remaining * 101) * 10000) ~/ _totalUnits)
             .clamp(0, 1010000);
 
     final activeRaw = (j['activeNoteIds'] ?? j['active_note_ids'] ?? const []) as List;

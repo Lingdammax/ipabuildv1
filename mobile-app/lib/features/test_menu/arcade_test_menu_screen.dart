@@ -438,7 +438,7 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
       ArcadeTestMenuPage.contentPack => 4,
       ArcadeTestMenuPage.wirelessSlider => 3,
       ArcadeTestMenuPage.audioCalibration => 5,
-      ArcadeTestMenuPage.gameAssignments => 16,
+      ArcadeTestMenuPage.gameAssignments => 23,
     };
   }
 
@@ -535,13 +535,27 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
         }
       } else if (_page == ArcadeTestMenuPage.gameAssignments) {
         if (_subSelection == 10) {
-          _adjustSliderHeight(delta * 0.02);
+          _toggleHiddenTouchpadMode();
         } else if (_subSelection == 11) {
-          _adjustSliderWidth(delta * 0.05);
+          _adjustHiddenJudgeLineBottom(delta * 0.02);
         } else if (_subSelection == 12) {
-          _adjustHighwayWidth(delta * 0.05);
+          _adjustHiddenTouchHeight(delta * 0.05);
         } else if (_subSelection == 13) {
+          _adjustHiddenTouchWidth(delta * 0.05);
+        } else if (_subSelection == 14) {
+          _adjustHiddenTouchBottom(delta * 0.02);
+        } else if (_subSelection == 15) {
+          _toggleHiddenTouchGuide();
+        } else if (_subSelection == 16) {
+          _adjustSliderHeight(delta * 0.02);
+        } else if (_subSelection == 17) {
+          _adjustSliderWidth(delta * 0.05);
+        } else if (_subSelection == 18) {
+          _adjustHighwayWidth(delta * 0.05);
+        } else if (_subSelection == 19) {
           _adjustHighwayHeight(delta * 0.05);
+        } else if (_subSelection == 20) {
+          _adjustHighwayTilt(delta * ChuniLayoutMath.highwayTiltAngleStep);
         } else {
           _activateSubItem(_page, _subSelection);
         }
@@ -686,22 +700,43 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
             _cycleLanguage();
             break;
           case 10:
-            _adjustSliderHeight(0.02);
+            _toggleHiddenTouchpadMode();
             break;
           case 11:
-            _adjustSliderWidth(0.05);
+            _adjustHiddenJudgeLineBottom(0.02);
             break;
           case 12:
-            _adjustHighwayWidth(0.05);
+            _adjustHiddenTouchHeight(0.05);
             break;
           case 13:
-            _adjustHighwayHeight(0.05);
+            _adjustHiddenTouchWidth(0.05);
             break;
           case 14:
+            _adjustHiddenTouchBottom(0.02);
+            break;
+          case 15:
+            _toggleHiddenTouchGuide();
+            break;
+          case 16:
+            _adjustSliderHeight(0.02);
+            break;
+          case 17:
+            _adjustSliderWidth(0.05);
+            break;
+          case 18:
+            _adjustHighwayWidth(0.05);
+            break;
+          case 19:
+            _adjustHighwayHeight(0.05);
+            break;
+          case 20:
+            _adjustHighwayTilt(ChuniLayoutMath.highwayTiltAngleStep);
+            break;
+          case 21:
             _refreshKitInspection();
             _setStatus('RE-SCANNED E:/GAME/MATE & DIST ARTIFACTS');
             break;
-          case 15:
+          case 22:
             _openPage(ArcadeTestMenuPage.root);
             break;
         }
@@ -1249,6 +1284,84 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
     _setStatus('SYSTEM LANGUAGE -> ${_langDisplay(nextLang)}');
   }
 
+  Future<void> _toggleHiddenTouchpadMode() async {
+    final updated = _settings.copyWith(
+      hiddenTouchpadMode: !_settings.hiddenTouchpadMode,
+    );
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'TOUCHPAD MODE -> ${updated.hiddenTouchpadMode ? 'HIDDEN IMMERSIVE (0PX)' : 'CLASSIC DECK'}',
+    );
+  }
+
+  Future<void> _adjustHiddenJudgeLineBottom(double delta) async {
+    final next = double.parse(
+      ChuniLayoutMath.clampHiddenTouchpadJudgeLineBottomRatio(
+        _settings.hiddenTouchpadJudgeLineBottomRatio + delta,
+      ).toStringAsFixed(2),
+    );
+    final updated = _settings.copyWith(hiddenTouchpadJudgeLineBottomRatio: next);
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'HIDDEN JUDGE LINE Y -> ${(updated.hiddenTouchpadJudgeLineBottomRatio * 100).round()}%',
+    );
+  }
+
+  Future<void> _adjustHiddenTouchHeight(double delta) async {
+    final next = double.parse(
+      ChuniLayoutMath.clampHiddenTouchpadHeightRatio(
+        _settings.hiddenTouchpadHeightRatio + delta,
+      ).toStringAsFixed(2),
+    );
+    final updated = _settings.copyWith(hiddenTouchpadHeightRatio: next);
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'HIDDEN TOUCH HEIGHT -> ${(updated.hiddenTouchpadHeightRatio * 100).round()}%',
+    );
+  }
+
+  Future<void> _adjustHiddenTouchWidth(double delta) async {
+    final next = double.parse(
+      ChuniLayoutMath.clampHiddenTouchpadWidthRatio(
+        _settings.hiddenTouchpadWidthRatio + delta,
+      ).toStringAsFixed(2),
+    );
+    final updated = _settings.copyWith(hiddenTouchpadWidthRatio: next);
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'HIDDEN TOUCH WIDTH -> ${(updated.hiddenTouchpadWidthRatio * 100).round()}%',
+    );
+  }
+
+  Future<void> _adjustHiddenTouchBottom(double delta) async {
+    final next = double.parse(
+      ChuniLayoutMath.clampHiddenTouchpadBottomOffsetRatio(
+        _settings.hiddenTouchpadBottomOffsetRatio + delta,
+      ).toStringAsFixed(2),
+    );
+    final updated = _settings.copyWith(hiddenTouchpadBottomOffsetRatio: next);
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'HIDDEN TOUCH BOTTOM -> ${(updated.hiddenTouchpadBottomOffsetRatio * 100).round()}%',
+    );
+  }
+
+  Future<void> _toggleHiddenTouchGuide() async {
+    final updated = _settings.copyWith(
+      showHiddenTouchpadGuide: !_settings.showHiddenTouchpadGuide,
+    );
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'HIDDEN TOUCH GUIDE -> ${updated.showHiddenTouchpadGuide ? 'ON' : 'OFF'}',
+    );
+  }
+
   Future<void> _adjustSliderHeight(double delta) async {
     final next = double.parse(
       (_settings.sliderHeightRatio + delta)
@@ -1307,6 +1420,45 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
     await widget.storage.updateSettings(updated);
     widget.onSettingsChanged?.call(updated);
     _setStatus('TRACK HEIGHT -> ${(updated.highwayHeightRatio * 100).round()}%');
+  }
+
+  Future<void> _adjustHighwayTilt(double delta) async {
+    final next = double.parse(
+      (_settings.highwayTiltAngle + delta)
+          .clamp(
+            ChuniLayoutMath.minHighwayTiltAngle,
+            ChuniLayoutMath.maxHighwayTiltAngle,
+          )
+          .toStringAsFixed(1),
+    );
+    final updated = _settings.copyWith(highwayTiltAngle: next);
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'HIGHWAY TILT -> ${updated.highwayTiltAngle.toStringAsFixed(1)}°',
+    );
+  }
+
+  Future<void> _resetHighwayTiltDefault() async {
+    final updated = _settings.copyWith(
+      highwayTiltAngle: ChuniLayoutMath.defaultHighwayTiltAngle,
+    );
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'HIGHWAY TILT RESET -> ${updated.highwayTiltAngle.toStringAsFixed(1)}° [DEFAULT]',
+    );
+  }
+
+  Future<void> _setHighwayTiltArcade() async {
+    final updated = _settings.copyWith(
+      highwayTiltAngle: ChuniLayoutMath.authenticHighwayTiltPreset,
+    );
+    await widget.storage.updateSettings(updated);
+    widget.onSettingsChanged?.call(updated);
+    _setStatus(
+      'HIGHWAY TILT -> ${updated.highwayTiltAngle.toStringAsFixed(1)}° [ARCADE]',
+    );
   }
 
   Future<void> _syncTrackWidthWithSlider() async {
@@ -2503,11 +2655,175 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
           ),
         ),
         ArcadeMenuRow(
+          key: const Key('test_assign_hidden_touchpad_row'),
+          label: 'TOUCHPAD MODE (DECK / HIDDEN)',
+          value: _settings.hiddenTouchpadMode
+              ? 'HIDDEN IMMERSIVE (0PX)'
+              : 'CLASSIC DECK',
+          valueColor: _settings.hiddenTouchpadMode
+              ? ArcadeTestPalette.statusCyan
+              : ArcadeTestPalette.textPrimary,
+          selected: _subSelection == 10,
+          onTap: () {
+            setState(() => _subSelection = 10);
+            _toggleHiddenTouchpadMode();
+          },
+        ),
+        if (_settings.hiddenTouchpadMode) ...[
+          ArcadeMenuRow(
+            key: const Key('test_assign_hidden_judge_line_row'),
+            label: 'HIDDEN JUDGE LINE Y (6% .. 35%)',
+            value:
+                '${(_settings.hiddenTouchpadJudgeLineBottomRatio * 100).round()}%',
+            selected: _subSelection == 11,
+            onTap: () => setState(() => _subSelection = 11),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 34, bottom: 4),
+            child: Wrap(
+              spacing: 6,
+              children: [
+                ArcadeActionButton(
+                  key: const Key('test_hidden_judge_line_minus'),
+                  label: '-2%',
+                  onTap: () => _adjustHiddenJudgeLineBottom(-0.02),
+                ),
+                ArcadeActionButton(
+                  key: const Key('test_hidden_judge_line_default'),
+                  label: '12%',
+                  onTap: () => _adjustHiddenJudgeLineBottom(
+                    ChuniLayoutMath.defaultHiddenTouchpadJudgeLineBottomRatio -
+                        _settings.hiddenTouchpadJudgeLineBottomRatio,
+                  ),
+                ),
+                ArcadeActionButton(
+                  key: const Key('test_hidden_judge_line_plus'),
+                  label: '+2%',
+                  onTap: () => _adjustHiddenJudgeLineBottom(0.02),
+                ),
+              ],
+            ),
+          ),
+          ArcadeMenuRow(
+            key: const Key('test_assign_hidden_touch_height_row'),
+            label: 'HIDDEN TOUCH HEIGHT (15% .. 85%)',
+            value: '${(_settings.hiddenTouchpadHeightRatio * 100).round()}%',
+            selected: _subSelection == 12,
+            onTap: () => setState(() => _subSelection = 12),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 34, bottom: 4),
+            child: Wrap(
+              spacing: 6,
+              children: [
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_height_minus'),
+                  label: '-5%',
+                  onTap: () => _adjustHiddenTouchHeight(-0.05),
+                ),
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_height_default'),
+                  label: '38%',
+                  onTap: () => _adjustHiddenTouchHeight(
+                    ChuniLayoutMath.defaultHiddenTouchpadHeightRatio -
+                        _settings.hiddenTouchpadHeightRatio,
+                  ),
+                ),
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_height_plus'),
+                  label: '+5%',
+                  onTap: () => _adjustHiddenTouchHeight(0.05),
+                ),
+              ],
+            ),
+          ),
+          ArcadeMenuRow(
+            key: const Key('test_assign_hidden_touch_width_row'),
+            label: 'HIDDEN TOUCH WIDTH (50% .. 100%)',
+            value: '${(_settings.hiddenTouchpadWidthRatio * 100).round()}%',
+            selected: _subSelection == 13,
+            onTap: () => setState(() => _subSelection = 13),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 34, bottom: 4),
+            child: Wrap(
+              spacing: 6,
+              children: [
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_width_minus'),
+                  label: '-5%',
+                  onTap: () => _adjustHiddenTouchWidth(-0.05),
+                ),
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_width_default'),
+                  label: '100%',
+                  onTap: () => _adjustHiddenTouchWidth(
+                    ChuniLayoutMath.defaultHiddenTouchpadWidthRatio -
+                        _settings.hiddenTouchpadWidthRatio,
+                  ),
+                ),
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_width_plus'),
+                  label: '+5%',
+                  onTap: () => _adjustHiddenTouchWidth(0.05),
+                ),
+              ],
+            ),
+          ),
+          ArcadeMenuRow(
+            key: const Key('test_assign_hidden_touch_bottom_row'),
+            label: 'HIDDEN TOUCH BOTTOM (0% .. 30%)',
+            value:
+                '${(_settings.hiddenTouchpadBottomOffsetRatio * 100).round()}%',
+            selected: _subSelection == 14,
+            onTap: () => setState(() => _subSelection = 14),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(left: 34, bottom: 4),
+            child: Wrap(
+              spacing: 6,
+              children: [
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_bottom_minus'),
+                  label: '-2%',
+                  onTap: () => _adjustHiddenTouchBottom(-0.02),
+                ),
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_bottom_default'),
+                  label: '0%',
+                  onTap: () => _adjustHiddenTouchBottom(
+                    ChuniLayoutMath.defaultHiddenTouchpadBottomOffsetRatio -
+                        _settings.hiddenTouchpadBottomOffsetRatio,
+                  ),
+                ),
+                ArcadeActionButton(
+                  key: const Key('test_hidden_touch_bottom_plus'),
+                  label: '+2%',
+                  onTap: () => _adjustHiddenTouchBottom(0.02),
+                ),
+              ],
+            ),
+          ),
+          ArcadeMenuRow(
+            key: const Key('test_assign_hidden_touch_guide_row'),
+            label: 'HIDDEN TOUCH GUIDE OVERLAY',
+            value: _settings.showHiddenTouchpadGuide ? 'ON' : 'OFF',
+            valueColor: _settings.showHiddenTouchpadGuide
+                ? ArcadeTestPalette.okGreen
+                : ArcadeTestPalette.textMuted,
+            selected: _subSelection == 15,
+            onTap: () {
+              setState(() => _subSelection = 15);
+              _toggleHiddenTouchGuide();
+            },
+          ),
+        ],
+        ArcadeMenuRow(
           key: const Key('test_assign_slider_height_row'),
           label: 'SLIDER HEIGHT (16% .. 44%)',
           value: '${(_settings.sliderHeightRatio * 100).round()}%',
-          selected: _subSelection == 10,
-          onTap: () => setState(() => _subSelection = 10),
+          selected: _subSelection == 16,
+          onTap: () => setState(() => _subSelection = 16),
         ),
         Padding(
           padding: const EdgeInsets.only(left: 34, bottom: 4),
@@ -2539,8 +2855,8 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
           key: const Key('test_assign_slider_width_row'),
           label: 'SLIDER WIDTH (65% .. 100%)',
           value: '${(_settings.sliderWidthRatio * 100).round()}%',
-          selected: _subSelection == 11,
-          onTap: () => setState(() => _subSelection = 11),
+          selected: _subSelection == 17,
+          onTap: () => setState(() => _subSelection = 17),
         ),
         Padding(
           padding: const EdgeInsets.only(left: 34, bottom: 4),
@@ -2572,8 +2888,8 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
           key: const Key('test_assign_highway_width_row'),
           label: 'TRACK WIDTH (60% .. 100%)',
           value: '${(_settings.highwayWidthRatio * 100).round()}%',
-          selected: _subSelection == 12,
-          onTap: () => setState(() => _subSelection = 12),
+          selected: _subSelection == 18,
+          onTap: () => setState(() => _subSelection = 18),
         ),
         Padding(
           padding: const EdgeInsets.only(left: 34, bottom: 4),
@@ -2603,8 +2919,8 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
           key: const Key('test_assign_highway_height_row'),
           label: 'TRACK HEIGHT (65% .. 115%)',
           value: '${(_settings.highwayHeightRatio * 100).round()}%',
-          selected: _subSelection == 13,
-          onTap: () => setState(() => _subSelection = 13),
+          selected: _subSelection == 19,
+          onTap: () => setState(() => _subSelection = 19),
         ),
         Padding(
           padding: const EdgeInsets.only(left: 34, bottom: 4),
@@ -2628,6 +2944,45 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
                 key: const Key('test_highway_height_plus'),
                 label: '+5%',
                 onTap: () => _adjustHighwayHeight(0.05),
+              ),
+            ],
+          ),
+        ),
+        ArcadeMenuRow(
+          key: const Key('test_assign_highway_tilt_row'),
+          label: 'HIGHWAY TILT (13.0° .. 36.0°)',
+          value:
+              '${_settings.highwayTiltAngle.toStringAsFixed(1)}°${(_settings.highwayTiltAngle - ChuniLayoutMath.defaultHighwayTiltAngle).abs() < 0.05 ? ' [DEFAULT]' : ((_settings.highwayTiltAngle - ChuniLayoutMath.authenticHighwayTiltPreset).abs() < 0.05 ? ' [ARCADE]' : '')}',
+          selected: _subSelection == 20,
+          onTap: () => setState(() => _subSelection = 20),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 34, bottom: 4),
+          child: Wrap(
+            spacing: 6,
+            children: [
+              ArcadeActionButton(
+                key: const Key('test_highway_tilt_minus'),
+                label: '-0.5°',
+                onTap: () =>
+                    _adjustHighwayTilt(-ChuniLayoutMath.highwayTiltAngleStep),
+              ),
+              ArcadeActionButton(
+                key: const Key('test_highway_tilt_default'),
+                label: '20.5° 默认',
+                color: ArcadeTestPalette.selectYellow,
+                onTap: _resetHighwayTiltDefault,
+              ),
+              ArcadeActionButton(
+                key: const Key('test_highway_tilt_arcade'),
+                label: '15.8° 街机',
+                onTap: _setHighwayTiltArcade,
+              ),
+              ArcadeActionButton(
+                key: const Key('test_highway_tilt_plus'),
+                label: '+0.5°',
+                onTap: () =>
+                    _adjustHighwayTilt(ChuniLayoutMath.highwayTiltAngleStep),
               ),
             ],
           ),
@@ -2714,9 +3069,9 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
             ArcadeActionButton(
               key: const Key('test_assign_rescan_btn'),
               label: 'RE-SCAN VFS & KITS',
-              highlighted: _subSelection == 14,
+              highlighted: _subSelection == 21,
               onTap: () {
-                setState(() => _subSelection = 14);
+                setState(() => _subSelection = 21);
                 _refreshKitInspection();
                 _setStatus('RE-SCANNED E:/GAME/MATE & DIST ARTIFACTS');
               },
@@ -2727,7 +3082,7 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
         ArcadeMenuRow(
           key: const Key('test_page_back_row'),
           label: 'RETURN TO MAIN MENU',
-          selected: _subSelection == 15,
+          selected: _subSelection == 22,
           valueColor: ArcadeTestPalette.warningRed,
           onTap: () => _openPage(ArcadeTestMenuPage.root),
         ),

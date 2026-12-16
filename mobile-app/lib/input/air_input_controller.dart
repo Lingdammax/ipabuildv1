@@ -1062,30 +1062,69 @@ class AutoAirFrame {
 ///
 /// Synthesizes deterministic `(airMask6, airMotion, airDirection)` pulses and
 /// steady holds for all Air note types (`airUp`, `airDown`, `airUpLeft`,
-/// `airUpRight`, `airDownLeft`, `airDownRight`, `airHold`, `airAction`) so every
-/// Air note reliably hits **JUSTICE CRITICAL** with zero misses, while leaving
+/// `airUpRight`, `airDownLeft`, `airDownRight`, `airHold`, `airAction`,
+/// `airCrush`) so every Air unit reliably hits **JUSTICE CRITICAL** with zero
+/// misses across 60Hz, 120Hz, and jittery frame intervals, while leaving
 /// ground `sliderMask32` touches 100% player-controlled.
 class AutoAirSynthesizer {
   AutoAirSynthesizer({
     required List<ChartNote> notes,
     this.visualTrailMs = 120.0,
-    this.releaseGuardLookaheadMs = 220.0,
+    this.releaseGuardLookaheadMs = 295.0,
   }) : _airNotes = notes.where((n) => n.isAirNote).toList()
           ..sort((a, b) {
             final cmp = a.timeMs.compareTo(b.timeMs);
             return cmp != 0 ? cmp : a.id.compareTo(b.id);
-          });
+          }) {
+    for (final n in _airNotes) {
+      if (n.isDecorativeAirCrush) continue;
+      if (n.type == NoteType.airHold || n.isAirCrush) {
+        _sustainNotes.add(n);
+      } else if (isAirUpType(n.type)) {
+        _upNotes.add(n);
+      } else if (isAirDownType(n.type)) {
+        _downNotes.add(n);
+      } else if (n.type == NoteType.airAction) {
+        _actionNotes.add(n);
+      }
+    }
+  }
 
   factory AutoAirSynthesizer.fromChart(CompiledChart chart) {
     return AutoAirSynthesizer(notes: chart.notes);
   }
 
+  // Timing constants derived from authentic CHUNITHM JudgeTiming.ini windows:
+  // - AirUp:     [-166.67, -100) FAST ATK, [-100, +150/+200] JC, late ATK +316.67/+366.67
+  // - AirDown:   [-266.67, -100) FAST J/ATK, [-100, +100/+150] JC, late ATK +266.67/+316.67
+  // - AirAction: [-266.67, -100) FAST J/ATK, [-100, +100] JC, late ATK +266.67
+  // - AirHold:   OFFSET -8.333ms, KEEP_JCR 200ms (interior ticks)
+  // - AirCrush:  ±266.67ms (ONLY JC or MISS)
+  static const double _jcSafeLeadMs = 92.0;
+  static const double _upFastDangerMaxMs = 175.0;
+  static const double _downActionFastDangerMaxMs = 275.0;
+  static const double _preTriggerOutsideActionMs = 276.0;
+  static const double _clusterEpsMs = 1.0;
+  static const double _burstStepBudgetMs = 34.0;
+  static const double _burstTargetLateSlackMs = 45.0;
+  static const double _burstMaxLeadMs = 84.0;
+  static const double _airHoldOffsetMs = -1000.0 / 120.0;
+
   final List<ChartNote> _airNotes;
+  final List<ChartNote> _upNotes = <ChartNote>[];
+  final List<ChartNote> _downNotes = <ChartNote>[];
+  final List<ChartNote> _actionNotes = <ChartNote>[];
+  final List<ChartNote> _sustainNotes = <ChartNote>[];
+
   final double visualTrailMs;
   final double releaseGuardLookaheadMs;
 
-  final Set<int> _triggeredNoteIds = <int>{};
+  /// Fallback trigger memory used ONLY when callers omit `completedNoteIds`.
+  /// When `completedNoteIds` is provided, real engine completion is authoritative
+  /// for single-unit impulse notes so blocked/deferred triggers always retry!
+  final Set<int> _fallbackTriggeredIds = <int>{};
   int _prevAirMask6 = 0;
+  double _lastAirPresentMs = -1e9;
   int _visualAirMask6 = 0;
   int _visualAirMotion = 0;
   double _visualUntilMs = -1e9;
@@ -1120,31 +1159,139 @@ class AutoAirSynthesizer {
 
   /// Resets internal trigger memory (call on seek / A-B loop jump / restart).
   void reset() {
-    _triggeredNoteIds.clear();
+    _fallbackTriggeredIds.clear();
     _prevAirMask6 = 0;
+    _lastAirPresentMs = -1e9;
     _visualAirMask6 = 0;
     _visualAirMotion = 0;
     _visualUntilMs = -1e9;
     _lastDirection = AirDirection.none;
   }
 
+  bool _isImpulsePending(ChartNote note, Set<int>? completedNoteIds) {
+    if (completedNoteIds != null) {
+      return !completedNoteIds.contains(note.id);
+    }
+    return !_fallbackTriggeredIds.contains(note.id);
+  }
+
+  /// Computes how early (`0.._burstMaxLeadMs`) the earliest unjudged cluster
+  /// in [sortedNotes] should begin draining so high-density streams (e.g.
+  /// 16th/24th/32nd AirActions under 60Hz or 33ms jitter) stay inside ±100ms JC.
+  double _computeBurstLeadMs(
+    List<ChartNote> sortedNotes,
+    double nowMs,
+    Set<int>? completedNoteIds,
+    double lateRecoverMs,
+  ) {
+    double? firstClusterMs;
+    double lastClusterMs = 0.0;
+    int clusterCount = 0;
+    double maxLead = 0.0;
+
+    for (final note in sortedNotes) {
+      if (!_isImpulsePending(note, completedNoteIds)) continue;
+      if (note.timeMs < nowMs - lateRecoverMs) continue;
+      if (firstClusterMs == null) {
+        if (note.timeMs <= nowMs) return 0.0; // Already due now
+        if (note.timeMs > nowMs + _burstMaxLeadMs) return 0.0;
+        firstClusterMs = note.timeMs;
+        lastClusterMs = note.timeMs;
+        clusterCount = 1;
+        continue;
+      }
+      if (note.timeMs - firstClusterMs > 320.0) break;
+      if ((note.timeMs - lastClusterMs).abs() <= _clusterEpsMs) continue;
+      lastClusterMs = note.timeMs;
+      clusterCount++;
+      // To finish `clusterCount` sequential frames within `lastClusterMs + slack`:
+      // `start + (clusterCount - 1) * budget <= lastClusterMs + slack`
+      final neededStart =
+          lastClusterMs + _burstTargetLateSlackMs - (clusterCount - 1) * _burstStepBudgetMs;
+      final lead = firstClusterMs - neededStart;
+      if (lead > maxLead) {
+        maxLead = lead;
+      }
+    }
+    return maxLead.clamp(0.0, _burstMaxLeadMs);
+  }
+
+  /// Extracts the earliest unjudged timestamp cluster (`|t - t0| <= 1ms`) from
+  /// [sortedNotes] that is currently due (at `nowMs >= t0 - leadMs`) and still
+  /// within `[t0 - _burstMaxLeadMs, t0 + lateRecoverMs]`.
+  List<ChartNote> _collectEarliestDueCluster(
+    List<ChartNote> sortedNotes,
+    double nowMs,
+    Set<int>? completedNoteIds, {
+    required double lateRecoverMs,
+    required double leadMs,
+  }) {
+    double? targetMs;
+    final cluster = <ChartNote>[];
+    for (final note in sortedNotes) {
+      if (!_isImpulsePending(note, completedNoteIds)) continue;
+      if (note.timeMs < nowMs - lateRecoverMs) continue;
+      if (note.timeMs > nowMs + leadMs) break;
+      if (targetMs == null) {
+        targetMs = note.timeMs;
+        cluster.add(note);
+      } else if ((note.timeMs - targetMs).abs() <= _clusterEpsMs) {
+        cluster.add(note);
+      } else {
+        break;
+      }
+    }
+    return cluster;
+  }
+
+  /// Picks a strictly-increasing lower-bit mask (`(prev & ~next) == 0`) with
+  /// bit 5 kept set (so Rust `highest_air_layer` stays 6 and Dart `airFalling`
+  /// is strictly `false`), or returns `null` if all 6 bits are already set.
+  static int? _nextMonotonicUpMask(int prev) {
+    final p = prev & 0x3F;
+    if (p == 0) return 0x20;
+    if (p == 0x3F) return null;
+    if ((p & 0x20) == 0) return p | 0x20;
+    if ((p & 0x10) == 0) return p | 0x10;
+    for (int b = 0; b < 4; b++) {
+      final bit = 1 << b;
+      if ((p & bit) == 0) return p | bit;
+    }
+    return null;
+  }
+
+  /// Picks a strictly-decreasing lower-bit mask (`(next & ~prev) == 0`) while
+  /// keeping bit 5 set (so Rust `highest_air_layer` stays 6, `air_present`
+  /// stays true, and Dart `airRising` is strictly `false`), or returns `null`
+  /// if no lower bits `0..4` remain set.
+  static int? _nextMonotonicDownMask(int prev) {
+    final p = prev & 0x3F;
+    if ((p & 0x20) == 0) return null;
+    for (int b = 0; b < 5; b++) {
+      final bit = 1 << b;
+      if ((p & bit) != 0) return p & ~bit;
+    }
+    return null;
+  }
+
   /// Computes the synthetic Air input state at [nowMs] (judge timeline ms).
   ///
-  /// Key invariants that guarantee 100% JUSTICE CRITICAL across both Rust FFI
-  /// and Dart fallback:
-  /// - Impulse notes (`airUp*`, `airDown*`, `airAction`) fire right at
-  ///   `nowMs >= note.timeMs` (`delta >= 0`, typically `0..8ms` at 120fps) with
-  ///   a clean 1-frame trigger so subsequent notes are never early-triggered.
-  /// - Simultaneous opposing `airUp` + `airDown` at the exact same timestamp
-  ///   defer `airDown` by 1 frame (~8ms, still deep inside JC) so both trigger.
-  /// - `airAction` toggles bit 0 (`0x3F <-> 0x3E`, `airMotion == 0`) when the
-  ///   upper beams are already raised: `highest_air_layer` stays at 6 (so
-  ///   neither `airUp` nor `airDown` misfires), `air6 != prev_air` satisfies
-  ///   Rust `air_action_triggered` and Dart `airChanged`, and `airPresent` stays
-  ///   true for any concurrent `airHold`.
-  /// - `airMask6` only releases back to `0` once no approaching `airDown` or
-  ///   `airAction` lies within [releaseGuardLookaheadMs], preventing a falling
-  ///   edge from early-triggering an upcoming note as Attack/Miss.
+  /// Guarantees 0 MISS and 100% JUSTICE CRITICAL across BOTH Native Rust FFI
+  /// (`chuni-session`) and pure Dart fallback (`DartJudgeSession`) under 60Hz,
+  /// 120Hz, and jittery frame timings:
+  /// 1. Engine-authoritative completion: when `completedNoteIds` is provided,
+  ///    single-unit impulse notes are never prematurely retired before the judge
+  ///    actually consumes them, eliminating silent misses from same-frame
+  ///    multi-cluster or `motion_taken_by_earlier_air` contention.
+  /// 2. AirCrush (`ALD density > 0`) never trusts `completedNoteIds` early
+  ///    (native bridge marks `completedNoteIds` on tick #1) and decorative
+  ///    `ALD (density == 0)` is strictly ignored.
+  /// 3. Burst pre-drain keeps ultra-dense `AirAction`/`AirUp`/`AirDown` streams
+  ///    inside `±100ms` JC even under 60Hz / 33ms jitter.
+  /// 4. Monotonic bit-ladder (`0x20..0x3F`) + danger-zone guards prevent
+  ///    cross-talk edges (`airRising` / `airFalling` / `airChanged`) from
+  ///    early-triggering upcoming `AirUp`, `AirDown`, `AirAction`, or `AirHold`
+  ///    notes as FAST JUSTICE / FAST ATTACK.
   AutoAirFrame step({
     required double nowMs,
     Set<int>? completedNoteIds,
@@ -1153,108 +1300,462 @@ class AutoAirSynthesizer {
       return AutoAirFrame.idle;
     }
 
-    bool holdActive = false;
-    final dueUp = <ChartNote>[];
-    final dueDown = <ChartNote>[];
-    final dueAction = <ChartNote>[];
-    bool upcomingDownOrActionSoon = false;
+    // 1. Scan active sustain spans (`AirHold` & playable `AirCrush`) and detect
+    //    upcoming `AirHold(!omitHeadJudge)` heads in Dart's early danger zone.
+    bool holdWantsAir = false;
+    bool urgentHoldNeed = false;
+    bool holdHeadInDanger = false;
+    bool upcomingHoldSoon = false;
+    double? earliestHoldHeadDangerMs;
+    double? earliestPreRaisableHoldMs;
 
-    for (final note in _airNotes) {
-      final isDone = completedNoteIds != null && completedNoteIds.contains(note.id);
-      if (isDone) continue;
-
-      if (note.type == NoteType.airHold) {
-        if (nowMs >= note.timeMs && nowMs <= note.effectiveEndMs + 25.0) {
-          holdActive = true;
-          _triggeredNoteIds.add(note.id);
+    for (final note in _sustainNotes) {
+      if (note.isAirCrush) {
+        // NEVER skip playable AirCrush via `completedNoteIds`:
+        // `ChartAwareNativeJudgeSession` adds AirCrush ID on tick #1!
+        final ticks = note.tickTimesMs;
+        if (ticks.isEmpty) continue;
+        final firstTick = ticks.first;
+        final lastTick = math.max(note.effectiveEndMs, ticks.last);
+        if (nowMs >= firstTick && nowMs <= lastTick + 35.0) {
+          holdWantsAir = true;
+          for (final tk in ticks) {
+            if (nowMs >= tk + 160.0 &&
+                nowMs <= tk + 265.0 &&
+                _lastAirPresentMs < tk - 260.0) {
+              urgentHoldNeed = true;
+              break;
+            }
+          }
+        } else if (firstTick > nowMs && firstTick <= nowMs + 120.0) {
+          upcomingHoldSoon = true;
         }
         continue;
       }
 
-      if (_triggeredNoteIds.contains(note.id)) continue;
+      // `NoteType.airHold`:
+      final ticks = note.tickTimesMs;
+      final lastTick = ticks.isNotEmpty ? ticks.last : note.effectiveEndMs;
+      final endMs = math.max(note.effectiveEndMs, lastTick);
+      final isHeadCompleted =
+          completedNoteIds != null && completedNoteIds.contains(note.id);
 
-      // Note is due now (at or just past target timestamp, within recoverable window).
-      if (nowMs >= note.timeMs && nowMs <= note.timeMs + 130.0) {
-        if (isAirUpType(note.type)) {
-          dueUp.add(note);
-        } else if (isAirDownType(note.type)) {
-          dueDown.add(note);
-        } else if (note.type == NoteType.airAction) {
-          dueAction.add(note);
+      if (!note.omitHeadJudge && !isHeadCompleted) {
+        final dt = note.timeMs - nowMs;
+        if (dt > _jcSafeLeadMs && dt <= _downActionFastDangerMaxMs) {
+          holdHeadInDanger = true;
+          if (earliestHoldHeadDangerMs == null ||
+              note.timeMs < earliestHoldHeadDangerMs) {
+            earliestHoldHeadDangerMs = note.timeMs;
+          }
+        } else if (dt > 0.0 && dt <= 88.0) {
+          if (earliestPreRaisableHoldMs == null ||
+              note.timeMs < earliestPreRaisableHoldMs) {
+            earliestPreRaisableHoldMs = note.timeMs;
+          }
         }
-      } else if (note.timeMs > nowMs &&
-          note.timeMs <= nowMs + releaseGuardLookaheadMs) {
-        if (isAirDownType(note.type) || note.type == NoteType.airAction) {
-          upcomingDownOrActionSoon = true;
+      }
+
+      if (note.timeMs > nowMs && note.timeMs <= nowMs + 120.0) {
+        upcomingHoldSoon = true;
+      }
+
+      if (nowMs >= note.timeMs && nowMs <= endMs + 25.0) {
+        final hasUnits = !note.omitHeadJudge || ticks.isNotEmpty;
+        if (hasUnits) {
+          holdWantsAir = true;
+        }
+        if (!note.omitHeadJudge &&
+            !isHeadCompleted &&
+            nowMs >= note.timeMs + 85.0 &&
+            nowMs <= note.timeMs + 260.0) {
+          urgentHoldNeed = true;
+        }
+        for (final tk in ticks) {
+          final effTick = tk + _airHoldOffsetMs;
+          // `[AIRHOLD]` JC grace is 200ms (`effTick - 200 <= lastAirPresent <= effTick + 200`).
+          if (nowMs >= effTick + 145.0 &&
+              nowMs <= effTick + 220.0 &&
+              _lastAirPresentMs < effTick - 180.0) {
+            urgentHoldNeed = true;
+            break;
+          }
         }
       }
     }
 
+    // 2. Compute burst pre-drain lead times and scan early danger zones.
+    final upBurstLead = _computeBurstLeadMs(_upNotes, nowMs, completedNoteIds, 340.0);
+    final downBurstLead = _computeBurstLeadMs(_downNotes, nowMs, completedNoteIds, 260.0);
+    final actionBurstLead = _computeBurstLeadMs(_actionNotes, nowMs, completedNoteIds, 260.0);
+
+    // Check if an upcoming AirAction or AirHold(!omitHead) requires pre-triggering
+    // a slightly-ahead AirUp/AirDown before the Action/Hold attack window opens.
+    double? earliestUpcomingActionDangerOrNearMs;
+    bool actionInDanger = false;
+    bool upcomingDownOrActionInWindow = false;
+    bool upcomingDownSoon = false;
+    bool upInDanger = false;
+    bool downInDanger = false;
+
+    for (final note in _actionNotes) {
+      if (!_isImpulsePending(note, completedNoteIds)) continue;
+      final dt = note.timeMs - nowMs;
+      if (dt <= 0.0) continue;
+      if (dt <= releaseGuardLookaheadMs) {
+        upcomingDownOrActionInWindow = true;
+      }
+      if (dt > _jcSafeLeadMs && dt <= _downActionFastDangerMaxMs) {
+        actionInDanger = true;
+        if (earliestUpcomingActionDangerOrNearMs == null ||
+            note.timeMs < earliestUpcomingActionDangerOrNearMs) {
+          earliestUpcomingActionDangerOrNearMs = note.timeMs;
+        }
+      }
+      if (dt > releaseGuardLookaheadMs) break;
+    }
+
+    for (final note in _downNotes) {
+      if (!_isImpulsePending(note, completedNoteIds)) continue;
+      final dt = note.timeMs - nowMs;
+      if (dt <= 0.0) continue;
+      if (dt <= releaseGuardLookaheadMs) {
+        upcomingDownOrActionInWindow = true;
+      }
+      if (dt <= 360.0) {
+        upcomingDownSoon = true;
+      }
+      if (dt > _jcSafeLeadMs && dt <= _downActionFastDangerMaxMs) {
+        downInDanger = true;
+      }
+      if (dt > 360.0) break;
+    }
+
+    for (final note in _upNotes) {
+      if (!_isImpulsePending(note, completedNoteIds)) continue;
+      final dt = note.timeMs - nowMs;
+      if (dt <= 0.0) continue;
+      if (dt > _jcSafeLeadMs && dt <= _upFastDangerMaxMs) {
+        upInDanger = true;
+      }
+      if (dt > _upFastDangerMaxMs) break;
+    }
+
+    // Earliest upcoming Dart-sensitive target (`AirAction` or `AirHold(!omitHead)`).
+    double? earliestDartSensitiveMs = earliestUpcomingActionDangerOrNearMs;
+    if (earliestHoldHeadDangerMs != null &&
+        (earliestDartSensitiveMs == null ||
+            earliestHoldHeadDangerMs < earliestDartSensitiveMs)) {
+      earliestDartSensitiveMs = earliestHoldHeadDangerMs;
+    }
+
+    // Check if the next unjudged AirDown or AirUp (when air is currently down)
+    // should pre-trigger inside [-88ms, 0) BEFORE a trailing AirAction/AirHold
+    // (`185..275ms` later) opens its -266.67ms early Attack window.
+    double extraDownLead = 0.0;
+    double extraUpLead = 0.0;
+    if (!actionInDanger && !holdHeadInDanger) {
+      // Find first unjudged AirDown in `(nowMs, nowMs + 88ms]` and see if a
+      // Dart-sensitive AirAction/AirHold sits `185..275ms` after it.
+      for (final dNote in _downNotes) {
+        if (!_isImpulsePending(dNote, completedNoteIds)) continue;
+        final dtD = dNote.timeMs - nowMs;
+        if (dtD <= 0.0 || dtD > 88.0) {
+          if (dtD > 88.0) break;
+          continue;
+        }
+        // Look for any upcoming AirAction or AirHold(!omitHead) in `[dNote+180, dNote+280]`
+        // that is NOT yet inside `-276ms` of `nowMs`.
+        bool needsPreFire = false;
+        for (final aNote in _actionNotes) {
+          if (!_isImpulsePending(aNote, completedNoteIds)) continue;
+          final gap = aNote.timeMs - dNote.timeMs;
+          if (gap > 180.0 &&
+              gap <= 280.0 &&
+              (aNote.timeMs - nowMs) > _preTriggerOutsideActionMs) {
+            needsPreFire = true;
+            break;
+          }
+          if (gap > 280.0) break;
+        }
+        if (needsPreFire) {
+          extraDownLead = math.max(extraDownLead, dtD + 0.5);
+        }
+        break;
+      }
+
+      if ((_prevAirMask6 & 0x30) == 0) {
+        for (final uNote in _upNotes) {
+          if (!_isImpulsePending(uNote, completedNoteIds)) continue;
+          final dtU = uNote.timeMs - nowMs;
+          if (dtU <= 0.0 || dtU > 88.0) {
+            if (dtU > 88.0) break;
+            continue;
+          }
+          bool needsPreFire = false;
+          for (final aNote in _actionNotes) {
+            if (!_isImpulsePending(aNote, completedNoteIds)) continue;
+            final gap = aNote.timeMs - uNote.timeMs;
+            if (gap > 215.0 &&
+                gap <= 280.0 &&
+                (aNote.timeMs - nowMs) > _preTriggerOutsideActionMs) {
+              needsPreFire = true;
+              break;
+            }
+            if (gap > 280.0) break;
+          }
+          if (needsPreFire) {
+            extraUpLead = math.max(extraUpLead, dtU + 0.5);
+          }
+          break;
+        }
+      }
+    }
+
+    final dueUp = _collectEarliestDueCluster(
+      _upNotes,
+      nowMs,
+      completedNoteIds,
+      lateRecoverMs: 340.0,
+      leadMs: math.max(upBurstLead, extraUpLead),
+    );
+    final dueDown = _collectEarliestDueCluster(
+      _downNotes,
+      nowMs,
+      completedNoteIds,
+      lateRecoverMs: 260.0,
+      leadMs: math.max(downBurstLead, extraDownLead),
+    );
+    final dueAction = _collectEarliestDueCluster(
+      _actionNotes,
+      nowMs,
+      completedNoteIds,
+      lateRecoverMs: 260.0,
+      leadMs: actionBurstLead,
+    );
+
+    // 3. Apply safe short deferral when firing right now would cross-trigger an
+    //    upcoming note inside its early Attack/Justice window while waiting a
+    //    few frames lets BOTH land inside ±100ms JC!
+    bool deferUp = false;
+    if (dueUp.isNotEmpty) {
+      final tU = dueUp.first.timeMs;
+      final canUseHighBeam = (_prevAirMask6 & 0x30) != 0 &&
+          nowMs >= tU &&
+          (dueAction.isEmpty || (dueAction.first.timeMs - tU).abs() > _clusterEpsMs);
+      if (!canUseHighBeam && earliestDartSensitiveMs != null) {
+        final maxSafeWait = earliestHoldHeadDangerMs != null ? 75.0 : 120.0;
+        if (earliestDartSensitiveMs - tU <= maxSafeWait + _jcSafeLeadMs &&
+            nowMs < earliestDartSensitiveMs - _jcSafeLeadMs &&
+            nowMs < tU + maxSafeWait) {
+          deferUp = true;
+        }
+      }
+    }
+
+    bool deferDown = false;
+    if (dueDown.isNotEmpty && earliestDartSensitiveMs != null) {
+      final tD = dueDown.first.timeMs;
+      if (earliestDartSensitiveMs - tD <= 75.0 + _jcSafeLeadMs &&
+          nowMs < earliestDartSensitiveMs - _jcSafeLeadMs &&
+          nowMs < tD + 75.0) {
+        deferDown = true;
+      }
+    }
+
+    bool deferAction = false;
+    if (dueAction.isNotEmpty && upInDanger && downInDanger) {
+      // Both an upcoming AirUp and an upcoming AirDown are simultaneously in
+      // their early non-JC zones: defer briefly (<= 67ms, leaving >= 33ms
+      // headroom inside +100ms JC even under 33ms frame jitter!) until the
+      // closer one enters its JC window.
+      final tA = dueAction.first.timeMs;
+      if (nowMs < tA + 67.0) {
+        deferAction = true;
+      }
+    }
+
+    // If an upcoming AirHold (`!omitHeadJudge`) starts within 88ms AND has a
+    // trailing AirAction 180..280ms after it whose -266.67ms attack window has
+    // NOT opened yet, pre-raise cleanly right now (outside all danger zones!).
+    bool preRaiseForHold = false;
+    if (!holdWantsAir &&
+        _prevAirMask6 == 0 &&
+        earliestPreRaisableHoldMs != null &&
+        !upInDanger &&
+        !actionInDanger &&
+        !holdHeadInDanger) {
+      for (final aNote in _actionNotes) {
+        if (!_isImpulsePending(aNote, completedNoteIds)) continue;
+        final gap = aNote.timeMs - earliestPreRaisableHoldMs;
+        if (gap > 180.0 &&
+            gap <= 280.0 &&
+            (aNote.timeMs - nowMs) > _preTriggerOutsideActionMs) {
+          preRaiseForHold = true;
+          break;
+        }
+        if (gap > 280.0) break;
+      }
+    }
+
+    final effDueUp = deferUp ? const <ChartNote>[] : dueUp;
+    final effDueDown = deferDown ? const <ChartNote>[] : dueDown;
+    final effDueAction = deferAction ? const <ChartNote>[] : dueAction;
+
+    // 4. Choose which due channel fires this frame (earliest target time wins
+    //    so rapid mixed streams never starve any channel).
+    int chosenChannel = 0; // 0=none, 1=up, 2=down, 3=action
+    double chosenTime = double.infinity;
+    if (effDueUp.isNotEmpty && effDueUp.first.timeMs < chosenTime) {
+      chosenChannel = 1;
+      chosenTime = effDueUp.first.timeMs;
+    }
+    if (effDueDown.isNotEmpty && effDueDown.first.timeMs < chosenTime) {
+      chosenChannel = 2;
+      chosenTime = effDueDown.first.timeMs;
+    }
+    if (effDueAction.isNotEmpty && effDueAction.first.timeMs < chosenTime) {
+      chosenChannel = 3;
+      chosenTime = effDueAction.first.timeMs;
+    }
+
     int outMask6 = 0;
     int outMotion = 0;
-    AirDirection outDirection = holdActive ? AirDirection.up : AirDirection.none;
+    AirDirection outDirection = holdWantsAir ? AirDirection.up : AirDirection.none;
     bool triggeredThisFrame = false;
 
-    if (dueUp.isNotEmpty) {
-      // Mark all due AirUp notes (and any simultaneous AirAction) as fired;
-      // if an AirDown is due on the exact same frame, defer AirDown by 1 frame.
-      for (final n in dueUp) {
-        _triggeredNoteIds.add(n.id);
+    if (chosenChannel == 1) {
+      // Fire AirUp cluster
+      final tU = effDueUp.first.timeMs;
+      final sameTimeAction = effDueAction.isNotEmpty &&
+          (effDueAction.first.timeMs - tU).abs() <= _clusterEpsMs;
+      for (final n in effDueUp) {
+        _fallbackTriggeredIds.add(n.id);
       }
-      outDirection = directionForNote(dueUp.first);
+      outDirection = directionForNote(effDueUp.first);
       triggeredThisFrame = true;
 
-      if (dueAction.isEmpty &&
-          upcomingDownOrActionSoon &&
-          (_prevAirMask6 & 0x30) != 0) {
-        // Keep high beams steady so Rust `high_beam_held` and Dart
-        // `(airMask6 != 0 && delta >= 0)` judge JC without firing airAction early.
+      if (!sameTimeAction &&
+          nowMs >= tU &&
+          (_prevAirMask6 & 0x30) != 0 &&
+          (upcomingDownOrActionInWindow || actionInDanger || holdHeadInDanger)) {
+        // Zero-edge `highBeamHeld`: hits AirUp as JC in BOTH Rust and Dart
+        // without generating any rising/falling/changed edge!
         outMask6 = _prevAirMask6;
         outMotion = 0;
       } else {
-        for (final n in dueAction) {
-          _triggeredNoteIds.add(n.id);
+        if (sameTimeAction) {
+          for (final n in effDueAction) {
+            _fallbackTriggeredIds.add(n.id);
+          }
         }
-        outMask6 = 0x3F;
+        // Keep any already-set bits (`airFalling == false`), ensure bits 4..5 set.
+        outMask6 = _prevAirMask6 != 0
+            ? (_prevAirMask6 | 0x30) & 0x3F
+            : (upcomingDownSoon ? 0x30 : 0x3F);
         outMotion = 1;
       }
-    } else if (dueDown.isNotEmpty) {
-      for (final n in dueDown) {
-        _triggeredNoteIds.add(n.id);
+    } else if (chosenChannel == 2) {
+      // Fire AirDown cluster
+      final tD = effDueDown.first.timeMs;
+      final sameTimeAction = effDueAction.isNotEmpty &&
+          (effDueAction.first.timeMs - tD).abs() <= _clusterEpsMs;
+      for (final n in effDueDown) {
+        _fallbackTriggeredIds.add(n.id);
       }
-      for (final n in dueAction) {
-        _triggeredNoteIds.add(n.id);
+      if (sameTimeAction) {
+        for (final n in effDueAction) {
+          _fallbackTriggeredIds.add(n.id);
+        }
       }
-      outDirection = directionForNote(dueDown.first);
+      outDirection = directionForNote(effDueDown.first);
       triggeredThisFrame = true;
       outMotion = -1;
-      outMask6 = holdActive ? 0x3F : 0x0F;
-    } else if (dueAction.isNotEmpty) {
-      for (final n in dueAction) {
-        _triggeredNoteIds.add(n.id);
-      }
-      outDirection = directionForNote(dueAction.first);
-      triggeredThisFrame = true;
-      if (_prevAirMask6 == 0x3F) {
-        // Toggle bit 0 only -> highest_air_layer stays 6, no AirUp/AirDown misfire!
-        outMask6 = 0x3E;
-        outMotion = 0;
-      } else if (_prevAirMask6 == 0x3E) {
-        outMask6 = 0x3F;
-        outMotion = 0;
+      if (holdWantsAir) {
+        // Never set new bits during AirDown (prevents Dart `airRising` on upcoming AirUp!).
+        outMask6 = _prevAirMask6 != 0
+            ? _prevAirMask6
+            : (upInDanger ? 0 : (upcomingDownSoon ? 0x30 : 0x3F));
       } else {
-        outMask6 = 0x3F;
-        outMotion = 1;
+        // Release directly to 0 during the AirDown pulse: zero `airRising`,
+        // zero dangling falling edge on later frames!
+        outMask6 = 0;
       }
-    } else if (holdActive) {
-      outMask6 = (_prevAirMask6 & 0x30) != 0 ? _prevAirMask6 : 0x3F;
+    } else if (chosenChannel == 3) {
+      // Fire AirAction cluster using zero-cross-talk monotonic bit ladder!
+      for (final n in effDueAction) {
+        _fallbackTriggeredIds.add(n.id);
+      }
+      outDirection = directionForNote(effDueAction.first);
+      triggeredThisFrame = true;
+
+      if (downInDanger && !upInDanger) {
+        // Strictly monotonic UP bits (`airFalling == false` in Dart,
+        // `highest_air_layer == 6` in Rust -> zero AirDown misfire!).
+        final nextUp = _nextMonotonicUpMask(_prevAirMask6);
+        if (nextUp != null) {
+          outMask6 = nextUp;
+          outMotion = 0;
+        } else {
+          // Already 0x3F: `mot = +1` keeps `airFalling == false` & triggers AirAction!
+          outMask6 = 0x3F;
+          outMotion = 1;
+        }
+      } else if (upInDanger && !downInDanger) {
+        // Strictly monotonic DOWN bits (`airRising == false` in Dart,
+        // `highest_air_layer == 6` in Rust -> zero AirUp misfire!).
+        final nextDown = _nextMonotonicDownMask(_prevAirMask6);
+        if (nextDown != null) {
+          outMask6 = nextDown;
+          outMotion = 0;
+        } else {
+          // Already 0x20 or 0: `mot = -1` keeps `airRising == false` & triggers AirAction!
+          outMask6 = _prevAirMask6;
+          outMotion = -1;
+        }
+      } else {
+        // Safe toggle keeping bit 5 set (`highest_air_layer == 6`).
+        if (_prevAirMask6 == 0) {
+          outMask6 = upcomingDownSoon ? 0x20 : 0x3F;
+          outMotion = 0;
+        } else if (upcomingDownSoon) {
+          // Prefer low bits off (`0x20` / `0x30`) to leave monotonic-UP headroom
+          // before entering `downInDanger`.
+          outMask6 = _prevAirMask6 == 0x20 ? 0x30 : 0x20;
+          outMotion = 0;
+        } else if (_prevAirMask6 == 0x3F) {
+          outMask6 = 0x3E;
+          outMotion = 0;
+        } else {
+          outMask6 = 0x3F;
+          outMotion = 0;
+        }
+      }
+    } else if (holdWantsAir) {
       outMotion = 0;
       outDirection = AirDirection.up;
+      if (_prevAirMask6 != 0) {
+        // Already raised: hold exact mask steady (zero edges!).
+        outMask6 = _prevAirMask6;
+      } else if (!urgentHoldNeed &&
+          (upInDanger || actionInDanger || holdHeadInDanger)) {
+        // Delay initial 0 -> nonZero raise until danger zone passes or hold tick
+        // actually requires air presence (avoids FAST ATTACK on upcoming AirUp/AirAction!).
+        outMask6 = 0;
+      } else {
+        outMask6 = upcomingDownSoon ? 0x20 : 0x30;
+      }
+    } else if (preRaiseForHold) {
+      outMotion = 0;
+      outDirection = AirDirection.up;
+      outMask6 = upcomingDownSoon ? 0x20 : 0x30;
     } else {
       outMotion = 0;
-      if (_prevAirMask6 != 0 && upcomingDownOrActionSoon) {
-        // Hold mask steady until the upcoming AirDown/AirAction arrives so we
-        // do not emit a premature falling-edge transition.
+      if (_prevAirMask6 != 0 &&
+          (upcomingDownOrActionInWindow ||
+              (upcomingHoldSoon && !holdHeadInDanger))) {
+        // Hold mask steady until upcoming AirDown/AirAction/AirHold arrives so
+        // we do not emit a premature falling-edge or pointless drop-and-reraise.
         outMask6 = _prevAirMask6;
       } else {
         outMask6 = 0;
@@ -1262,9 +1763,12 @@ class AutoAirSynthesizer {
     }
 
     _prevAirMask6 = outMask6 & 0x3F;
+    if (_prevAirMask6 != 0 || outMotion != 0) {
+      _lastAirPresentMs = nowMs;
+    }
 
     if (triggeredThisFrame) {
-      _visualAirMask6 = outMask6 != 0 ? outMask6 : 0x3F;
+      _visualAirMask6 = _prevAirMask6 != 0 ? _prevAirMask6 : 0x3F;
       _visualAirMotion = outMotion != 0
           ? outMotion
           : (outDirection == AirDirection.down ||
@@ -1274,7 +1778,7 @@ class AutoAirSynthesizer {
               : 1);
       _visualUntilMs = nowMs + visualTrailMs;
       _lastDirection = outDirection;
-    } else if (holdActive) {
+    } else if (holdWantsAir) {
       _visualAirMask6 = 0x3F;
       if (nowMs > _visualUntilMs) {
         _visualAirMotion = 0;
@@ -1293,7 +1797,7 @@ class AutoAirSynthesizer {
       airDirection: outDirection != AirDirection.none ? outDirection : _lastDirection,
       visualAirMask6: _visualAirMask6,
       visualAirMotion: _visualAirMotion,
-      isActive: triggeredThisFrame || holdActive || _prevAirMask6 != 0,
+      isActive: triggeredThisFrame || holdWantsAir || _prevAirMask6 != 0,
     );
   }
 

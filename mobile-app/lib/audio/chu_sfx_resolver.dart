@@ -163,7 +163,7 @@ class ChuSfxResolver {
   static const Map<SfxKind, int> defaultCueIds = {
     // Gameplay hits
     SfxKind.tap: 44, // CRI_CHU_SE_TOUCH_ANSWER (crisp 0.264s)
-    SfxKind.exTap: 54, // CRI_CHU_SE_TOUCH_TAP_JCRITICAL_ACTION
+    SfxKind.exTap: 46, // CRI_CHU_SE_TOUCH_CHARA_LASER (Category 15 VOLUMEOPTIONS_EXTAP, memAwb=276)
     SfxKind.flick: 98, // CRI_CHU_SE_TOUCH_FLICK_JUSTICE
     SfxKind.air: 58, // CRI_CHU_SE_AIR_CUT_UP
     SfxKind.airUp: 58, // CRI_CHU_SE_AIR_CUT_UP
@@ -172,7 +172,7 @@ class ChuSfxResolver {
     SfxKind.slide: 72, // CRI_CHU_SE_TOUCH_SLIDE_JCRITICAL
     SfxKind.hold: 71, // CRI_CHU_SE_TOUCH_HOLD_JCRITICAL
     SfxKind.holdTick: 47, // CRI_CHU_SE_TOUCH_HOLD_LOOP
-    SfxKind.damage: 488, // CRI_CHU_SE_DUEL_DAMAGE
+    SfxKind.damage: 303, // CRI_CHU_SE_TOUCH_NONTAP_MISS (Category 14 Damage note hit, memAwb=282)
     // UI & transitions
     SfxKind.wheelTick: 66, // CRI_CHU_SE_SELECT_PANEL_CURSOR
     SfxKind.genreSwitch: 475, // CRI_CHU_SE_SELECT_SORT_IN
@@ -212,7 +212,10 @@ class ChuSfxResolver {
       'CRI_CHU_SE_TOUCH_ANSWER',
       'CRI_CHU_SE_TOUCH_TAP_JCRITICAL',
     ],
-    SfxKind.exTap: ['CRI_CHU_SE_TOUCH_TAP_JCRITICAL_ACTION'],
+    SfxKind.exTap: [
+      'CRI_CHU_SE_TOUCH_CHARA_LASER',
+      'CRI_CHU_SE_TOUCH_CHARA_FIRE',
+    ],
     SfxKind.flick: [
       'CRI_CHU_SE_TOUCH_FLICK_JUSTICE',
       'CRI_CHU_SE_TOUCH_FLICK_JCRITICAL',
@@ -231,8 +234,9 @@ class ChuSfxResolver {
       'CRI_CHU_SE_TOUCH_HOLD_JCRITICAL_LOOP',
     ],
     SfxKind.damage: [
-      'CRI_CHU_SE_DUEL_DAMAGE',
+      'CRI_CHU_SE_TOUCH_NONTAP_MISS',
       'CRI_CHU_SE_TOUCH_TAP_MISS',
+      'CRI_CHU_SE_DUEL_DAMAGE',
       'CRI_CHU_SE_SKILL_PENALTY',
     ],
     SfxKind.wheelTick: [
@@ -346,7 +350,7 @@ class ChuSfxResolver {
   /// Canonical primary `chu.h` macro name per [SfxKind].
   static const Map<SfxKind, String> macroNamesByKind = {
     SfxKind.tap: 'CRI_CHU_SE_TOUCH_ANSWER',
-    SfxKind.exTap: 'CRI_CHU_SE_TOUCH_TAP_JCRITICAL_ACTION',
+    SfxKind.exTap: 'CRI_CHU_SE_TOUCH_CHARA_LASER',
     SfxKind.flick: 'CRI_CHU_SE_TOUCH_FLICK_JUSTICE',
     SfxKind.air: 'CRI_CHU_SE_AIR_CUT_UP',
     SfxKind.airUp: 'CRI_CHU_SE_AIR_CUT_UP',
@@ -355,7 +359,7 @@ class ChuSfxResolver {
     SfxKind.slide: 'CRI_CHU_SE_TOUCH_SLIDE_JCRITICAL',
     SfxKind.hold: 'CRI_CHU_SE_TOUCH_HOLD_JCRITICAL',
     SfxKind.holdTick: 'CRI_CHU_SE_TOUCH_HOLD_LOOP',
-    SfxKind.damage: 'CRI_CHU_SE_DUEL_DAMAGE',
+    SfxKind.damage: 'CRI_CHU_SE_TOUCH_NONTAP_MISS',
     SfxKind.wheelTick: 'CRI_CHU_SE_SELECT_PANEL_CURSOR',
     SfxKind.genreSwitch: 'CRI_CHU_SE_SELECT_SORT_IN',
     SfxKind.diffSwitch: 'CRI_CHU_SE_SELECT_LEVEL_UP',

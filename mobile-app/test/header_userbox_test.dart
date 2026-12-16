@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:chuniport_mobile/arcade_assets/arcade_assets.dart';
+import 'package:chuniport_mobile/audio/audio.dart';
 import 'package:chuniport_mobile/core_types/models.dart';
 import 'package:chuniport_mobile/ui/header_and_userbox/header_and_userbox.dart';
 
@@ -180,8 +181,18 @@ void main() {
     expect(find.text('X-VERSE PLAYER'), findsAtLeastNWidgets(1));
     expect(find.text('RAINBOW MASTER'), findsAtLeastNWidgets(1));
     expect(find.text('USER BOX'), findsOneWidget);
-    expect(find.byType(ArcadePenguinAvatar), findsOneWidget);
+    expect(find.byType(ArcadePenguinAvatar), findsNothing);
     expect(tester.takeException(), isNull);
+
+    // USER BOX button must sit cleanly anchored near the right edge with no penguin gap.
+    final headerRect = tester.getRect(find.byType(ArcadePlayerHeaderBar));
+    final userBoxRect =
+        tester.getRect(find.byKey(const Key('header_userbox_button')));
+    expect(
+      headerRect.right - userBoxRect.right,
+      lessThanOrEqualTo(36.0),
+      reason: 'USER BOX should anchor cleanly to the right edge of HeaderBar',
+    );
 
     await tester.tap(find.text('USER BOX'));
     await tester.pump();
@@ -219,11 +230,14 @@ void main() {
       autoPlay: false,
       showFastLate: true,
       airInputMode: AirInputMode.sliderSwipeUp,
+      bgmVolume: 0.85,
+      sfxVolume: 0.90,
     );
     var currentProfile = _sampleProfile(rating: 16.50);
     var currentLoadout = const ArcadeLoadoutSelection();
     bool started = false;
     bool closed = false;
+    final playedSfx = <SfxKind>[];
 
     final mockChars = <ArcadeCharacterPortraitEntry>[
       const ArcadeCharacterPortraitEntry(
@@ -335,12 +349,14 @@ void main() {
           onSettingsChanged: (s) => currentSettings = s,
           onProfileChanged: (p) => currentProfile = p,
           onLoadoutChanged: (l) => currentLoadout = l,
+          onPlaySfx: playedSfx.add,
           onStartPlay: () => started = true,
           onClose: () => closed = true,
         ),
       ),
     );
     await tester.pump();
+    expect(find.byType(ArcadePenguinAvatar), findsNothing);
     expect(tester.takeException(), isNull);
 
     // 1. CHARACTER tab: select AURORA WING
@@ -361,41 +377,75 @@ void main() {
     await tester.pump();
     expect(currentLoadout.namePlateId, 12);
 
-    // 3. TROPHY & AVATAR tab: equip X-VERSE LEGEND trophy + HEAD CYBER CROWN
-    await tester.tap(find.text('TROPHY & AVATAR'));
+    // 3. TROPHY tab (Penguin Avatar dresser completely removed): equip X-VERSE LEGEND
+    await tester.tap(find.text('TROPHY'));
     await tester.pump();
+    expect(find.text('PENGUIN AVATAR'), findsNothing);
+    expect(find.byType(ArcadePenguinAvatar), findsNothing);
     await tester.tap(find.text('X-VERSE LEGEND').last);
     await tester.pump();
     expect(currentLoadout.trophyId, 77);
     expect(currentLoadout.trophyName, 'X-VERSE LEGEND');
 
-    await tester.tap(find.text('HEAD'));
+    // 4. STAGE & OPTIONS tab: select stage, verify HUD FRAME removed, adjust audio volumes & mechanical options
+    await tester.tap(find.text('STAGE & OPTIONS'));
     await tester.pump();
-    await tester.tap(find.text('CYBER CROWN'));
-    await tester.pump();
-    expect(currentLoadout.avatar.headId, 2200099);
+    expect(find.textContaining('HUD FRAME'), findsNothing);
+    expect(find.text('GOLD CROWN'), findsNothing);
+    expect(find.byKey(const Key('userbox_preview_frame')), findsNothing);
+    expect(find.text('FRAME '), findsNothing);
+    expect(find.byKey(const Key('userbox_preview_stage_badge')), findsOneWidget);
+    expect(find.text('PLAY OPTIONS'), findsOneWidget);
+    expect(find.text('BGM VOLUME'), findsOneWidget);
+    expect(find.text('SFX VOLUME'), findsOneWidget);
 
-    // 4. STAGE & PLAY OPTIONS tab: select stage, frame, and mechanical options
-    await tester.tap(find.text('STAGE & PLAY OPTIONS'));
-    await tester.pump();
     await tester.tap(find.text('NEON ARENA'));
     await tester.pump();
     expect(currentLoadout.stageId, 500);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('userbox_preview_stage_badge')),
+        matching: find.text('NEON ARENA'),
+      ),
+      findsOneWidget,
+    );
 
-    await tester.tap(find.text('GOLD CROWN'));
+    // Adjust BGM Volume (-5% -> 80%, +5% -> 85%)
+    await tester.ensureVisible(find.byKey(const Key('userbox_bgm_vol_dec')));
+    await tester.tap(find.byKey(const Key('userbox_bgm_vol_dec')));
     await tester.pump();
-    expect(currentLoadout.frameId, 5);
+    expect(currentSettings.bgmVolume, closeTo(0.80, 0.001));
+    expect(find.text('80%'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('userbox_bgm_vol_inc')));
+    await tester.pump();
+    expect(currentSettings.bgmVolume, closeTo(0.85, 0.001));
+
+    // Adjust SFX Volume (-5% -> 85%, fires tap preview chime)
+    playedSfx.clear();
+    await tester.ensureVisible(find.byKey(const Key('userbox_sfx_vol_dec')));
+    await tester.tap(find.byKey(const Key('userbox_sfx_vol_dec')));
+    await tester.pump();
+    expect(currentSettings.sfxVolume, closeTo(0.85, 0.001));
+    expect(playedSfx, contains(SfxKind.tap));
+
+    await tester.tap(find.byKey(const Key('userbox_sfx_vol_inc')));
+    await tester.pump();
+    expect(currentSettings.sfxVolume, closeTo(0.90, 0.001));
 
     // Increment Note Speed (+0.25 -> 7.75)
-    await tester.tap(find.text('+').first);
+    await tester.ensureVisible(find.byKey(const Key('userbox_note_speed_inc')));
+    await tester.tap(find.byKey(const Key('userbox_note_speed_inc')));
     await tester.pump();
     expect(currentSettings.noteSpeed, closeTo(7.75, 0.001));
 
     // Toggle Mirror & AutoPlay
+    await tester.ensureVisible(find.text('MIRROR'));
     await tester.tap(find.text('MIRROR'));
     await tester.pump();
     expect(currentSettings.mirrorChart, isTrue);
 
+    await tester.ensureVisible(find.text('AUTOPLAY'));
     await tester.tap(find.text('AUTOPLAY'));
     await tester.pump();
     expect(currentSettings.autoPlay, isTrue);
@@ -405,15 +455,19 @@ void main() {
     await tester.pump();
     expect(currentSettings.autoPlay, isFalse);
 
+    await tester.ensureVisible(find.byKey(const Key('userbox_toggle_auto_air')));
     await tester.tap(find.byKey(const Key('userbox_toggle_auto_air')));
     await tester.pump();
     expect(currentSettings.autoAir, isTrue);
 
+    await tester
+        .ensureVisible(find.byKey(const Key('userbox_toggle_win_fullscreen')));
     await tester.tap(find.byKey(const Key('userbox_toggle_win_fullscreen')));
     await tester.pump();
     expect(currentSettings.windowsExclusiveFullscreen, isTrue);
 
     // Switch Air Input Mode to USB HID
+    await tester.ensureVisible(find.text('USB HID'));
     await tester.tap(find.text('USB HID'));
     await tester.pump();
     expect(currentSettings.airInputMode, AirInputMode.usbHid);
@@ -463,6 +517,55 @@ void main() {
       ),
     );
     await tester.pump();
+    expect(find.byType(ArcadePenguinAvatar), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('UserBox AUDIO volume steppers propagate live BGM & SFX volumes to ChuniAudioEngine', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final audioEngine = ChuniAudioEngine(enableHardwareAudio: false);
+    addTearDown(audioEngine.dispose);
+
+    var currentSettings = const GameplaySettings(
+      bgmVolume: 0.70,
+      sfxVolume: 0.60,
+    );
+
+    await tester.pumpWidget(
+      _pureWidgetsHost(
+        ArcadeUserBoxOverlay(
+          settings: currentSettings,
+          profile: _sampleProfile(),
+          initialTab: ArcadeUserBoxTab.stageAndOptions,
+          audioEngine: audioEngine,
+          atlas: offlineAtlas,
+          catalog: offlineCatalog,
+          autoScanCatalog: false,
+          animate: false,
+          onSettingsChanged: (next) => currentSettings = next,
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.text('AUDIO · 音量設定'), findsOneWidget);
+    expect(find.text('BGM VOLUME'), findsOneWidget);
+    expect(find.text('SFX VOLUME'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('userbox_bgm_vol_inc')));
+    await tester.tap(find.byKey(const Key('userbox_bgm_vol_inc')));
+    await tester.pump();
+    expect(currentSettings.bgmVolume, closeTo(0.75, 0.001));
+    expect(audioEngine.bgmVolume, closeTo(0.75, 0.001));
+
+    await tester.ensureVisible(find.byKey(const Key('userbox_sfx_vol_dec')));
+    await tester.tap(find.byKey(const Key('userbox_sfx_vol_dec')));
+    await tester.pump();
+    expect(currentSettings.sfxVolume, closeTo(0.55, 0.001));
+    expect(audioEngine.sfxVolume, closeTo(0.55, 0.001));
+    expect(audioEngine.lastTriggeredSfx, SfxKind.tap);
     expect(tester.takeException(), isNull);
   });
 
@@ -608,7 +711,7 @@ void main() {
     await tester.binding.setSurfaceSize(const Size(1280, 720));
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
-    var currentSettings = const GameplaySettings();
+    var currentSettings = const GameplaySettings(hiddenTouchpadMode: false);
 
     await tester.pumpWidget(
       _pureWidgetsHost(
@@ -706,7 +809,7 @@ void main() {
   });
 
   testWidgets(
-      'UserBox left preview NamePlate (576:228), Stage (960:450), Frame (764:140) and tabs maintain authentic aspect ratios with zero overflow across 1920x1080, 1280x720, and 800x600',
+      'UserBox left preview NamePlate (576:228), Stage (960:450) without HUD Frame overlay, and tabs maintain authentic aspect ratios with zero overflow across 1920x1080, 1280x720, and 800x600',
       (tester) async {
     const viewports = <Size>[
       Size(1920, 1080),
@@ -743,6 +846,23 @@ void main() {
           reason: 'Zero overflow expected at ${vp.width}x${vp.height} on $tab',
         );
 
+        // 0. Zero Penguin Paper-Doll in UserBox and zero `...` tab title truncation
+        expect(find.byType(ArcadePenguinAvatar), findsNothing);
+        for (final t in ArcadeUserBoxTab.values) {
+          final tabTextFinder = find.descendant(
+            of: find.byKey(Key('userbox_tab_${t.name}')),
+            matching: find.text(t.title),
+          );
+          expect(tabTextFinder, findsOneWidget);
+          final textWidget = tester.widget<Text>(tabTextFinder);
+          expect(
+            textWidget.overflow,
+            isNot(TextOverflow.ellipsis),
+            reason:
+                'Tab "${t.title}" must never truncate with ellipsis at ${vp.width}x${vp.height}',
+          );
+        }
+
         // 1. Live NamePlate preview must preserve authentic 576:228 (~2.526:1) ratio
         final npFinder = find.byKey(const Key('userbox_preview_nameplate'));
         expect(npFinder, findsOneWidget);
@@ -771,19 +891,13 @@ void main() {
               'Stage preview ratio at ${vp.width}x${vp.height} was $stageRatio ($stageSize)',
         );
 
-        // 3. HUD Frame overlay must span ~85-95% of Stage preview width at 764:140
-        final frameFinder = find.byKey(const Key('userbox_preview_frame'));
-        expect(frameFinder, findsOneWidget);
-        final frameSize = tester.getSize(frameFinder);
+        // 3. HUD Frame overlay & FRAME label bar must be completely removed; single STAGE badge stays
+        expect(find.byKey(const Key('userbox_preview_frame')), findsNothing);
+        expect(find.text('FRAME '), findsNothing);
+        expect(find.textContaining('HUD FRAME'), findsNothing);
         expect(
-          frameSize.width / stageSize.width,
-          inInclusiveRange(0.84, 0.96),
-          reason:
-              'Frame overlay width ratio at ${vp.width}x${vp.height} was ${frameSize.width / stageSize.width}',
-        );
-        expect(
-          frameSize.width / frameSize.height,
-          closeTo(764.0 / 140.0, 0.15),
+          find.byKey(const Key('userbox_preview_stage_badge')),
+          findsOneWidget,
         );
 
         // 4. Bottom dock must remain crisp and un-squished
@@ -793,29 +907,171 @@ void main() {
       }
     }
 
-    // 5. ArcadePlayerHeaderBar's NamePlate also maintains authentic 576:228 ratio
-    await tester.binding.setSurfaceSize(const Size(1920, 1080));
+    // 5. ArcadePlayerHeaderBar maintains 576:228 NamePlate & zero penguin across all viewports
+    for (final vp in viewports) {
+      await tester.binding.setSurfaceSize(vp);
+      await tester.pumpWidget(
+        _pureWidgetsHost(
+          Align(
+            alignment: Alignment.topCenter,
+            child: ArcadePlayerHeaderBar(
+              profile: _sampleProfile(rating: 16.50),
+              loadout: const ArcadeLoadoutSelection(),
+              atlas: offlineAtlas,
+              catalog: offlineCatalog,
+              animate: false,
+            ),
+          ),
+          size: vp,
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(ArcadePenguinAvatar), findsNothing);
+      final headerNpSize = tester.getSize(find.byType(ArcadeNamePlateCard));
+      expect(
+        headerNpSize.width / headerNpSize.height,
+        inInclusiveRange(2.2, 2.8),
+      );
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('UserBox STAGE & OPTIONS toggles TOUCHPAD MODE between DECK and HIDDEN and reveals 5 hidden touchpad controls', (tester) async {
+    GameplaySettings currentSettings = const GameplaySettings();
+
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
     await tester.pumpWidget(
       _pureWidgetsHost(
-        Align(
-          alignment: Alignment.topCenter,
-          child: ArcadePlayerHeaderBar(
-            profile: _sampleProfile(rating: 16.50),
+        StatefulBuilder(
+          builder: (context, setState) => ArcadeUserBoxOverlay(
+            settings: currentSettings,
+            profile: _sampleProfile(rating: 16.20),
             loadout: const ArcadeLoadoutSelection(),
+            initialTab: ArcadeUserBoxTab.stageAndOptions,
             atlas: offlineAtlas,
             catalog: offlineCatalog,
+            autoScanCatalog: false,
             animate: false,
+            onSettingsChanged: (s) => setState(() => currentSettings = s),
           ),
         ),
-        size: const Size(1920, 1080),
       ),
     );
     await tester.pump();
-    final headerNpSize = tester.getSize(find.byType(ArcadeNamePlateCard));
-    expect(
-      headerNpSize.width / headerNpSize.height,
-      inInclusiveRange(2.2, 2.8),
+
+    // Hidden immersive mode active by default: 5 hidden controls shown, classic slider steppers hidden.
+    expect(currentSettings.hiddenTouchpadMode, isTrue);
+    expect(find.byKey(const Key('userbox_stepper_slider_height')), findsNothing);
+    expect(find.byKey(const Key('userbox_stepper_slider_width')), findsNothing);
+    expect(find.byKey(const Key('userbox_stepper_hidden_judge_line')), findsOneWidget);
+    expect(find.byKey(const Key('userbox_stepper_hidden_touch_height')), findsOneWidget);
+    expect(find.byKey(const Key('userbox_stepper_hidden_touch_width')), findsOneWidget);
+    expect(find.byKey(const Key('userbox_stepper_hidden_touch_bottom')), findsOneWidget);
+    expect(find.byKey(const Key('userbox_toggle_hidden_touch_guide')), findsOneWidget);
+
+    // Adjust all 5 hidden touchpad parameters & verify settings mutation
+    await tester.ensureVisible(find.byKey(const Key('userbox_hidden_judge_line_inc')));
+    await tester.tap(find.byKey(const Key('userbox_hidden_judge_line_inc')));
+    await tester.pump();
+    expect(currentSettings.hiddenTouchpadJudgeLineBottomRatio, closeTo(0.14, 0.001));
+
+    await tester.ensureVisible(find.byKey(const Key('userbox_hidden_touch_height_inc')));
+    await tester.tap(find.byKey(const Key('userbox_hidden_touch_height_inc')));
+    await tester.pump();
+    expect(currentSettings.hiddenTouchpadHeightRatio, closeTo(0.43, 0.001));
+
+    await tester.ensureVisible(find.byKey(const Key('userbox_hidden_touch_width_dec')));
+    await tester.tap(find.byKey(const Key('userbox_hidden_touch_width_dec')));
+    await tester.pump();
+    expect(currentSettings.hiddenTouchpadWidthRatio, closeTo(0.95, 0.001));
+
+    await tester.ensureVisible(find.byKey(const Key('userbox_hidden_touch_bottom_inc')));
+    await tester.tap(find.byKey(const Key('userbox_hidden_touch_bottom_inc')));
+    await tester.pump();
+    expect(currentSettings.hiddenTouchpadBottomOffsetRatio, closeTo(0.02, 0.001));
+
+    await tester.ensureVisible(find.byKey(const Key('userbox_toggle_hidden_touch_guide')));
+    await tester.tap(find.byKey(const Key('userbox_toggle_hidden_touch_guide')));
+    await tester.pump();
+    expect(currentSettings.showHiddenTouchpadGuide, isTrue);
+
+    // Switch to classic DECK mode -> classic slider height/width appear, hidden controls hide.
+    await tester.ensureVisible(find.byKey(const Key('userbox_touchpad_mode_deck')));
+    await tester.tap(find.byKey(const Key('userbox_touchpad_mode_deck')));
+    await tester.pump();
+    expect(currentSettings.hiddenTouchpadMode, isFalse);
+    expect(find.byKey(const Key('userbox_stepper_slider_height')), findsOneWidget);
+    expect(find.byKey(const Key('userbox_stepper_slider_width')), findsOneWidget);
+    expect(find.byKey(const Key('userbox_stepper_hidden_judge_line')), findsNothing);
+
+    // Switch back to HIDDEN mode
+    await tester.ensureVisible(find.byKey(const Key('userbox_touchpad_mode_hidden')));
+    await tester.tap(find.byKey(const Key('userbox_touchpad_mode_hidden')));
+    await tester.pump();
+    expect(currentSettings.hiddenTouchpadMode, isTrue);
+    expect(find.byKey(const Key('userbox_stepper_hidden_judge_line')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('UserBox STAGE & OPTIONS exposes HIGHWAY TILT stepper (0.5° step), 20.5° default & 15.8° arcade presets', (tester) async {
+    GameplaySettings currentSettings = const GameplaySettings();
+
+    await tester.binding.setSurfaceSize(const Size(1280, 720));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(
+      _pureWidgetsHost(
+        StatefulBuilder(
+          builder: (context, setState) => ArcadeUserBoxOverlay(
+            settings: currentSettings,
+            profile: _sampleProfile(rating: 16.20),
+            loadout: const ArcadeLoadoutSelection(),
+            initialTab: ArcadeUserBoxTab.stageAndOptions,
+            atlas: offlineAtlas,
+            catalog: offlineCatalog,
+            autoScanCatalog: false,
+            animate: false,
+            onSettingsChanged: (s) => setState(() => currentSettings = s),
+          ),
+        ),
+      ),
     );
+    await tester.pump();
+
+    expect(currentSettings.highwayTiltAngle, closeTo(20.5, 0.001));
+    expect(find.byKey(const Key('userbox_stepper_highway_tilt')), findsOneWidget);
+    expect(find.text('20.5° 默认'), findsOneWidget);
+    expect(find.text('15.8° 街机'), findsOneWidget);
+
+    // Step +0.5° -> 21.0°
+    await tester.ensureVisible(find.byKey(const Key('userbox_highway_tilt_inc')));
+    await tester.tap(find.byKey(const Key('userbox_highway_tilt_inc')));
+    await tester.pump();
+    expect(currentSettings.highwayTiltAngle, closeTo(21.0, 0.001));
+
+    // Step -0.5° -> 20.5°
+    await tester.ensureVisible(find.byKey(const Key('userbox_highway_tilt_dec')));
+    await tester.tap(find.byKey(const Key('userbox_highway_tilt_dec')));
+    await tester.pump();
+    expect(currentSettings.highwayTiltAngle, closeTo(20.5, 0.001));
+
+    // Quick preset 26.0° steep -> 15.8° arcade -> one-tap reset to 20.5° default
+    await tester.ensureVisible(find.byKey(const Key('userbox_highway_tilt_preset_steep')));
+    await tester.tap(find.byKey(const Key('userbox_highway_tilt_preset_steep')));
+    await tester.pump();
+    expect(currentSettings.highwayTiltAngle, closeTo(26.0, 0.001));
+
+    await tester.ensureVisible(find.byKey(const Key('userbox_highway_tilt_reset_arcade')));
+    await tester.tap(find.byKey(const Key('userbox_highway_tilt_reset_arcade')));
+    await tester.pump();
+    expect(currentSettings.highwayTiltAngle, closeTo(15.8, 0.001));
+
+    await tester.ensureVisible(find.byKey(const Key('userbox_highway_tilt_reset_default')));
+    await tester.tap(find.byKey(const Key('userbox_highway_tilt_reset_default')));
+    await tester.pump();
+    expect(currentSettings.highwayTiltAngle, closeTo(20.5, 0.001));
     expect(tester.takeException(), isNull);
   });
 }

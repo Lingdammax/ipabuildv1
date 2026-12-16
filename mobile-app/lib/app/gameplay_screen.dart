@@ -857,20 +857,39 @@ class _GameplayScreenState extends State<GameplayScreen>
   }
 
   void _updateLiveLayoutSettings(GameplaySettings next) {
+    if (next.hiddenTouchpadMode != _liveSettings.hiddenTouchpadMode) {
+      widget.controller.inputCoordinator.slider.resetPointers();
+    }
     setState(() {
       _liveSettings = next;
     });
-    // Persist layout & judge display settings immediately without overriding practice flags.
+    // Immediately apply live BGM & SFX volumes without waiting for async disk flush.
+    widget.controller.audioEngine.setVolumes(
+      bgm: next.bgmVolume,
+      sfx: next.sfxVolume,
+    );
+    // Persist layout, hidden touchpad, judge display & volume settings immediately
+    // without overriding practice flags.
     final persisted = widget.controller.settings.copyWith(
       sliderHeightRatio: next.sliderHeightRatio,
       sliderWidthRatio: next.sliderWidthRatio,
       highwayWidthRatio: next.highwayWidthRatio,
       highwayHeightRatio: next.highwayHeightRatio,
+      highwayTiltAngle: next.highwayTiltAngle,
+      hiddenTouchpadMode: next.hiddenTouchpadMode,
+      hiddenTouchpadJudgeLineBottomRatio:
+          next.hiddenTouchpadJudgeLineBottomRatio,
+      hiddenTouchpadHeightRatio: next.hiddenTouchpadHeightRatio,
+      hiddenTouchpadWidthRatio: next.hiddenTouchpadWidthRatio,
+      hiddenTouchpadBottomOffsetRatio: next.hiddenTouchpadBottomOffsetRatio,
+      showHiddenTouchpadGuide: next.showHiddenTouchpadGuide,
       judgePosition: next.judgePosition,
       judgeDisplayMode: next.judgeDisplayMode,
       fastLateDisplayMode: next.effectiveFastLateDisplayMode,
       fieldInfoDisplayMode: next.fieldInfoDisplayMode,
       showJudgeStatsHud: next.showJudgeStatsHud,
+      bgmVolume: next.bgmVolume,
+      sfxVolume: next.sfxVolume,
     );
     unawaited(widget.controller.updateSettings(persisted));
   }
@@ -916,124 +935,209 @@ class _GameplayScreenState extends State<GameplayScreen>
 
     return ColoredBox(
       color: const Color(0xFF10203E),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Interactive brushed-metal 32-cell Ground Slider + 3-mode Air +
-          // Keyboard + 120fps Authentic 3D Highway Stage
-          ChuniInputSurface(
-            coordinator: widget.controller.inputCoordinator,
-            settings: _liveSettings,
-            showKeyHints:
-                !widget.showcaseMidSongMode &&
-                defaultTargetPlatform == TargetPlatform.windows,
-            autoHighlightLaneMask16: _autoHighlightLaneMask16,
-            autoAirMask6: _autoAirMask6,
-            autoAirMotion: _autoAirMotion,
-            child: GameplayStageView(
-              chart: chart,
-              snapshot: _snapshot,
-              inputState: _inputFrame,
-              settings: _liveSettings,
-              currentTimeMs: _currentTimeMs,
-              song: widget.song,
-              wallTimeSec: _wallTimeSec,
-              textureAtlas: _stageAtlas,
-              engineBridge: widget.controller.bridge,
-              forceCanvasFallback: widget.forceCanvasFallback,
-              showBuiltInPracticeBar: false,
-              onPausePressed: widget.showcaseMidSongMode ? null : _togglePause,
-              onRestartPressed: _restartChart,
-              onExitPressed: _exitGameplay,
-            ),
-          ),
+      child: LayoutBuilder(
+        builder: (context, rootConstraints) {
+          final rootW = rootConstraints.maxWidth.isFinite
+              ? rootConstraints.maxWidth
+              : MediaQuery.sizeOf(context).width;
+          final topPadding = MediaQuery.paddingOf(context).top;
+          final hudClearance =
+              GameplayStageView.topHudHeightForWidth(rootW) + topPadding;
 
-          // Subtle crisp AUTO AIR HUD badge when Auto-Air is active without full AutoPlay
-          // (positioned cleanly below the live judge stats HUD when enabled!)
-          if (!widget.showcaseMidSongMode &&
-              _liveSettings.autoAir &&
-              !_liveSettings.autoPlay)
-            Positioned(
-              top: _liveSettings.showJudgeStatsHud ? 226 : 102,
-              left: 14,
-              child: IgnorePointer(
-                child: ArcadeParallelogramStrip(
-                  key: const Key('gameplay_auto_air_hud_badge'),
-                  skewOffset: 8,
-                  color: const Color(0xE60B2A3D),
-                  borderColor: ArcadeXversePalette.xverseCyan,
-                  borderWidth: 1.8,
-                  showStripes: false,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 4,
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: Color(0xFF00E5FF),
-                          shape: BoxShape.circle,
-                        ),
-                        child: SizedBox(width: 7, height: 7),
-                      ),
-                      SizedBox(width: 6),
-                      Text(
-                        'AUTO AIR',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 1.4,
-                          color: Color(0xFFE0F9FF),
-                        ),
-                      ),
-                    ],
-                  ),
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              // Interactive brushed-metal 32-cell Ground Slider (or zero-space
+              // HiddenImmersiveTouchpad) + 3-mode Air + Keyboard + 120fps 3D Stage
+              ChuniInputSurface(
+                coordinator: widget.controller.inputCoordinator,
+                settings: _liveSettings,
+                topSafeClearance: hudClearance,
+                suppressHiddenTouchpadGuide: _isPaused,
+                showKeyHints:
+                    !widget.showcaseMidSongMode &&
+                    defaultTargetPlatform == TargetPlatform.windows,
+                autoHighlightLaneMask16: _autoHighlightLaneMask16,
+                autoAirMask6: _autoAirMask6,
+                autoAirMotion: _autoAirMotion,
+                child: GameplayStageView(
+                  chart: chart,
+                  snapshot: _snapshot,
+                  inputState: _inputFrame,
+                  settings: _liveSettings,
+                  currentTimeMs: _currentTimeMs,
+                  song: widget.song,
+                  wallTimeSec: _wallTimeSec,
+                  textureAtlas: _stageAtlas,
+                  engineBridge: widget.controller.bridge,
+                  forceCanvasFallback: widget.forceCanvasFallback,
+                  showBuiltInPracticeBar: false,
+                  onPausePressed:
+                      widget.showcaseMidSongMode ? null : _togglePause,
+                  onRestartPressed: _restartChart,
+                  onExitPressed: _exitGameplay,
                 ),
               ),
-            ),
 
-          // Collapsible Floating Practice & Playback HUD Overlay (hidden during
-          // deterministic arcade showcase captures for pure cabinet fidelity!)
+          // Side-docked AUTO AIR badge + Practice HUD Overlay, dynamically
+          // placed in the left wing margin below JC/J/A/M stats (or upper-right
+          // wing on short/compact screens) so they NEVER overlap the 3D highway!
           if (!widget.showcaseMidSongMode)
-            Padding(
-              padding: const EdgeInsets.only(top: 98),
-              child: PracticeHudOverlay(
-                currentMs: _currentTimeMs,
-                totalDurationMs: math.max(1000.0, chart.durationMs),
-                playbackRate: _liveSettings.playbackRate,
-                autoPlay: _liveSettings.autoPlay,
-                isPaused: _isPaused,
-                abLoopEnabled: _abLoopActive,
-                abStartMs: _abPointA,
-                abEndMs: _abPointB,
-                initiallyExpanded: showPracticeInitially,
-                onSeekMs: _jumpToMs,
-                onSetPointA: _setPointA,
-                onSetPointB: _setPointB,
-                onClearAbLoop: _clearAbLoop,
-                onJumpToA:
-                    _abPointA != null ? () => _jumpToMs(_abPointA!) : null,
-                onPlaybackRateChanged: _changePlaybackRate,
-                onToggleAutoPlay: _toggleAutoPlay,
-                onTogglePause: _togglePause,
-                onRestart: _restartChart,
-                onExit: _exitGameplay,
-              ),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final stageSize = Size(
+                  constraints.maxWidth,
+                  constraints.maxHeight,
+                );
+                final hudH = GameplayStageView.topHudHeightForWidth(
+                  stageSize.width,
+                );
+                final showStats = _liveSettings.showJudgeStatsHud;
+                final showFastLate =
+                    _liveSettings.effectiveFastLateDisplayMode !=
+                        FastLateDisplayMode.off;
+                final showAutoAir =
+                    _liveSettings.autoAir && !_liveSettings.autoPlay;
+
+                final statsBottom = showStats
+                    ? (hudH + 8.0 + (showFastLate ? 116.0 : 78.0))
+                    : hudH;
+                final autoAirTop = showStats ? (statsBottom + 8.0) : (hudH + 12.0);
+                final leftDockTop = showAutoAir
+                    ? (autoAirTop + 32.0)
+                    : (showStats ? (statsBottom + 10.0) : (hudH + 8.0));
+
+                // Verify dynamically against the 3D highway left rail so the
+                // side dock stays 100% outside all 16 lanes at every aspect ratio.
+                final proj = HighwayProjection.fromSettings(
+                  viewportSize: stageSize,
+                  settings: _liveSettings,
+                  topHudHeight: hudH + topPadding,
+                );
+                final topLeftX = proj.screenXAt(0.0, 1.0);
+                final botLeftX = proj.screenXAt(0.0, 0.0);
+                final spanY = math.max(1.0, proj.judgeY - proj.vanishingY);
+                const double dockWidth = 124.0;
+                const double dockCollapsedH = 52.0;
+                final tBot = ((leftDockTop + dockCollapsedH - proj.vanishingY) /
+                        spanY)
+                    .clamp(0.0, 1.0);
+                final leftRailXAtBottom =
+                    topLeftX + (botLeftX - topLeftX) * tBot;
+                final fitsLeftDock =
+                    (leftDockTop + dockCollapsedH) < (proj.judgeY - 8.0) &&
+                        (10.0 + dockWidth + 10.0) <= leftRailXAtBottom;
+
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (showAutoAir)
+                      Positioned(
+                        top: autoAirTop,
+                        left: 10,
+                        child: SafeArea(
+                          bottom: false,
+                          child: IgnorePointer(
+                            child: ArcadeParallelogramStrip(
+                              key: const Key('gameplay_auto_air_hud_badge'),
+                              skewOffset: 8,
+                              color: const Color(0xE60B2A3D),
+                              borderColor: ArcadeXversePalette.xverseCyan,
+                              borderWidth: 1.8,
+                              showStripes: false,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 4,
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: Color(0xFF00E5FF),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: SizedBox(width: 7, height: 7),
+                                  ),
+                                  SizedBox(width: 6),
+                                  Text(
+                                    'AUTO AIR',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 1.4,
+                                      color: Color(0xFFE0F9FF),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    Positioned(
+                      top: fitsLeftDock ? leftDockTop : (hudH + 8.0),
+                      left: fitsLeftDock ? 10.0 : null,
+                      right: fitsLeftDock ? null : 10.0,
+                      child: SafeArea(
+                        bottom: false,
+                        child: PracticeHudOverlay(
+                          key: const Key('gameplay_practice_hud_dock'),
+                          currentMs: _currentTimeMs,
+                          totalDurationMs: math.max(1000.0, chart.durationMs),
+                          playbackRate: _liveSettings.playbackRate,
+                          autoPlay: _liveSettings.autoPlay,
+                          isPaused: _isPaused,
+                          abLoopEnabled: _abLoopActive,
+                          abStartMs: _abPointA,
+                          abEndMs: _abPointB,
+                          dock: fitsLeftDock
+                              ? PracticeHudDock.left
+                              : PracticeHudDock.side,
+                          initiallyExpanded: showPracticeInitially,
+                          applySafeArea: false,
+                          onSeekMs: _jumpToMs,
+                          onSetPointA: _setPointA,
+                          onSetPointB: _setPointB,
+                          onClearAbLoop: _clearAbLoop,
+                          onJumpToA: _abPointA != null
+                              ? () => _jumpToMs(_abPointA!)
+                              : null,
+                          onPlaybackRateChanged: _changePlaybackRate,
+                          onToggleAutoPlay: _toggleAutoPlay,
+                          onTogglePause: _togglePause,
+                          onRestart: _restartChart,
+                          onExit: _exitGameplay,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
 
           // Bright X-VERSE Slanted Arcade Pause Console (ZERO Material buttons/icons!)
           if (_isPaused)
-            ColoredBox(
-              color: const Color(0x880C162A),
-              child: Center(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
+            Stack(
+              fit: StackFit.expand,
+              children: [
+                const ColoredBox(color: Color(0x880C162A)),
+                // Live translucent cyan touch bounds & JUDGE LINE preview while paused
+                if (_liveSettings.hiddenTouchpadMode)
+                  Positioned.fill(
+                    child: HiddenTouchpadPreviewOverlay(
+                      settings: _liveSettings,
+                      topSafeClearance: hudClearance,
+                      interactivePreview: true,
+                    ),
                   ),
-                  child: ArcadeSlantedPlate(
+                Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 12,
+                    ),
+                    child: ArcadeSlantedPlate(
                     width: 430,
                     backgroundColor: ArcadeXversePalette.xverseOffWhite,
                     borderColor: ArcadeXversePalette.xverseCyan,
@@ -1131,7 +1235,10 @@ class _GameplayScreenState extends State<GameplayScreen>
                                     onTap: () => _updateLiveLayoutSettings(
                                       _liveSettings.copyWith(
                                         highwayWidthRatio:
-                                            _liveSettings.sliderWidthRatio,
+                                            _liveSettings.hiddenTouchpadMode
+                                                ? _liveSettings
+                                                    .hiddenTouchpadWidthRatio
+                                                : _liveSettings.sliderWidthRatio,
                                       ),
                                     ),
                                     child: Container(
@@ -1161,61 +1268,263 @@ class _GameplayScreenState extends State<GameplayScreen>
                                 ],
                               ),
                               const SizedBox(height: 6),
-                              _PauseCompactScaleRow(
-                                label: '触控板高度',
-                                valueText:
-                                    '${(_liveSettings.sliderHeightRatio * 100).round()}%',
-                                decKey: const Key(
-                                  'pause_slider_height_dec',
-                                ),
-                                incKey: const Key(
-                                  'pause_slider_height_inc',
-                                ),
-                                onDecrement: () => _updateLiveLayoutSettings(
-                                  _liveSettings.copyWith(
-                                    sliderHeightRatio: double.parse(
-                                      (_liveSettings.sliderHeightRatio - 0.02)
-                                          .toStringAsFixed(2),
+                              // Touchpad Mode 1-Tap Switcher: 实体手台 / 隐藏触摸板
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      '触控模式',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w900,
+                                        color: ArcadeXversePalette.xverseInk,
+                                      ),
                                     ),
                                   ),
-                                ),
-                                onIncrement: () => _updateLiveLayoutSettings(
-                                  _liveSettings.copyWith(
-                                    sliderHeightRatio: double.parse(
-                                      (_liveSettings.sliderHeightRatio + 0.02)
-                                          .toStringAsFixed(2),
+                                  _PauseModePillButton(
+                                    key: const Key('pause_touchpad_mode_deck'),
+                                    label: '实体手台',
+                                    selected: !_liveSettings.hiddenTouchpadMode,
+                                    onTap: () => _updateLiveLayoutSettings(
+                                      _liveSettings.copyWith(
+                                        hiddenTouchpadMode: false,
+                                      ),
                                     ),
                                   ),
-                                ),
+                                  const SizedBox(width: 4),
+                                  _PauseModePillButton(
+                                    key: const Key('pause_touchpad_mode_hidden'),
+                                    label: '隐藏触摸板',
+                                    selected: _liveSettings.hiddenTouchpadMode,
+                                    activeColor: ArcadeXversePalette.xverseCyan,
+                                    activeTextColor:
+                                        ArcadeXversePalette.xverseWhite,
+                                    onTap: () => _updateLiveLayoutSettings(
+                                      _liveSettings.copyWith(
+                                        hiddenTouchpadMode: true,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
-                              const SizedBox(height: 4),
-                              _PauseCompactScaleRow(
-                                label: '触控板宽度',
-                                valueText:
-                                    '${(_liveSettings.sliderWidthRatio * 100).round()}%',
-                                decKey: const Key(
-                                  'pause_slider_width_dec',
-                                ),
-                                incKey: const Key(
-                                  'pause_slider_width_inc',
-                                ),
-                                onDecrement: () => _updateLiveLayoutSettings(
-                                  _liveSettings.copyWith(
-                                    sliderWidthRatio: double.parse(
-                                      (_liveSettings.sliderWidthRatio - 0.05)
-                                          .toStringAsFixed(2),
+                              const SizedBox(height: 6),
+                              if (_liveSettings.hiddenTouchpadMode) ...[
+                                _PauseCompactScaleRow(
+                                  label: '判定线高度',
+                                  valueText:
+                                      '${(_liveSettings.hiddenTouchpadJudgeLineBottomRatio * 100).round()}%',
+                                  decKey: const Key(
+                                    'pause_hidden_judge_line_dec',
+                                  ),
+                                  incKey: const Key(
+                                    'pause_hidden_judge_line_inc',
+                                  ),
+                                  onDecrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      hiddenTouchpadJudgeLineBottomRatio:
+                                          double.parse(
+                                        (_liveSettings
+                                                    .hiddenTouchpadJudgeLineBottomRatio -
+                                                0.02)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                  onIncrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      hiddenTouchpadJudgeLineBottomRatio:
+                                          double.parse(
+                                        (_liveSettings
+                                                    .hiddenTouchpadJudgeLineBottomRatio +
+                                                0.02)
+                                            .toStringAsFixed(2),
+                                      ),
                                     ),
                                   ),
                                 ),
-                                onIncrement: () => _updateLiveLayoutSettings(
-                                  _liveSettings.copyWith(
-                                    sliderWidthRatio: double.parse(
-                                      (_liveSettings.sliderWidthRatio + 0.05)
-                                          .toStringAsFixed(2),
+                                const SizedBox(height: 4),
+                                _PauseCompactScaleRow(
+                                  label: '触控区高度',
+                                  valueText:
+                                      '${(_liveSettings.hiddenTouchpadHeightRatio * 100).round()}%',
+                                  decKey: const Key(
+                                    'pause_hidden_touch_height_dec',
+                                  ),
+                                  incKey: const Key(
+                                    'pause_hidden_touch_height_inc',
+                                  ),
+                                  onDecrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      hiddenTouchpadHeightRatio: double.parse(
+                                        (_liveSettings
+                                                    .hiddenTouchpadHeightRatio -
+                                                0.05)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                  onIncrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      hiddenTouchpadHeightRatio: double.parse(
+                                        (_liveSettings
+                                                    .hiddenTouchpadHeightRatio +
+                                                0.05)
+                                            .toStringAsFixed(2),
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
+                                const SizedBox(height: 4),
+                                _PauseCompactScaleRow(
+                                  label: '触控区宽度',
+                                  valueText:
+                                      '${(_liveSettings.hiddenTouchpadWidthRatio * 100).round()}%',
+                                  decKey: const Key(
+                                    'pause_hidden_touch_width_dec',
+                                  ),
+                                  incKey: const Key(
+                                    'pause_hidden_touch_width_inc',
+                                  ),
+                                  onDecrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      hiddenTouchpadWidthRatio: double.parse(
+                                        (_liveSettings
+                                                    .hiddenTouchpadWidthRatio -
+                                                0.05)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                  onIncrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      hiddenTouchpadWidthRatio: double.parse(
+                                        (_liveSettings
+                                                    .hiddenTouchpadWidthRatio +
+                                                0.05)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                _PauseCompactScaleRow(
+                                  label: '触控底边距',
+                                  valueText:
+                                      '${(_liveSettings.hiddenTouchpadBottomOffsetRatio * 100).round()}%',
+                                  decKey: const Key(
+                                    'pause_hidden_touch_bottom_dec',
+                                  ),
+                                  incKey: const Key(
+                                    'pause_hidden_touch_bottom_inc',
+                                  ),
+                                  onDecrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      hiddenTouchpadBottomOffsetRatio:
+                                          double.parse(
+                                        (_liveSettings
+                                                    .hiddenTouchpadBottomOffsetRatio -
+                                                0.02)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                  onIncrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      hiddenTouchpadBottomOffsetRatio:
+                                          double.parse(
+                                        (_liveSettings
+                                                    .hiddenTouchpadBottomOffsetRatio +
+                                                0.02)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                _PauseCompactScaleRow(
+                                  label: '范围引导线',
+                                  valueText:
+                                      _liveSettings.showHiddenTouchpadGuide
+                                          ? '开'
+                                          : '关',
+                                  decKey: const Key(
+                                    'pause_hidden_touch_guide_dec',
+                                  ),
+                                  incKey: const Key(
+                                    'pause_hidden_touch_guide_inc',
+                                  ),
+                                  onDecrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      showHiddenTouchpadGuide: !_liveSettings
+                                          .showHiddenTouchpadGuide,
+                                    ),
+                                  ),
+                                  onIncrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      showHiddenTouchpadGuide: !_liveSettings
+                                          .showHiddenTouchpadGuide,
+                                    ),
+                                  ),
+                                ),
+                              ] else ...[
+                                _PauseCompactScaleRow(
+                                  label: '触控板高度',
+                                  valueText:
+                                      '${(_liveSettings.sliderHeightRatio * 100).round()}%',
+                                  decKey: const Key(
+                                    'pause_slider_height_dec',
+                                  ),
+                                  incKey: const Key(
+                                    'pause_slider_height_inc',
+                                  ),
+                                  onDecrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      sliderHeightRatio: double.parse(
+                                        (_liveSettings.sliderHeightRatio - 0.02)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                  onIncrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      sliderHeightRatio: double.parse(
+                                        (_liveSettings.sliderHeightRatio + 0.02)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                _PauseCompactScaleRow(
+                                  label: '触控板宽度',
+                                  valueText:
+                                      '${(_liveSettings.sliderWidthRatio * 100).round()}%',
+                                  decKey: const Key(
+                                    'pause_slider_width_dec',
+                                  ),
+                                  incKey: const Key(
+                                    'pause_slider_width_inc',
+                                  ),
+                                  onDecrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      sliderWidthRatio: double.parse(
+                                        (_liveSettings.sliderWidthRatio - 0.05)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                  onIncrement: () => _updateLiveLayoutSettings(
+                                    _liveSettings.copyWith(
+                                      sliderWidthRatio: double.parse(
+                                        (_liveSettings.sliderWidthRatio + 0.05)
+                                            .toStringAsFixed(2),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                               const SizedBox(height: 4),
                               _PauseCompactScaleRow(
                                 label: '上方轨道宽度',
@@ -1271,6 +1580,128 @@ class _GameplayScreenState extends State<GameplayScreen>
                                     ),
                                   ),
                                 ),
+                              ),
+                              const SizedBox(height: 4),
+                              _PauseCompactScaleRow(
+                                label: '轨道斜度 (TILT)',
+                                valueText:
+                                    '${_liveSettings.highwayTiltAngle.toStringAsFixed(1)}°',
+                                decKey: const Key('pause_highway_tilt_dec'),
+                                incKey: const Key('pause_highway_tilt_inc'),
+                                onDecrement: () => _updateLiveLayoutSettings(
+                                  _liveSettings.copyWith(
+                                    highwayTiltAngle: double.parse(
+                                      (_liveSettings.highwayTiltAngle -
+                                              ChuniLayoutMath
+                                                  .highwayTiltAngleStep)
+                                          .clamp(
+                                            ChuniLayoutMath.minHighwayTiltAngle,
+                                            ChuniLayoutMath.maxHighwayTiltAngle,
+                                          )
+                                          .toStringAsFixed(1),
+                                    ),
+                                  ),
+                                ),
+                                onIncrement: () => _updateLiveLayoutSettings(
+                                  _liveSettings.copyWith(
+                                    highwayTiltAngle: double.parse(
+                                      (_liveSettings.highwayTiltAngle +
+                                              ChuniLayoutMath
+                                                  .highwayTiltAngleStep)
+                                          .clamp(
+                                            ChuniLayoutMath.minHighwayTiltAngle,
+                                            ChuniLayoutMath.maxHighwayTiltAngle,
+                                          )
+                                          .toStringAsFixed(1),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Wrap(
+                                spacing: 4,
+                                runSpacing: 4,
+                                alignment: WrapAlignment.end,
+                                children: [
+                                  _PauseModePillButton(
+                                    key: const Key(
+                                      'pause_highway_tilt_preset_low',
+                                    ),
+                                    label: '13.5° 低趴',
+                                    selected:
+                                        (_liveSettings.highwayTiltAngle - 13.5)
+                                                .abs() <
+                                            0.05,
+                                    activeColor: ArcadeXversePalette.xverseCyan,
+                                    activeTextColor:
+                                        ArcadeXversePalette.xverseWhite,
+                                    onTap: () => _updateLiveLayoutSettings(
+                                      _liveSettings.copyWith(
+                                        highwayTiltAngle: 13.5,
+                                      ),
+                                    ),
+                                  ),
+                                  _PauseModePillButton(
+                                    key: const Key(
+                                      'pause_highway_tilt_reset_arcade',
+                                    ),
+                                    label: '15.8° 街机',
+                                    selected: (_liveSettings.highwayTiltAngle -
+                                                ChuniLayoutMath
+                                                    .authenticHighwayTiltPreset)
+                                            .abs() <
+                                        0.05,
+                                    activeColor: ArcadeXversePalette.xverseSky,
+                                    activeTextColor:
+                                        ArcadeXversePalette.xverseWhite,
+                                    onTap: () => _updateLiveLayoutSettings(
+                                      _liveSettings.copyWith(
+                                        highwayTiltAngle: ChuniLayoutMath
+                                            .authenticHighwayTiltPreset,
+                                      ),
+                                    ),
+                                  ),
+                                  _PauseModePillButton(
+                                    key: const Key(
+                                      'pause_highway_tilt_reset_default',
+                                    ),
+                                    label: '20.5° 默认',
+                                    selected: (_liveSettings.highwayTiltAngle -
+                                                ChuniLayoutMath
+                                                    .defaultHighwayTiltAngle)
+                                            .abs() <
+                                        0.05,
+                                    activeColor:
+                                        ArcadeXversePalette.xverseYellow,
+                                    activeTextColor:
+                                        ArcadeXversePalette.xverseInk,
+                                    onTap: () => _updateLiveLayoutSettings(
+                                      _liveSettings.copyWith(
+                                        highwayTiltAngle: ChuniLayoutMath
+                                            .defaultHighwayTiltAngle,
+                                      ),
+                                    ),
+                                  ),
+                                  _PauseModePillButton(
+                                    key: const Key(
+                                      'pause_highway_tilt_preset_steep',
+                                    ),
+                                    label: '26.0° 陡倾',
+                                    selected:
+                                        (_liveSettings.highwayTiltAngle - 26.0)
+                                                .abs() <
+                                            0.05,
+                                    activeColor:
+                                        ArcadeXversePalette.xverseMagenta,
+                                    activeTextColor:
+                                        ArcadeXversePalette.xverseWhite,
+                                    onTap: () => _updateLiveLayoutSettings(
+                                      _liveSettings.copyWith(
+                                        highwayTiltAngle: 26.0,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ],
                           ),
@@ -1431,6 +1862,89 @@ class _GameplayScreenState extends State<GameplayScreen>
                             ],
                           ),
                         ),
+                        const SizedBox(height: 10),
+
+                        // Compact Live BGM & Hit-SFX Volume Steppers (0% - 100%)
+                        Container(
+                          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xF5FFFFFF),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: ArcadeXversePalette.xverseMagenta,
+                              width: 1.5,
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Text(
+                                '音量設定 · AUDIO VOLUME',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.6,
+                                  color: Color(0xFFBE185D),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              _PauseCompactScaleRow(
+                                label: 'BGM 音量',
+                                valueText:
+                                    '${(_liveSettings.bgmVolume * 100).round()}%',
+                                decKey: const Key('pause_bgm_vol_dec'),
+                                incKey: const Key('pause_bgm_vol_inc'),
+                                onDecrement: () => _updateLiveLayoutSettings(
+                                  _liveSettings.copyWith(
+                                    bgmVolume: double.parse(
+                                      (_liveSettings.bgmVolume - 0.05)
+                                          .clamp(0.0, 1.0)
+                                          .toStringAsFixed(2),
+                                    ),
+                                  ),
+                                ),
+                                onIncrement: () => _updateLiveLayoutSettings(
+                                  _liveSettings.copyWith(
+                                    bgmVolume: double.parse(
+                                      (_liveSettings.bgmVolume + 0.05)
+                                          .clamp(0.0, 1.0)
+                                          .toStringAsFixed(2),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              _PauseCompactScaleRow(
+                                label: '按键音音量',
+                                valueText:
+                                    '${(_liveSettings.sfxVolume * 100).round()}%',
+                                decKey: const Key('pause_sfx_vol_dec'),
+                                incKey: const Key('pause_sfx_vol_inc'),
+                                onDecrement: () => _updateLiveLayoutSettings(
+                                  _liveSettings.copyWith(
+                                    sfxVolume: double.parse(
+                                      (_liveSettings.sfxVolume - 0.05)
+                                          .clamp(0.0, 1.0)
+                                          .toStringAsFixed(2),
+                                    ),
+                                  ),
+                                ),
+                                onIncrement: () => _updateLiveLayoutSettings(
+                                  _liveSettings.copyWith(
+                                    sfxVolume: double.parse(
+                                      (_liveSettings.sfxVolume + 0.05)
+                                          .clamp(0.0, 1.0)
+                                          .toStringAsFixed(2),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                         const SizedBox(height: 12),
 
                         ArcadeTactileButton(
@@ -1502,11 +2016,60 @@ class _GameplayScreenState extends State<GameplayScreen>
                         ),
                       ],
                     ),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ),
-        ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _PauseModePillButton extends StatelessWidget {
+  const _PauseModePillButton({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.activeColor = ArcadeXversePalette.xverseYellow,
+    this.activeTextColor = ArcadeXversePalette.xverseInk,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Color activeColor;
+  final Color activeTextColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: selected ? activeColor : ArcadeXversePalette.xverseOffWhite,
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(
+            color: selected
+                ? ArcadeXversePalette.xverseNavyOutline
+                : const Color(0xFF94A3B8),
+            width: selected ? 1.5 : 1.0,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w900,
+            color: selected ? activeTextColor : const Color(0xFF475569),
+          ),
+        ),
       ),
     );
   }

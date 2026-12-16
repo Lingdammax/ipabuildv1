@@ -498,3 +498,72 @@ SLC\t0\t96\t4\t4\t96\t12\t4\tSLD
     let (l_mid1, _, _) = interpolate_path(&slide.path, 750.0).unwrap();
     assert!((l_mid1 - 8.25).abs() < 1e-9);
 }
+
+#[test]
+fn test_p1_8_air_hold_tick_placement_chaining_and_corpus_invariants() {
+    // 1. Synthetic chained AHD + tail suppression by playable ALD
+    let raw = "\
+BPM_DEF\t170.0\t170.0\t170.0\t170.0
+MET_DEF\t4\t4
+RESOLUTION\t384
+PROGJUDGE_BPM\t240.0
+PROGJUDGE_AER\t0.999
+BPM\t0\t0\t170.0
+TAP\t1\t0\t4\t4
+AHD\t1\t0\t4\t4\tTAP\t96
+AHD\t1\t96\t4\t4\tAHD\t96
+TAP\t2\t0\t12\t4
+AHX\t2\t0\t12\t4\tTAP\t96\tDEF
+ALD\t2\t96\t12\t4\t6\t5.0\t2\t12\t4\t5.0\tNON
+";
+    let chart = compile_c2s(raw, 1, 3, 14.0, &ChartCompileOpts::default()).unwrap();
+    let air_holds: Vec<&NoteEvent> = chart.notes.iter().filter(|n| n.kind == NoteKind::AirHold).collect();
+    // Chained AHD (1:0 -> 1:192) + AHX (2:0 -> 2:96) = 2 AirHold notes!
+    assert_eq!(air_holds.len(), 2);
+    let chained = air_holds[0];
+    assert_eq!(chained.abs_tick, 384);
+    assert_eq!(chained.end_abs_tick, 384 + 192);
+    // No judge tick at start_tick (384); strictly interior ticks {384+48, 384+144} excluding joint 384+96!
+    assert_eq!(chained.judge_ticks_ms.len(), 2);
+    assert!(chained.judge_ticks_ms.iter().all(|&t| t > chained.time_ms + 0.5));
+
+    // Emitted AirAction notes: 1 joint at 1:96 + 1 tail at 1:192 = 2!
+    // AHX tail at 2:96 is suppressed by attached playable ALD!
+    let air_actions: Vec<&NoteEvent> = chart.notes.iter().filter(|n| n.kind == NoteKind::AirAction).collect();
+    assert_eq!(air_actions.len(), 2);
+    assert_eq!(air_actions[0].abs_tick, 384 + 96);
+    assert_eq!(air_actions[1].abs_tick, 384 + 192);
+
+    // 2. Real corpus verification on 0003_00.c2s, 0428_04.c2s, 8206_05.c2s (if present)
+    let p0003 = Path::new(r"E:\Game\mate\data\A000\music\music0003\0003_00.c2s");
+    if p0003.exists() {
+        let bytes = std::fs::read(p0003).unwrap();
+        let c = parse_and_compile_c2s(&bytes, 3, 0, 3.0, &ChartCompileOpts::default()).unwrap();
+        assert_eq!(c.meta.total_judge_count, 333);
+        let ah: Vec<&NoteEvent> = c.notes.iter().filter(|n| n.kind == NoteKind::AirHold).collect();
+        let aa: Vec<&NoteEvent> = c.notes.iter().filter(|n| n.kind == NoteKind::AirAction).collect();
+        assert_eq!(ah.len(), 6);
+        assert_eq!(aa.len(), 6);
+        // Zero AirHold ticks at start_tick!
+        assert!(ah.iter().all(|h| h.judge_ticks_ms.iter().all(|&t| t > h.time_ms + 0.5)));
+    }
+
+    let p0428 = Path::new(r"E:\Game\mate\data\A000\music\music0428\0428_04.c2s");
+    if p0428.exists() {
+        let bytes = std::fs::read(p0428).unwrap();
+        let c = parse_and_compile_c2s(&bytes, 428, 4, 15.0, &ChartCompileOpts::default()).unwrap();
+        // Verify AHX tails at 8:96 (3168) and 12:96 (4704) are suppressed by playable ALDs!
+        let suppressed_8_96 = c.notes.iter().any(|n| n.kind == NoteKind::AirAction && n.abs_tick == 8 * 384 + 96);
+        let suppressed_12_96 = c.notes.iter().any(|n| n.kind == NoteKind::AirAction && n.abs_tick == 12 * 384 + 96);
+        assert!(!suppressed_8_96, "AHX tail at 8:96 must be suppressed by attached playable ALD");
+        assert!(!suppressed_12_96, "AHX tail at 12:96 must be suppressed by attached playable ALD");
+    }
+
+    let p8206 = Path::new(r"E:\Game\mate\bin\option\A900\music\music8206\8206_05.c2s");
+    if p8206.exists() {
+        let bytes = std::fs::read(p8206).unwrap();
+        let c = parse_and_compile_c2s(&bytes, 8206, 5, 0.0, &ChartCompileOpts::default()).unwrap();
+        let ah_count = c.notes.iter().filter(|n| n.kind == NoteKind::AirHold).count();
+        assert_eq!(ah_count, 152, "8206_05.c2s T_NOTE_AHD must equal 152 after AHD..AHD chaining");
+    }
+}

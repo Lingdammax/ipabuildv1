@@ -668,6 +668,41 @@ void main() {
         expect(storage.settings.languageCode, 'en_US');
         expect(trans.languageCode, 'en_US');
 
+        // Hidden Touchpad Mode (default true) toggle & judge line height adjustment in System Test Menu
+        expect(storage.settings.hiddenTouchpadMode, isTrue);
+        await tester.ensureVisible(find.byKey(const Key('test_hidden_judge_line_plus')));
+        await tester.tap(find.byKey(const Key('test_hidden_judge_line_plus')));
+        await tester.pump();
+        expect(storage.settings.hiddenTouchpadJudgeLineBottomRatio, closeTo(0.14, 0.001));
+        await tester.ensureVisible(find.byKey(const Key('test_assign_hidden_touchpad_row')));
+        await tester.tap(find.byKey(const Key('test_assign_hidden_touchpad_row')));
+        await tester.pump();
+        expect(storage.settings.hiddenTouchpadMode, isFalse);
+        await tester.tap(find.byKey(const Key('test_assign_hidden_touchpad_row')));
+        await tester.pump();
+        expect(storage.settings.hiddenTouchpadMode, isTrue);
+
+        // Highway Tilt calibration & 0.5° stepping + 15.8° arcade & 20.5° default reset in System Test Menu
+        expect(storage.settings.highwayTiltAngle, closeTo(20.5, 0.001));
+        await tester.ensureVisible(find.byKey(const Key('test_assign_highway_tilt_row')));
+        expect(find.byKey(const Key('test_assign_highway_tilt_row')), findsOneWidget);
+        await tester.ensureVisible(find.byKey(const Key('test_highway_tilt_plus')));
+        await tester.tap(find.byKey(const Key('test_highway_tilt_plus')));
+        await tester.pump();
+        expect(storage.settings.highwayTiltAngle, closeTo(21.0, 0.001));
+        await tester.ensureVisible(find.byKey(const Key('test_highway_tilt_minus')));
+        await tester.tap(find.byKey(const Key('test_highway_tilt_minus')));
+        await tester.pump();
+        expect(storage.settings.highwayTiltAngle, closeTo(20.5, 0.001));
+        await tester.ensureVisible(find.byKey(const Key('test_highway_tilt_arcade')));
+        await tester.tap(find.byKey(const Key('test_highway_tilt_arcade')));
+        await tester.pump();
+        expect(storage.settings.highwayTiltAngle, closeTo(15.8, 0.001));
+        await tester.ensureVisible(find.byKey(const Key('test_highway_tilt_default')));
+        await tester.tap(find.byKey(const Key('test_highway_tilt_default')));
+        await tester.pump();
+        expect(storage.settings.highwayTiltAngle, closeTo(20.5, 0.001));
+
         netMgr.dispose();
         wireless.dispose();
         coordinator.dispose();

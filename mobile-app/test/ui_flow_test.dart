@@ -123,7 +123,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 120));
 
       expect(find.byType(ArcadeUserBoxOverlay), findsOneWidget);
-      expect(find.byType(ArcadePenguinAvatar), findsWidgets);
+      expect(find.byType(ArcadePenguinAvatar), findsNothing);
 
       // Update loadout directly via controller and confirm notification
       await controller.updateLoadout(

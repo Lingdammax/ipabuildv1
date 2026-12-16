@@ -440,6 +440,9 @@ pub enum JudgeGrade {
     Miss,
 }
 
+/// Authentic CHUNITHM arcade `JudgeTiming.ini` frame unit (`1.0 F @ 60Hz = 2.0 F @ 120Hz = 16.666667 ms`).
+const FRAME_MS_60: f64 = 1000.0 / 60.0;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JudgeWindowMs {
     pub justice_critical: f64,
@@ -450,12 +453,33 @@ pub struct JudgeWindowMs {
 
 impl Default for JudgeWindowMs {
     fn default() -> Self {
+        // [TAP.EASY] standard CHUNITHM arcade window: ±2F / ±4F / ±6F @ 60Hz (±4F / ±8F / ±12F @ 120Hz).
         Self {
-            justice_critical: 33.333,
-            justice: 66.667,
-            attack: 100.0,
-            miss: 133.333,
+            justice_critical: 2.0 * FRAME_MS_60, // 33.333333 ms
+            justice: 4.0 * FRAME_MS_60,          // 66.666667 ms
+            attack: 6.0 * FRAME_MS_60,           // 100.0 ms
+            miss: 6.0 * FRAME_MS_60,             // 100.0 ms (no +33.33ms zombie gap)
         }
+    }
+}
+
+fn default_air_hold_window() -> JudgeWindowMs {
+    // [AIRHOLD]: KEEP_JCR = 12F (200ms), KEEP_JUS = 24F (400ms), KEEP_ATK = 36F (600ms) @ 60Hz.
+    JudgeWindowMs {
+        justice_critical: 12.0 * FRAME_MS_60, // 200.0 ms
+        justice: 24.0 * FRAME_MS_60,          // 400.0 ms
+        attack: 36.0 * FRAME_MS_60,           // 600.0 ms
+        miss: 36.0 * FRAME_MS_60,             // 600.0 ms
+    }
+}
+
+fn default_air_crush_window() -> JudgeWindowMs {
+    // [AIR.LADDER]: ±16F @ 60Hz (±32F @ 120Hz = ±266.666667 ms), JCR or MISS only.
+    JudgeWindowMs {
+        justice_critical: 16.0 * FRAME_MS_60, // 266.666667 ms
+        justice: 16.0 * FRAME_MS_60,
+        attack: 16.0 * FRAME_MS_60,
+        miss: 16.0 * FRAME_MS_60,
     }
 }
 
@@ -468,6 +492,10 @@ pub struct JudgeConfig {
     pub slide: JudgeWindowMs,
     pub air: JudgeWindowMs,
     pub air_action: JudgeWindowMs,
+    #[serde(default = "default_air_hold_window")]
+    pub air_hold: JudgeWindowMs,
+    #[serde(default = "default_air_crush_window")]
+    pub air_crush: JudgeWindowMs,
     pub mine: JudgeWindowMs,
     pub audio_offset_ms: f64,
     pub judge_offset_ms: f64,
@@ -477,43 +505,51 @@ pub struct JudgeConfig {
 
 impl Default for JudgeConfig {
     fn default() -> Self {
+        // Authentic CHUNITHM X-VERSE (v2.50) `JudgeTiming.ini` 60Hz-derived millisecond defaults.
+        let keep = JudgeWindowMs {
+            justice_critical: 3.0 * FRAME_MS_60, // 50.0 ms
+            justice: 6.0 * FRAME_MS_60,          // 100.0 ms
+            attack: 9.0 * FRAME_MS_60,           // 150.0 ms
+            miss: 9.0 * FRAME_MS_60,             // 150.0 ms
+        };
+        let air_sym = JudgeWindowMs {
+            justice_critical: 6.0 * FRAME_MS_60,  // 100.0 ms
+            justice: 11.0 * FRAME_MS_60,          // 183.333333 ms
+            attack: 16.0 * FRAME_MS_60,           // 266.666667 ms
+            miss: 16.0 * FRAME_MS_60,             // 266.666667 ms
+        };
         Self {
             tap: JudgeWindowMs::default(),
             ex_tap: JudgeWindowMs {
-                justice_critical: 66.667,
-                justice: 66.667,
-                attack: 100.0,
-                miss: 133.333,
+                // [EXT.EASY]: ±6.0F @ 60Hz = ±100.0 ms, JCR or MISS only.
+                justice_critical: 6.0 * FRAME_MS_60, // 100.0 ms
+                justice: 6.0 * FRAME_MS_60,
+                attack: 6.0 * FRAME_MS_60,
+                miss: 6.0 * FRAME_MS_60,
             },
             flick: JudgeWindowMs {
-                justice_critical: 50.0,
-                justice: 83.333,
-                attack: 116.667,
-                miss: 150.0,
+                // [FLICK.SLASH]: JCR ±5F (83.333ms), JUS/MIS ±10F (166.667ms).
+                justice_critical: 5.0 * FRAME_MS_60, // 83.333333 ms
+                justice: 10.0 * FRAME_MS_60,         // 166.666667 ms
+                attack: 10.0 * FRAME_MS_60,          // 166.666667 ms
+                miss: 10.0 * FRAME_MS_60,            // 166.666667 ms
             },
-            hold: JudgeWindowMs::default(),
-            slide: JudgeWindowMs::default(),
-            air: JudgeWindowMs {
-                justice_critical: 66.667,
-                justice: 100.0,
-                attack: 133.333,
-                miss: 166.667,
-            },
-            air_action: JudgeWindowMs {
-                justice_critical: 66.667,
-                justice: 100.0,
-                attack: 133.333,
-                miss: 166.667,
-            },
+            hold: keep.clone(),
+            slide: keep,
+            air: air_sym.clone(),
+            air_action: air_sym,
+            air_hold: default_air_hold_window(),
+            air_crush: default_air_crush_window(),
             mine: JudgeWindowMs {
-                justice_critical: 33.333,
-                justice: 33.333,
-                attack: 33.333,
-                miss: 33.333,
+                // [MINE]: IN = -2.1F (-35.0ms) stored in early fields, OUT = +1.0F (+16.667ms) in `miss`.
+                justice_critical: 2.1 * FRAME_MS_60, // 35.0 ms (early IN bound)
+                justice: 2.1 * FRAME_MS_60,          // 35.0 ms
+                attack: 2.1 * FRAME_MS_60,           // 35.0 ms
+                miss: 1.0 * FRAME_MS_60,             // 16.666667 ms (late OUT bound)
             },
             audio_offset_ms: 0.0,
             judge_offset_ms: 0.0,
-            lane_tolerance_half_units: 1,
+            lane_tolerance_half_units: 0,
             skill_gauge_mode: "normal".to_string(),
         }
     }

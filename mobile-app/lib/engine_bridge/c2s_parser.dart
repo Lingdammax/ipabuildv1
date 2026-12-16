@@ -54,15 +54,70 @@ class _RawSlideSegment {
   final String? parentType;
 }
 
+class _RawAirHoldSegment {
+  const _RawAirHoldSegment({
+    required this.startAbsTick,
+    required this.endAbsTick,
+    required this.startLane,
+    required this.startWidth,
+    required this.endLane,
+    required this.endWidth,
+    required this.isCurve,
+    required this.hasPath,
+    this.parentType,
+  });
+
+  final int startAbsTick;
+  final int endAbsTick;
+  final int startLane;
+  final int startWidth;
+  final int endLane;
+  final int endWidth;
+  final bool isCurve;
+  final bool hasPath;
+  final String? parentType;
+}
+
 /// Clean-room pure Dart `.c2s` plaintext chart parser & timeline compiler.
 ///
-/// Supports BPM_DEF, BPM, MET, MET_DEF, RESOLUTION, CLK_DEF, SFL, TIL, DCM,
-/// TAP, CHR (ExTAP), FLK (FLICK), HLD (HOLD), SLD/SLC (SLIDE straight & curve),
-/// AIR/AUL/AUR/ADW/ADL/ADR, AHD (AIR-HOLD), AAC (AIR-ACTION), ASD/ASC/ALD,
+/// Supports BPM_DEF, BPM, MET, MET_DEF, RESOLUTION, PROGJUDGE_BPM/AER, SFL, TIL, DCM,
+/// TAP, CHR (ExTAP), FLK (FLICK), HLD/HXD (HOLD), SLD/SLC/SXD/SXC (SLIDE straight & curve),
+/// AIR/AUL/AUR/ADW/ADL/ADR, AHD/AHX (AIR-HOLD), AAC (AIR-ACTION), ASD/ASC/ALD,
 /// and MNE/DMG (DAMAGE mines), plus horizontal mirroring and exact piecewise
-/// tick-to-millisecond integration.
+/// tick-to-millisecond integration on the authentic fixed 384-tick/measure grid.
 class C2sParser {
   static const int defaultResolution = 384;
+  static const double defaultProgjudgeBpm = 240.0;
+  static const double defaultProgjudgeAer = 0.999;
+
+  /// Computes the CHUNITHM `PROGJUDGE` sampling step in ticks at a given BPM
+  /// (exact match to Rust `chuni_chart::compiler::compute_progjudge_step_ticks`).
+  static int computeProgjudgeStepTicks(
+    double bpm,
+    double progjudgeBpm,
+    double progjudgeAer,
+    int resolution,
+  ) {
+    final quarter = math.max(1, math.max(4, resolution) ~/ 4).toDouble();
+    final threshold = math.max(
+      1.0,
+      math.max(1.0, progjudgeBpm) * math.max(0.01, progjudgeAer),
+    );
+    final safeBpm = math.max(1.0, bpm);
+
+    double step = quarter;
+    // Subdivide when BPM is slower than threshold (e.g. 170 < 239.76 -> step = 48).
+    while (safeBpm * (quarter / step) < threshold && step > 6.0) {
+      step *= 0.5;
+    }
+    // Coarsen when BPM is >= 2x threshold (e.g. 500 >= 479.52 -> step = 192).
+    while (safeBpm * (quarter / step) >= threshold * 2.0 &&
+        step < resolution * 2.0) {
+      step *= 2.0;
+    }
+
+    return math.max(1, step.round());
+  }
 
   static CompiledChart parse(
     String content, {
@@ -75,6 +130,8 @@ class C2sParser {
   }) {
     int resolution = defaultResolution;
     double baseBpm = 120.0;
+    double progjudgeBpm = defaultProgjudgeBpm;
+    double progjudgeAer = defaultProgjudgeAer;
     String creator = '';
     int parsedMusicId = musicId;
 
@@ -108,10 +165,24 @@ class C2sParser {
           }
           break;
         case 'RESOLUTION':
-        case 'CLK_DEF':
           if (parts.length >= 2) {
             final v = int.tryParse(parts[1]);
             if (v != null && v > 0) resolution = v;
+          }
+          break;
+        case 'CLK_DEF':
+          // Click subdivision metadata only; NEVER overwrites measure resolution!
+          break;
+        case 'PROGJUDGE_BPM':
+          if (parts.length >= 2) {
+            final v = double.tryParse(parts[1]);
+            if (v != null && v > 0) progjudgeBpm = v;
+          }
+          break;
+        case 'PROGJUDGE_AER':
+          if (parts.length >= 2) {
+            final v = double.tryParse(parts[1]);
+            if (v != null && v > 0) progjudgeAer = v;
           }
           break;
         case 'BPM_DEF':
@@ -121,9 +192,10 @@ class C2sParser {
           }
           break;
         case 'MET_DEF':
+          // `.c2s` format: MET_DEF <den> <num>
           if (parts.length >= 3) {
-            final num = int.tryParse(parts[1]) ?? 4;
-            final den = int.tryParse(parts[2]) ?? 4;
+            final den = int.tryParse(parts[1]) ?? 4;
+            final num = int.tryParse(parts[2]) ?? 4;
             if (metEvents.isEmpty && num > 0 && den > 0) {
               metEvents.add(_MetEvent(measure: 0, tick: 0, numerator: num, denominator: den));
             }
@@ -140,11 +212,12 @@ class C2sParser {
           }
           break;
         case 'MET':
+          // `.c2s` format: MET <measure> <tick> <den> <num>
           if (parts.length >= 5) {
             final m = int.tryParse(parts[1]) ?? 0;
             final t = int.tryParse(parts[2]) ?? 0;
-            final num = int.tryParse(parts[3]) ?? 4;
-            final den = int.tryParse(parts[4]) ?? 4;
+            final den = int.tryParse(parts[3]) ?? 4;
+            final num = int.tryParse(parts[4]) ?? 4;
             if (num > 0 && den > 0) {
               metEvents.add(_MetEvent(measure: m, tick: t, numerator: num, denominator: den));
             }
@@ -195,46 +268,10 @@ class C2sParser {
       }
     }
 
-    // 1. Build measure -> absolute tick table using MET time signatures.
-    metEvents.sort((a, b) {
-      final c = a.measure.compareTo(b.measure);
-      return c != 0 ? c : a.tick.compareTo(b.tick);
-    });
-
-    // Deduplicate MET events at the same measure, keeping the last one.
-    final metByMeasure = <int, _MetEvent>{};
-    for (final e in metEvents) {
-      metByMeasure[e.measure] = e;
-    }
-    metByMeasure.putIfAbsent(
-      0,
-      () => const _MetEvent(measure: 0, tick: 0, numerator: 4, denominator: 4),
-    );
-    final sortedMetMeasures = metByMeasure.keys.toList()..sort();
-
-    int measureStartTick(int targetMeasure) {
-      if (targetMeasure <= 0) return 0;
-      int accTicks = 0;
-      int curMeasure = 0;
-      int curNum = metByMeasure[0]!.numerator;
-      int curDen = metByMeasure[0]!.denominator;
-
-      for (final m in sortedMetMeasures) {
-        if (m <= 0) continue;
-        if (m >= targetMeasure) break;
-        final deltaMeasures = m - curMeasure;
-        final ticksPerMeasure = (resolution * curNum / curDen).round();
-        accTicks += deltaMeasures * ticksPerMeasure;
-        curMeasure = m;
-        curNum = metByMeasure[m]!.numerator;
-        curDen = metByMeasure[m]!.denominator;
-      }
-      final remMeasures = targetMeasure - curMeasure;
-      final ticksPerMeasure = (resolution * curNum / curDen).round();
-      return accTicks + remMeasures * ticksPerMeasure;
-    }
-
-    int toAbsTick(int measure, int tick) => measureStartTick(measure) + tick;
+    // 1. Authentic `.c2s` serialized coordinates ALWAYS live on a fixed
+    //    `resolution`-tick (384-tick) per measure grid (`specs/c2s_judge_math.md` §1.3).
+    //    `MET` changes visual barline division only and does NOT warp absTick.
+    int toAbsTick(int measure, int tick) => measure * resolution + tick;
 
     // 2. Build piecewise-linear tick -> timeMs timeline from BPM events.
     if (rawBpms.isEmpty) {
@@ -290,6 +327,22 @@ class C2sParser {
       ));
       prevTick = item.absTick;
       prevBpm = item.event.bpm;
+    }
+
+    double bpmAtTick(int absTick) {
+      if (dedupBpms.isEmpty) return baseBpm;
+      if (absTick <= 0) return dedupBpms.first.bpm;
+      int lo = 0;
+      int hi = dedupBpms.length - 1;
+      while (lo < hi) {
+        final mid = (lo + hi + 1) >> 1;
+        if (dedupBpms[mid].absTick <= absTick) {
+          lo = mid;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return dedupBpms[lo].bpm;
     }
 
     double tickToMs(int absTick) {
@@ -432,24 +485,137 @@ class C2sParser {
       }
     }
 
-    // Generate regular hold/slide/air-hold judgement ticks along [startTick, endTick].
-    // Standard Chunithm interval is half-beat (resolution / 8 = 48 ticks at 384 res).
-    final int tickInterval = math.max(1, resolution ~/ 8);
-    List<double> buildHoldTicks(int startTick, int endTick) {
+    // Generate progressive sustain ticks strictly after `startTick` using
+    // authentic `PROGJUDGE_BPM` / `PROGJUDGE_AER` octave folding.
+    // - `Hold` (`HLD`/`HXD`): `includeEnd = false` (strictly interior ticks).
+    // - `Slide` (`SLD`/`SLC`/`SXD`/`SXC`): `includeEnd = !hasAttachedTailChild`.
+    // - `AirHold` (`AHD`/`AHX`/`ASD`/`ASC`): interior ticks (`includeEnd = false`)
+    //   plus a tail `AirAction` (`AAC`) at each unsuppressed segment endpoint.
+    List<double> buildProgjudgeTicks(
+      int startTick,
+      int endTick, {
+      required bool includeEnd,
+    }) {
       final result = <double>[];
       if (endTick <= startTick) return result;
-      int t = startTick + tickInterval;
-      while (t < endTick) {
-        result.add(tickToMs(t));
-        t += tickInterval;
+      int cur = startTick;
+      int guard = 0;
+      const maxTicks = 65536;
+      while (guard < maxTicks) {
+        guard++;
+        final step = computeProgjudgeStepTicks(
+          bpmAtTick(cur),
+          progjudgeBpm,
+          progjudgeAer,
+          resolution,
+        );
+        final next = cur + step;
+        if (includeEnd) {
+          if (next > endTick) break;
+        } else {
+          if (next >= endTick) break;
+        }
+        result.add(tickToMs(next));
+        cur = next;
       }
-      result.add(tickToMs(endTick));
       return result;
     }
 
-    // 4. Parse all notes; collect SLD/SLC segments separately for chaining.
+    // Generate Air-Crush (`ALD`) ticks for `density > 0` (`density <= 0` = decorative 0 units).
+    List<double> buildAirCrushTicks(int startTick, int endTick, int density) {
+      if (density <= 0) return const <double>[];
+      final result = <double>[];
+      int cur = startTick;
+      int guard = 0;
+      const maxTicks = 65536;
+      while (cur <= endTick && guard < maxTicks) {
+        guard++;
+        result.add(tickToMs(cur));
+        if (density >= (endTick - startTick) + 1) break;
+        cur += density;
+      }
+      return result;
+    }
+
+    // Pre-scan tail-attachment children so Slide & AirHold suppress tail ticks
+    // whenever an overlapping AIR* / FLK / playable ALD attaches at `endTick`.
+    final slideTailChildren = <int, List<(int lane, int width)>>{};
+    final airHoldTailSuppressors = <int, List<(int lane, int width)>>{};
+    for (final p in rawNoteLines) {
+      if (p.length < 5) continue;
+      final op = p[0].toUpperCase();
+      final m = int.tryParse(p[1]) ?? 0;
+      final t = int.tryParse(p[2]) ?? 0;
+      final rawLane = int.tryParse(p[3]) ?? 0;
+      final rawWidth = (int.tryParse(p[4]) ?? 4).clamp(1, 16);
+      final lane = mapLane(rawLane, rawWidth);
+      final absTick = toAbsTick(m, t);
+
+      if (op == 'FLK' ||
+          op == 'AIR' ||
+          op == 'AUP' ||
+          op == 'AUL' ||
+          op == 'AUR' ||
+          op == 'ADW' ||
+          op == 'ADL' ||
+          op == 'ADR' ||
+          op == 'AHD' ||
+          op == 'AHX' ||
+          op == 'ASD' ||
+          op == 'ASC') {
+        slideTailChildren.putIfAbsent(absTick, () => <(int, int)>[]).add((lane, rawWidth));
+      }
+      if (op == 'AIR' ||
+          op == 'AUP' ||
+          op == 'AUL' ||
+          op == 'AUR' ||
+          op == 'ADW' ||
+          op == 'ADL' ||
+          op == 'ADR' ||
+          op == 'AAC' ||
+          op == 'AACT') {
+        airHoldTailSuppressors
+            .putIfAbsent(absTick, () => <(int, int)>[])
+            .add((lane, rawWidth));
+      } else if (op == 'ALD' || op == 'ACR') {
+        final density = p.length >= 8 ? (int.tryParse(p[5]) ?? 0) : 0;
+        if (density > 0) {
+          airHoldTailSuppressors
+              .putIfAbsent(absTick, () => <(int, int)>[])
+              .add((lane, rawWidth));
+        }
+      }
+    }
+
+    bool hasOverlappingChild(
+      Map<int, List<(int lane, int width)>> map,
+      int tick,
+      int lane,
+      int width,
+    ) {
+      final list = map[tick];
+      if (list == null || list.isEmpty) return false;
+      final s0 = lane;
+      final s1 = lane + width;
+      for (final (cl, cw) in list) {
+        if (cl < s1 && s0 < cl + cw) return true;
+      }
+      return false;
+    }
+
+    // 4. Parse all notes; collect SLD/SLC and AHD/ASD segments separately for chaining.
     final notes = <ChartNote>[];
     final slideSegments = <_RawSlideSegment>[];
+    final airHoldSegments = <_RawAirHoldSegment>[];
+    final rawAirImpulses = <({
+      int absTick,
+      double timeMs,
+      NoteType type,
+      AirDirection dir,
+      int lane,
+      int width,
+      String? parentType,
+    })>[];
     int nextId = 1;
 
     for (final p in rawNoteLines) {
@@ -510,7 +676,8 @@ class C2sParser {
             timeMs: timeMs,
             endTimeMs: tickToMs(endTick),
             isEx: op == 'HXD',
-            tickTimesMs: buildHoldTicks(absTick, endTick),
+            // Hold has strictly interior ticks (`includeEnd: false`).
+            tickTimesMs: buildProgjudgeTicks(absTick, endTick, includeEnd: false),
           ));
           break;
 
@@ -556,13 +723,16 @@ class C2sParser {
             'ADR' => (NoteType.airDownRight, AirDirection.downRight),
             _ => (NoteType.airUp, AirDirection.up),
           };
-          notes.add(ChartNote(
-            id: nextId++,
+          final parentType =
+              p.length >= 6 && p[5].isNotEmpty ? p[5].toUpperCase() : null;
+          rawAirImpulses.add((
+            absTick: absTick,
+            timeMs: timeMs,
             type: mapAirType(rawType),
+            dir: mapAirDir(rawDir),
             lane: lane,
             width: rawWidth,
-            timeMs: timeMs,
-            airDirection: mapAirDir(rawDir),
+            parentType: parentType,
           ));
           break;
 
@@ -571,21 +741,24 @@ class C2sParser {
           // AHD <measure> <tick> <lane> <width> <parentType> <lengthTicks>
           // Also handle AHD <measure> <tick> <lane> <width> <lengthTicks>
           int lenTicks = 0;
+          String? parentType;
           if (p.length >= 7) {
+            parentType = p[5].isNotEmpty ? p[5].toUpperCase() : null;
             lenTicks = int.tryParse(p[6]) ?? 0;
           } else if (p.length == 6) {
             lenTicks = int.tryParse(p[5]) ?? 0;
           }
           final endTick = absTick + (lenTicks > 0 ? lenTicks : 0);
-          notes.add(ChartNote(
-            id: nextId++,
-            type: NoteType.airHold,
-            lane: lane,
-            width: rawWidth,
-            timeMs: timeMs,
-            endTimeMs: tickToMs(endTick),
-            airDirection: AirDirection.up,
-            tickTimesMs: buildHoldTicks(absTick, endTick),
+          airHoldSegments.add(_RawAirHoldSegment(
+            startAbsTick: absTick,
+            endAbsTick: endTick,
+            startLane: lane,
+            startWidth: rawWidth,
+            endLane: lane,
+            endWidth: rawWidth,
+            isCurve: false,
+            hasPath: false,
+            parentType: parentType,
           ));
           break;
 
@@ -607,23 +780,61 @@ class C2sParser {
           int lenTicks = 0;
           int endLane = lane;
           int endWidth = rawWidth;
+          String? parentType;
           if (p.length >= 10) {
+            parentType = p[5].isNotEmpty ? p[5].toUpperCase() : null;
             lenTicks = int.tryParse(p[7]) ?? 0;
             final rawEndLane = int.tryParse(p[8]) ?? rawLane;
             endWidth = (int.tryParse(p[9]) ?? rawWidth).clamp(1, 16);
             endLane = mapLane(rawEndLane, endWidth);
           } else if (p.length >= 8) {
+            parentType = p[5].isNotEmpty ? p[5].toUpperCase() : null;
             lenTicks = int.tryParse(p[7]) ?? int.tryParse(p[6]) ?? 48;
           }
           final endTick = absTick + (lenTicks > 1 ? lenTicks : 1);
+          airHoldSegments.add(_RawAirHoldSegment(
+            startAbsTick: absTick,
+            endAbsTick: endTick,
+            startLane: lane,
+            startWidth: rawWidth,
+            endLane: endLane,
+            endWidth: endWidth,
+            isCurve: op == 'ASC',
+            hasPath: true,
+            parentType: parentType,
+          ));
+          break;
+
+        case 'ALD':
+        case 'ACR':
+          // Standard .c2s: ALD <m> <t> <lane> <width> <density> <start_h> <dur> <end_lane> <end_width> <end_h>
+          final int density;
+          final int lenTicks;
+          int endLane = lane;
+          int endWidth = rawWidth;
+          if (p.length >= 8) {
+            density = int.tryParse(p[5]) ?? 0;
+            lenTicks = int.tryParse(p[7]) ?? 48;
+            if (p.length >= 10) {
+              final rawEndLane = int.tryParse(p[8]) ?? rawLane;
+              endWidth = (int.tryParse(p[9]) ?? rawWidth).clamp(1, 16);
+              endLane = mapLane(rawEndLane, endWidth);
+            }
+          } else {
+            density = 0;
+            lenTicks = p.length >= 6 ? (int.tryParse(p[5]) ?? 48) : 48;
+          }
+          final endTick = absTick + (lenTicks > 1 ? lenTicks : 1);
           final endMs = tickToMs(endTick);
+          final crushTicks = buildAirCrushTicks(absTick, endTick, density);
           notes.add(ChartNote(
             id: nextId++,
-            type: NoteType.airHold,
+            type: NoteType.airAction,
             lane: lane,
             width: rawWidth,
             timeMs: timeMs,
             endTimeMs: endMs,
+            isAirCrush: true,
             airDirection: AirDirection.up,
             slidePoints: [
               SlideControlPoint(
@@ -636,31 +847,10 @@ class C2sParser {
                 timeMs: endMs,
                 lane: endLane.toDouble(),
                 width: endWidth.toDouble(),
-                isCurve: op == 'ASC',
+                isCurve: false,
               ),
             ],
-            tickTimesMs: buildHoldTicks(absTick, endTick),
-          ));
-          break;
-
-        case 'ALD':
-        case 'ACR':
-          // Standard .c2s: ALD <m> <t> <lane> <width> <density> <start_h> <dur> <end_lane> <end_width> <end_h>
-          final int lenTicks;
-          if (p.length >= 8) {
-            lenTicks = int.tryParse(p[7]) ?? 48;
-          } else {
-            lenTicks = p.length >= 6 ? (int.tryParse(p[5]) ?? 48) : 48;
-          }
-          final endTick = absTick + (lenTicks > 1 ? lenTicks : 1);
-          notes.add(ChartNote(
-            id: nextId++,
-            type: NoteType.airAction,
-            lane: lane,
-            width: rawWidth,
-            timeMs: timeMs,
-            endTimeMs: tickToMs(endTick),
-            airDirection: AirDirection.up,
+            tickTimesMs: crushTicks,
           ));
           break;
 
@@ -737,6 +927,13 @@ class C2sParser {
         ));
       }
 
+      final hasTailChild = hasOverlappingChild(
+        slideTailChildren,
+        last.endAbsTick,
+        last.endLane,
+        last.endWidth,
+      );
+
       notes.add(ChartNote(
         id: nextId++,
         type: hasCurve ? NoteType.slideCurve : NoteType.slide,
@@ -746,33 +943,196 @@ class C2sParser {
         endTimeMs: tickToMs(last.endAbsTick),
         isEx: isExSlide,
         slidePoints: controlPoints,
-        tickTimesMs: buildHoldTicks(first.startAbsTick, last.endAbsTick),
+        tickTimesMs: buildProgjudgeTicks(
+          first.startAbsTick,
+          last.endAbsTick,
+          includeEnd: !hasTailChild,
+        ),
       ));
     }
 
-    // Sort notes by start time, then id.
+    // 5b. Chain contiguous AHD/AHX/ASD/ASC segments (`P1-8`: no judge at `start_tick`,
+    //     interior `[AIRHOLD]` ticks strictly in `(start, end)`, and purple `AAC`
+    //     joint/tail checks at each unsuppressed segment `endTick`).
+    airHoldSegments.sort((a, b) {
+      final c = a.startAbsTick.compareTo(b.startAbsTick);
+      return c != 0 ? c : a.startLane.compareTo(b.startLane);
+    });
+    final usedAirHold = List<bool>.filled(airHoldSegments.length, false);
+    for (int i = 0; i < airHoldSegments.length; i++) {
+      if (usedAirHold[i]) continue;
+      usedAirHold[i] = true;
+      final chain = <_RawAirHoldSegment>[airHoldSegments[i]];
+      var tail = airHoldSegments[i];
+
+      bool extended = true;
+      while (extended) {
+        extended = false;
+        for (int j = i + 1; j < airHoldSegments.length; j++) {
+          if (usedAirHold[j]) continue;
+          final cand = airHoldSegments[j];
+          final canContinue = cand.parentType == 'AHD' ||
+              cand.parentType == 'AHX' ||
+              cand.parentType == 'ASD' ||
+              cand.parentType == 'ASC';
+          if (canContinue &&
+              cand.startAbsTick == tail.endAbsTick &&
+              cand.startLane == tail.endLane &&
+              cand.startWidth == tail.endWidth) {
+            usedAirHold[j] = true;
+            chain.add(cand);
+            tail = cand;
+            extended = true;
+            break;
+          }
+          if (cand.startAbsTick > tail.endAbsTick) break;
+        }
+      }
+
+      final first = chain.first;
+      final last = chain.last;
+      final hasPath = chain.any((s) => s.hasPath) || chain.length > 1;
+      final slidePts = <SlideControlPoint>[];
+      if (hasPath) {
+        slidePts.add(SlideControlPoint(
+          timeMs: tickToMs(first.startAbsTick),
+          lane: first.startLane.toDouble(),
+          width: first.startWidth.toDouble(),
+          isCurve: false,
+        ));
+        for (final seg in chain) {
+          slidePts.add(SlideControlPoint(
+            timeMs: tickToMs(seg.endAbsTick),
+            lane: seg.endLane.toDouble(),
+            width: seg.endWidth.toDouble(),
+            isCurve: seg.isCurve,
+          ));
+        }
+      }
+
+      final airHoldId = nextId++;
+      notes.add(ChartNote(
+        id: airHoldId,
+        type: NoteType.airHold,
+        lane: first.startLane,
+        width: first.startWidth,
+        timeMs: tickToMs(first.startAbsTick),
+        endTimeMs: tickToMs(last.endAbsTick),
+        omitHeadJudge: true,
+        airDirection: AirDirection.up,
+        slidePoints: slidePts,
+        tickTimesMs: buildProgjudgeTicks(
+          first.startAbsTick,
+          last.endAbsTick,
+          includeEnd: false,
+        ),
+      ));
+
+      // Place tail / intermediate-joint `AirAction` (`AAC`) at each segment's
+      // `endAbsTick` unless suppressed by an overlapping `AIR*`, explicit `AAC`,
+      // or playable `ALD`.
+      for (final seg in chain) {
+        if (seg.endAbsTick <= seg.startAbsTick) continue;
+        final suppressed = hasOverlappingChild(
+          airHoldTailSuppressors,
+          seg.endAbsTick,
+          seg.endLane,
+          seg.endWidth,
+        );
+        if (!suppressed) {
+          notes.add(ChartNote(
+            id: nextId++,
+            type: NoteType.airAction,
+            lane: seg.endLane,
+            width: seg.endWidth,
+            timeMs: tickToMs(seg.endAbsTick),
+            airDirection: AirDirection.up,
+            parentNoteId: airHoldId,
+          ));
+        }
+      }
+    }
+
+    // 5c. Materialize AIR/AUL/AUR/ADW/ADL/ADR notes and link `parentNoteId` so
+    //     `DartJudgeSession` distinguishes `[AIR.TAPUP]` vs `[AIR.FLICKUP]`.
+    int? findGroundParentId(
+      double timeMs,
+      int lane,
+      int width,
+      String? parentType,
+    ) {
+      final preferEnd = parentType == 'HLD' ||
+          parentType == 'HXD' ||
+          parentType == 'SLD' ||
+          parentType == 'SLC' ||
+          parentType == 'SXD' ||
+          parentType == 'SXC';
+      for (final n in notes) {
+        if (n.isAirNote || n.type == NoteType.damage) continue;
+        final matchTime = preferEnd
+            ? (n.effectiveEndMs - timeMs).abs() <= 0.5
+            : (n.timeMs - timeMs).abs() <= 0.5;
+        if (!matchTime) continue;
+        final nLane = preferEnd && n.slidePoints.isNotEmpty
+            ? n.slidePoints.last.lane.round()
+            : n.lane;
+        final nWidth = preferEnd && n.slidePoints.isNotEmpty
+            ? n.slidePoints.last.width.round()
+            : n.width;
+        if (nLane == lane && nWidth == width) return n.id;
+      }
+      return null;
+    }
+
+    for (final air in rawAirImpulses) {
+      notes.add(ChartNote(
+        id: nextId++,
+        type: air.type,
+        lane: air.lane,
+        width: air.width,
+        timeMs: air.timeMs,
+        airDirection: air.dir,
+        parentNoteId: findGroundParentId(
+          air.timeMs,
+          air.lane,
+          air.width,
+          air.parentType,
+        ),
+      ));
+    }
+
+    // Sort notes by start time, then ground before air, then id.
     notes.sort((a, b) {
       final c = a.timeMs.compareTo(b.timeMs);
-      return c != 0 ? c : a.id.compareTo(b.id);
+      if (c != 0) return c;
+      final airCmp = (a.isAirNote ? 1 : 0).compareTo(b.isAirNote ? 1 : 0);
+      if (airCmp != 0) return airCmp;
+      return a.id.compareTo(b.id);
     });
 
-    // Calculate duration & totalComboWeight (sum of judgement units, excluding DAMAGE mines).
+    // Calculate duration & totalComboWeight (exact `.c2s` `T_JUDGE_ALL`:
+    // includes `MNE` = +1 unit, decorative `ALD (density==0)` = 0 units,
+    // `AirHold` = interior ticks + unsuppressed `AAC` tails).
     double maxTimeMs = 0.0;
     int totalWeight = 0;
     for (final n in notes) {
-      if (n.effectiveEndMs > maxTimeMs) {
+      if (!n.isDecorativeAirCrush && n.effectiveEndMs > maxTimeMs) {
         maxTimeMs = n.effectiveEndMs;
       }
-      if (n.type == NoteType.damage) {
-        continue;
-      }
-      if (n.type == NoteType.hold ||
+      if (n.isAirCrush) {
+        totalWeight += n.tickTimesMs.length;
+      } else if (n.type == NoteType.hold ||
           n.type == NoteType.slide ||
           n.type == NoteType.slideCurve ||
           n.type == NoteType.airHold) {
-        totalWeight += 1 + n.tickTimesMs.length;
+        totalWeight += (n.omitHeadJudge ? 0 : 1) + n.tickTimesMs.length;
       } else {
         totalWeight += 1;
+      }
+    }
+    if (maxTimeMs == 0.0) {
+      for (final n in notes) {
+        if (n.effectiveEndMs > maxTimeMs) maxTimeMs = n.effectiveEndMs;
       }
     }
 

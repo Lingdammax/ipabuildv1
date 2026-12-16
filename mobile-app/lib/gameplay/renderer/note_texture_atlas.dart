@@ -258,6 +258,11 @@ class AuthenticStageSpriteSpecs {
   static const Rect airHoldShadowCrop = Rect.fromLTWH(3, 3, 200, 58);
 
   // --- `CHU_UI_playing_00_v11.dds` (`2048x1368`) Screen 5 Top HUD Crops ---
+  // Pixel-verified rows in CHUNITHM X-VERSE `CHU_UI_playing_00_v11.dds`:
+  // row 0 (0): BASIC (green), row 1 (189): ADVANCED (orange),
+  // row 2 (379): EXPERT (red), row 3 (569): MASTER (purple),
+  // row 4 (759): WORLD'S END (rainbow), row 5 (949): Course/Class (gold),
+  // row 6 (1139): ULTIMA (black/crimson).
   static double playingHudWingYForDifficulty(Difficulty diff) {
     switch (diff) {
       case Difficulty.basic:
@@ -269,9 +274,9 @@ class AuthenticStageSpriteSpecs {
       case Difficulty.master:
         return 569.0;
       case Difficulty.ultima:
-        return 759.0;
+        return 1139.0;
       case Difficulty.worldsEnd:
-        return 949.0;
+        return 759.0;
     }
   }
 
@@ -509,6 +514,8 @@ class NoteTextureAtlas extends ChangeNotifier {
     ui.Image? judgeTextAtlas,
     ui.Image? judgeAirActionArch,
     ui.Image? judgeAirActionFL,
+    ui.Image? decorativeFrame,
+    ui.Image? playingHudSheet,
   }) {
     _fieldJoint = fieldJoint;
     _holdJoint = holdJoint;
@@ -525,6 +532,8 @@ class NoteTextureAtlas extends ChangeNotifier {
     _judgeTextAtlas = judgeTextAtlas;
     _judgeAirActionArch = judgeAirActionArch;
     _judgeAirActionFL = judgeAirActionFL;
+    _decorativeFrame = decorativeFrame;
+    _playingHudSheet = playingHudSheet;
   }
 
   // Backward-compatible static path constants.

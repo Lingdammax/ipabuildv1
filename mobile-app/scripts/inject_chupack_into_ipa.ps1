@@ -123,7 +123,7 @@ finally:
             pass
 '@
 
-$tmpPy = Join-Path ([System.IO.Path]::GetTempPath()) "chunimate_inject_ipa_$PID.py"
+$tmpPy = Join-Path (Split-Path -Parent $outIpaFull) ".chunimate_inject_ipa_$PID.py"
 try {
   [System.IO.File]::WriteAllText($tmpPy, $pyScript, (New-Object System.Text.UTF8Encoding($false)))
   & $pythonCmd.Source $tmpPy $baseIpaFull $chupackFull $outIpaFull

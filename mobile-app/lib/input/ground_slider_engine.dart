@@ -54,8 +54,10 @@ class GroundSliderConfig {
   /// cross-hand handovers & digitizer scan gaps without blocking 300BPM jacks.
   final double releaseGraceMs;
 
-  /// Latch duration for intermediate cells bridged by single-frame 2D Supercover
-  /// sweep interpolation (`tau_sweep`, default `8.0ms`).
+  /// Deprecated legacy latch duration retained for config API compatibility.
+  /// Intermediate cells bridged by single-frame 2D Supercover sweep
+  /// interpolation are always emitted as a 1-frame transient pulse cleared on
+  /// the next `tick()` (per `specs/authentic_scrub_and_slider_audit.md` §5).
   final double sweepGraceMs;
 
   /// Afterglow luminance decay speed in intensity units per second (`0..255`).
@@ -182,6 +184,8 @@ class GroundSliderEngine extends ChangeNotifier {
 
   int _externalHidMask32 = 0;
   int _externalWirelessMask32 = 0;
+  int _transientSweepMask32 = 0;
+  double _transientSweepTimestampMs = -1e9;
   int _lastTouchMask32 = 0;
   int _lastCombinedMask32 = 0;
   double _lastTickMs = -1.0;
@@ -372,8 +376,18 @@ class GroundSliderEngine extends ChangeNotifier {
           math.max(track.airLockUntilMs, nowMs + _sliderConfig.airLockDurationMs);
     }
 
-    // 1. Exact 2D Slab-Intersection Supercover sweep interpolation.
-    if (newLane != prevLane || newRow != prevRow) {
+    // Expire any unconsumed transient Supercover pulse from a previous timestamp.
+    if (_transientSweepMask32 != 0 && nowMs > _transientSweepTimestampMs) {
+      _transientSweepMask32 = 0;
+    }
+
+    // 1. Exact 2D Slab-Intersection Supercover sweep interpolation ONLY when a
+    //    fast move skips across >1 lane or jumps diagonally across lanes & rows.
+    //    Intermediate cells are emitted as a 1-frame transient pulse (cleared on
+    //    the next `tick()`) instead of lingering via `sweepGraceMs`, and there is
+    //    NO non-authentic single-lane `dx >= 0.45` fake neighbor pulse.
+    if ((newLane - prevLane).abs() > 1 ||
+        (newLane != prevLane && newRow != prevRow)) {
       _bridgeSweepSlabSupercover(
         u0: prevNormX * laneCount,
         v0: prevNormY * rowCount,
@@ -386,34 +400,6 @@ class GroundSliderEngine extends ChangeNotifier {
         nowMs: nowMs,
         pressure: pressure,
       );
-    } else {
-      // Short fast lateral flick within a wide single lane (e.g. desktop 1920px
-      // touchscreen where 1 lane = 120px, or outer edge lanes 0 / 15): if
-      // finger displaced >= 0.45 lane widths horizontally at lateral velocity,
-      // pulse the adjacent cell in the swipe direction (or inward neighbor at
-      // outer edges) so authentic 2-point Flicks register crisply without ever
-      // firing on stationary single-point taps!
-      final dxLanes = (cx - track.downNormX) * laneCount;
-      if (dxLanes.abs() >= 0.45 &&
-          rawVx.abs() > 0.8 &&
-          rawVx.abs() > rawVy.abs() * 1.5) {
-        int adjLane = (newLane + (dxLanes > 0 ? 1 : -1)).clamp(0, laneCount - 1);
-        if (adjLane == newLane) {
-          adjLane = newLane == 0 ? 1 : laneCount - 2;
-        }
-        if (adjLane != newLane) {
-          final adjCell = cellIndexOf(adjLane, newRow);
-          final flickUntil =
-              nowMs + math.max(_sliderConfig.sweepGraceMs, _sliderConfig.releaseGraceMs);
-          if (flickUntil > _cellGraceUntilMs[adjCell]) {
-            _cellGraceUntilMs[adjCell] = flickUntil;
-          }
-          final flickIntensity = _intensityForPressure(pressure);
-          if (flickIntensity > _cellIntensitiesFloat[adjCell]) {
-            _cellIntensitiesFloat[adjCell] = flickIntensity;
-          }
-        }
-      }
     }
 
     // 2. Compute new occupied mask with 2D Schmitt retention domain B_out(c, r).
@@ -444,16 +430,9 @@ class GroundSliderEngine extends ChangeNotifier {
       }
     }
 
-    // 3. Apply micro-release grace window (<= 8ms) to any cell vacated by this pointer.
-    final vacated = prevOccupied & ~newOccupied;
-    if (vacated != 0 && _sliderConfig.releaseGraceMs > 0.0) {
-      final graceUntil = nowMs + _sliderConfig.releaseGraceMs;
-      for (int c = 0; c < cellCount; c++) {
-        if ((vacated & (1 << c)) != 0 && graceUntil > _cellGraceUntilMs[c]) {
-          _cellGraceUntilMs[c] = graceUntil;
-        }
-      }
-    }
+    // Note: Vacated cells outside Schmitt hysteresis release immediately on
+    // pointer move (no lingering 7ms trailing tail during fast scrubs);
+    // `releaseGraceMs` applies only on `handlePointerUp` cross-hand handovers.
 
     track.prevNormX = track.normX;
     track.prevNormY = track.normY;
@@ -527,6 +506,8 @@ class GroundSliderEngine extends ChangeNotifier {
   void resetPointers({double? timestampMs}) {
     final nowMs = timestampMs ?? _clockMsProvider();
     _pointers.clear();
+    _transientSweepMask32 = 0;
+    _transientSweepTimestampMs = -1e9;
     _cellGraceUntilMs.fillRange(0, cellCount, 0.0);
     _recomputeMasks(nowMs, notify: true);
   }
@@ -651,6 +632,9 @@ class GroundSliderEngine extends ChangeNotifier {
     _lastTickMs = t;
 
     final mask32 = _computeCombinedMask32(t);
+    // Intermediate Supercover cells are strictly a 1-frame transient pulse:
+    // consume them in this tick and release immediately for the next frame.
+    _transientSweepMask32 = 0;
     final decay = _sliderConfig.afterglowDecayPerSecond * dtSec;
 
     for (int c = 0; c < cellCount; c++) {
@@ -737,6 +721,7 @@ class GroundSliderEngine extends ChangeNotifier {
     }
 
     return (touchMask |
+            _transientSweepMask32 |
             graceMask |
             keyboardMask |
             _externalHidMask32 |
@@ -773,9 +758,8 @@ class GroundSliderEngine extends ChangeNotifier {
     required double nowMs,
     required double pressure,
   }) {
-    final graceUntil =
-        nowMs + math.max(_sliderConfig.sweepGraceMs, _sliderConfig.releaseGraceMs);
     final intensity = _intensityForPressure(pressure);
+    _transientSweepTimestampMs = nowMs;
 
     final cMin = math.min(fromLane, toLane);
     final cMax = math.max(fromLane, toLane);
@@ -784,9 +768,7 @@ class GroundSliderEngine extends ChangeNotifier {
 
     void markCell(int lane, int row) {
       final cell = cellIndexOf(lane, row);
-      if (graceUntil > _cellGraceUntilMs[cell]) {
-        _cellGraceUntilMs[cell] = graceUntil;
-      }
+      _transientSweepMask32 |= (1 << cell);
       if (intensity > _cellIntensitiesFloat[cell]) {
         _cellIntensitiesFloat[cell] = intensity;
       }

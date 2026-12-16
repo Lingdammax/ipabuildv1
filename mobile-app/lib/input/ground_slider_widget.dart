@@ -994,9 +994,465 @@ class _AirTopZonePainter extends CustomPainter {
       oldDelegate.showLabels != showLabels;
 }
 
+/// Transparent, zero-space-overhead multi-touch sensing overlay for
+/// `GameplaySettings.hiddenTouchpadMode`.
+///
+/// Maps the configurable centered sensing rectangle (`widthRatio`,
+/// `heightRatio`, `bottomOffsetRatio`, clipped below [topSafeClearance])
+/// directly onto the canonical `16 lanes × 2 rows = 32 cells`
+/// (`cell = 2 * lane + row`) fed into [ChuniInputCoordinator] with zero
+/// per-event heap allocations on the pointer hot path.
+class HiddenImmersiveTouchpad extends StatefulWidget {
+  const HiddenImmersiveTouchpad({
+    super.key,
+    required this.coordinator,
+    this.widthRatio = ChuniLayoutMath.defaultHiddenTouchpadWidthRatio,
+    this.heightRatio = ChuniLayoutMath.defaultHiddenTouchpadHeightRatio,
+    this.bottomOffsetRatio =
+        ChuniLayoutMath.defaultHiddenTouchpadBottomOffsetRatio,
+    this.topSafeClearance = 0.0,
+    this.onInputChanged,
+  });
+
+  /// Computes the exact active multi-touch sensing [Rect] in viewport coordinates.
+  static Rect computeTouchRect(
+    Size viewportSize, {
+    double widthRatio = ChuniLayoutMath.defaultHiddenTouchpadWidthRatio,
+    double heightRatio = ChuniLayoutMath.defaultHiddenTouchpadHeightRatio,
+    double bottomOffsetRatio =
+        ChuniLayoutMath.defaultHiddenTouchpadBottomOffsetRatio,
+    double topSafeClearance = 0.0,
+    Offset viewportOrigin = Offset.zero,
+  }) {
+    final bounds = ChuniLayoutMath.resolveHiddenTouchpadBounds(
+      viewportWidth: viewportSize.width,
+      viewportHeight: viewportSize.height,
+      widthRatio: widthRatio,
+      heightRatio: heightRatio,
+      bottomOffsetRatio: bottomOffsetRatio,
+      topSafeClearance: topSafeClearance,
+      originX: viewportOrigin.dx,
+      originY: viewportOrigin.dy,
+    );
+    return Rect.fromLTWH(bounds.left, bounds.top, bounds.width, bounds.height);
+  }
+
+  final ChuniInputCoordinator coordinator;
+  final double widthRatio;
+  final double heightRatio;
+  final double bottomOffsetRatio;
+  final double topSafeClearance;
+  final ValueChanged<InputFrameState>? onInputChanged;
+
+  @override
+  State<HiddenImmersiveTouchpad> createState() =>
+      _HiddenImmersiveTouchpadState();
+}
+
+class _HiddenImmersiveTouchpadState extends State<HiddenImmersiveTouchpad> {
+  final GlobalKey _zoneKey = GlobalKey();
+  double _cachedWidth = 1.0;
+  double _cachedHeight = 1.0;
+
+  void _emitCallback() {
+    final cb = widget.onInputChanged;
+    if (cb != null) {
+      cb(widget.coordinator.step());
+    }
+  }
+
+  void _resolveZoneDims() {
+    final ro = _zoneKey.currentContext?.findRenderObject();
+    if (ro is RenderBox && ro.hasSize) {
+      _cachedWidth = math.max(1.0, ro.size.width);
+      _cachedHeight = math.max(1.0, ro.size.height);
+    }
+  }
+
+  void _onPointerDown(PointerDownEvent e) {
+    _resolveZoneDims();
+    final w = _cachedWidth;
+    final h = _cachedHeight;
+    final dx = e.localPosition.dx;
+    final dy = e.localPosition.dy;
+    if (dx < 0.0 || dx > w || dy < 0.0 || dy > h) return;
+
+    final nx = (dx / w).clamp(0.0, 1.0);
+    final ny = (dy / h).clamp(0.0, 1.0);
+    final laneW = w / GroundSliderEngine.laneCount;
+    final radiusLaneUnits = laneW > 0 ? e.radiusMajor / laneW : 0.0;
+    final pressure = e.pressureMax > e.pressureMin
+        ? (e.pressure - e.pressureMin) / (e.pressureMax - e.pressureMin)
+        : 1.0;
+    widget.coordinator.onSliderPointerDown(
+      pointerId: e.pointer,
+      normX: nx,
+      normY: ny,
+      pressure: pressure,
+      radiusMajorLaneUnits: radiusLaneUnits,
+    );
+    _emitCallback();
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    final w = _cachedWidth;
+    final h = _cachedHeight;
+    final nx = (e.localPosition.dx / w).clamp(0.0, 1.0);
+    // Keep unclamped negative normY on move so upward swipes out of the
+    // sensing zone seamlessly trigger `AirInputMode.sliderSwipeUp`.
+    final ny = h > 0 ? (e.localPosition.dy / h) : 0.0;
+    final laneW = w / GroundSliderEngine.laneCount;
+    final radiusLaneUnits = laneW > 0 ? e.radiusMajor / laneW : 0.0;
+    final aspect = h > 0 ? (w / h) : 3.5;
+    final pressure = e.pressureMax > e.pressureMin
+        ? (e.pressure - e.pressureMin) / (e.pressureMax - e.pressureMin)
+        : 1.0;
+    widget.coordinator.onSliderPointerMove(
+      pointerId: e.pointer,
+      normX: nx,
+      normY: ny,
+      pressure: pressure,
+      radiusMajorLaneUnits: radiusLaneUnits,
+      aspectRatioWidthOverHeight: aspect,
+    );
+    _emitCallback();
+  }
+
+  void _onPointerUp(PointerUpEvent e) {
+    widget.coordinator.onSliderPointerUp(pointerId: e.pointer);
+    _emitCallback();
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    widget.coordinator.onSliderPointerUp(
+      pointerId: e.pointer,
+      immediate: true,
+    );
+    _emitCallback();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availW = constraints.hasBoundedWidth && constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width;
+        final availH =
+            constraints.hasBoundedHeight && constraints.maxHeight.isFinite
+                ? constraints.maxHeight
+                : MediaQuery.sizeOf(context).height;
+        final rect = HiddenImmersiveTouchpad.computeTouchRect(
+          Size(availW, availH),
+          widthRatio: widget.widthRatio,
+          heightRatio: widget.heightRatio,
+          bottomOffsetRatio: widget.bottomOffsetRatio,
+          topSafeClearance: widget.topSafeClearance,
+        );
+        _cachedWidth = math.max(1.0, rect.width);
+        _cachedHeight = math.max(1.0, rect.height);
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned(
+              left: rect.left,
+              top: rect.top,
+              width: rect.width,
+              height: rect.height,
+              child: Listener(
+                key: _zoneKey,
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: _onPointerDown,
+                onPointerMove: _onPointerMove,
+                onPointerUp: _onPointerUp,
+                onPointerCancel: _onPointerCancel,
+                child: const SizedBox.expand(
+                  key: Key('hidden_immersive_touchpad_zone'),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// Non-interactive visual guide & live pause-menu preview overlay for
+/// [HiddenImmersiveTouchpad].
+///
+/// - When [interactivePreview] is `false` (live gameplay with
+///   `showHiddenTouchpadGuide == true`), paints ultra-faint 15% opacity corner
+///   brackets and subtle 16-lane boundary hairlines.
+/// - When [interactivePreview] is `true` (Pause Console open while in hidden
+///   touchpad mode), paints a clear translucent cyan sensing frame, 16-lane
+///   vertical grid, horizontal `JUDGE LINE` height marker, and live `W / H / BTM / LINE`
+///   percentage badge so players see exact touch bounds while tuning parameters.
+class HiddenTouchpadPreviewOverlay extends StatelessWidget {
+  const HiddenTouchpadPreviewOverlay({
+    super.key,
+    required this.settings,
+    this.topSafeClearance = 0.0,
+    this.interactivePreview = false,
+  });
+
+  final GameplaySettings settings;
+  final double topSafeClearance;
+  final bool interactivePreview;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: RepaintBoundary(
+        child: CustomPaint(
+          key: const Key('hidden_touchpad_preview_overlay'),
+          painter: _HiddenTouchpadPreviewPainter(
+            widthRatio: settings.hiddenTouchpadWidthRatio,
+            heightRatio: settings.hiddenTouchpadHeightRatio,
+            bottomOffsetRatio: settings.hiddenTouchpadBottomOffsetRatio,
+            judgeLineBottomRatio: settings.hiddenTouchpadJudgeLineBottomRatio,
+            topSafeClearance: topSafeClearance,
+            interactivePreview: interactivePreview,
+          ),
+          size: Size.infinite,
+        ),
+      ),
+    );
+  }
+}
+
+class _HiddenTouchpadPreviewPainter extends CustomPainter {
+  _HiddenTouchpadPreviewPainter({
+    required this.widthRatio,
+    required this.heightRatio,
+    required this.bottomOffsetRatio,
+    required this.judgeLineBottomRatio,
+    required this.topSafeClearance,
+    required this.interactivePreview,
+  });
+
+  final double widthRatio;
+  final double heightRatio;
+  final double bottomOffsetRatio;
+  final double judgeLineBottomRatio;
+  final double topSafeClearance;
+  final bool interactivePreview;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 1.0 || size.height <= 1.0) return;
+
+    final rect = HiddenImmersiveTouchpad.computeTouchRect(
+      size,
+      widthRatio: widthRatio,
+      heightRatio: heightRatio,
+      bottomOffsetRatio: bottomOffsetRatio,
+      topSafeClearance: topSafeClearance,
+    );
+
+    if (!interactivePreview) {
+      // Gameplay subtle guide: 15% opacity corner brackets + faint 16-lane ticks
+      final borderPaint = Paint()
+        ..color = const Color(0x2600E5FF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2;
+      canvas.drawRect(rect, borderPaint);
+
+      final cornerLen = math.min(20.0, math.min(rect.width, rect.height) * 0.16);
+      final cornerPaint = Paint()
+        ..color = const Color(0x40FFE100)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.square;
+
+      // Top-left
+      canvas.drawLine(rect.topLeft, rect.topLeft + Offset(cornerLen, 0), cornerPaint);
+      canvas.drawLine(rect.topLeft, rect.topLeft + Offset(0, cornerLen), cornerPaint);
+      // Top-right
+      canvas.drawLine(rect.topRight, rect.topRight + Offset(-cornerLen, 0), cornerPaint);
+      canvas.drawLine(rect.topRight, rect.topRight + Offset(0, cornerLen), cornerPaint);
+      // Bottom-left
+      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + Offset(cornerLen, 0), cornerPaint);
+      canvas.drawLine(rect.bottomLeft, rect.bottomLeft + Offset(0, -cornerLen), cornerPaint);
+      // Bottom-right
+      canvas.drawLine(rect.bottomRight, rect.bottomRight + Offset(-cornerLen, 0), cornerPaint);
+      canvas.drawLine(rect.bottomRight, rect.bottomRight + Offset(0, -cornerLen), cornerPaint);
+
+      final laneW = rect.width / GroundSliderEngine.laneCount;
+      final tickPaint = Paint()
+        ..color = const Color(0x2200E5FF)
+        ..strokeWidth = 0.8;
+      final majorTickPaint = Paint()
+        ..color = const Color(0x30FFE100)
+        ..strokeWidth = 1.1;
+      for (int i = 1; i < GroundSliderEngine.laneCount; i++) {
+        final x = rect.left + i * laneW;
+        canvas.drawLine(
+          Offset(x, rect.top),
+          Offset(x, rect.bottom),
+          (i % 4 == 0) ? majorTickPaint : tickPaint,
+        );
+      }
+      // Faint horizontal upper/lower row divider
+      canvas.drawLine(
+        Offset(rect.left, rect.center.dy),
+        Offset(rect.right, rect.center.dy),
+        tickPaint,
+      );
+      return;
+    }
+
+    // Interactive Pause-Console Live Preview: clear translucent cyan touch frame
+    final fillPaint = Paint()
+      ..color = const Color(0x2B00E5FF)
+      ..style = PaintingStyle.fill;
+    canvas.drawRect(rect, fillPaint);
+
+    // 16-lane vertical dividers + upper/lower row midline
+    final laneW = rect.width / GroundSliderEngine.laneCount;
+    final minorLinePaint = Paint()
+      ..color = const Color(0x4500E5FF)
+      ..strokeWidth = 0.9;
+    final majorLinePaint = Paint()
+      ..color = const Color(0x88FFE100)
+      ..strokeWidth = 1.4;
+    for (int i = 1; i < GroundSliderEngine.laneCount; i++) {
+      final x = rect.left + i * laneW;
+      canvas.drawLine(
+        Offset(x, rect.top),
+        Offset(x, rect.bottom),
+        (i % 4 == 0) ? majorLinePaint : minorLinePaint,
+      );
+    }
+    canvas.drawLine(
+      Offset(rect.left, rect.center.dy),
+      Offset(rect.right, rect.center.dy),
+      Paint()
+        ..color = const Color(0x55FFFFFF)
+        ..strokeWidth = 1.0,
+    );
+
+    // Crisp outer neon cyan border + yellow arcade corner brackets
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..color = const Color(0xE000E5FF)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.2,
+    );
+    final cornerLen = math.min(26.0, math.min(rect.width, rect.height) * 0.18);
+    final bracketPaint = Paint()
+      ..color = const Color(0xFFFFE100)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3.2
+      ..strokeCap = StrokeCap.square;
+    canvas.drawLine(rect.topLeft, rect.topLeft + Offset(cornerLen, 0), bracketPaint);
+    canvas.drawLine(rect.topLeft, rect.topLeft + Offset(0, cornerLen), bracketPaint);
+    canvas.drawLine(rect.topRight, rect.topRight + Offset(-cornerLen, 0), bracketPaint);
+    canvas.drawLine(rect.topRight, rect.topRight + Offset(0, cornerLen), bracketPaint);
+    canvas.drawLine(rect.bottomLeft, rect.bottomLeft + Offset(cornerLen, 0), bracketPaint);
+    canvas.drawLine(rect.bottomLeft, rect.bottomLeft + Offset(0, -cornerLen), bracketPaint);
+    canvas.drawLine(rect.bottomRight, rect.bottomRight + Offset(-cornerLen, 0), bracketPaint);
+    canvas.drawLine(rect.bottomRight, rect.bottomRight + Offset(0, -cornerLen), bracketPaint);
+
+    // Horizontal JUDGE LINE height indicator matching HighwayProjection.judgeY
+    final clampedLineRatio =
+        ChuniLayoutMath.clampHiddenTouchpadJudgeLineBottomRatio(
+      judgeLineBottomRatio,
+    );
+    final hudClearance = (size.height * 0.135).clamp(44.0, 128.0);
+    final minAllowedJudgeY = math.min(
+      size.height - 4.0,
+      math.min(hudClearance + 48.0, size.height * 0.50),
+    );
+    final judgeY = (size.height * (1.0 - clampedLineRatio))
+        .clamp(minAllowedJudgeY, size.height - 4.0)
+        .toDouble();
+
+    canvas.drawLine(
+      Offset(0, judgeY),
+      Offset(size.width, judgeY),
+      Paint()
+        ..color = const Color(0xCCFFE100)
+        ..strokeWidth = 2.2,
+    );
+
+    final judgeTag = 'JUDGE LINE ${(clampedLineRatio * 100).round()}%';
+    _paintTagPill(
+      canvas,
+      text: judgeTag,
+      anchor: Offset(12, math.max(8.0, judgeY - 22.0)),
+      bgColor: const Color(0xE60F1B33),
+      borderColor: const Color(0xFFFFE100),
+      textColor: const Color(0xFFFFE885),
+    );
+
+    // Live percentage dimension readout pill: W / H / BTM / LINE
+    final dimsText =
+        'HIDDEN TOUCHPAD  W ${(widthRatio * 100).round()}% · H ${(heightRatio * 100).round()}% · BTM ${(bottomOffsetRatio * 100).round()}% · LINE ${(clampedLineRatio * 100).round()}%';
+    final pillY = rect.top >= 30.0 ? rect.top - 24.0 : rect.top + 8.0;
+    _paintTagPill(
+      canvas,
+      text: dimsText,
+      anchor: Offset(math.max(12.0, rect.left + 8.0), pillY),
+      bgColor: const Color(0xE6082038),
+      borderColor: const Color(0xFF00E5FF),
+      textColor: const Color(0xFFE0F9FF),
+    );
+  }
+
+  static void _paintTagPill(
+    Canvas canvas, {
+    required String text,
+    required Offset anchor,
+    required Color bgColor,
+    required Color borderColor,
+    required Color textColor,
+  }) {
+    final tp = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: textColor,
+          fontSize: 10.5,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 0.6,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    final pillRect = Rect.fromLTWH(
+      anchor.dx,
+      anchor.dy,
+      tp.width + 14.0,
+      tp.height + 6.0,
+    );
+    final rrect = RRect.fromRectAndRadius(pillRect, const Radius.circular(4));
+    canvas.drawRRect(rrect, Paint()..color = bgColor);
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..color = borderColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4,
+    );
+    tp.paint(canvas, Offset(pillRect.left + 7.0, pillRect.top + 3.0));
+  }
+
+  @override
+  bool shouldRepaint(covariant _HiddenTouchpadPreviewPainter oldDelegate) =>
+      oldDelegate.widthRatio != widthRatio ||
+      oldDelegate.heightRatio != heightRatio ||
+      oldDelegate.bottomOffsetRatio != bottomOffsetRatio ||
+      oldDelegate.judgeLineBottomRatio != judgeLineBottomRatio ||
+      oldDelegate.topSafeClearance != topSafeClearance ||
+      oldDelegate.interactivePreview != interactivePreview;
+}
+
 /// Composite interactive surface combining desktop keyboard capture,
-/// optional top-zone 6-band Air sensors, and the bottom brushed-metal
-/// 32-cell Ground Slider.
+/// optional top-zone 6-band Air sensors, and either the classic bottom
+/// brushed-metal 32-cell Ground Slider or the zero-space [HiddenImmersiveTouchpad].
 class ChuniInputSurface extends StatelessWidget {
   const ChuniInputSurface({
     super.key,
@@ -1009,6 +1465,9 @@ class ChuniInputSurface extends StatelessWidget {
     this.autoHighlightLaneMask16 = 0,
     this.autoAirMask6 = 0,
     this.autoAirMotion = 0,
+    this.topSafeClearance = 0.0,
+    this.showHiddenTouchpadPreview = false,
+    this.suppressHiddenTouchpadGuide = false,
   });
 
   final ChuniInputCoordinator coordinator;
@@ -1020,6 +1479,9 @@ class ChuniInputSurface extends StatelessWidget {
   final int autoHighlightLaneMask16;
   final int autoAirMask6;
   final int autoAirMotion;
+  final double topSafeClearance;
+  final bool showHiddenTouchpadPreview;
+  final bool suppressHiddenTouchpadGuide;
 
   @override
   Widget build(BuildContext context) {
@@ -1031,7 +1493,61 @@ class ChuniInputSurface extends StatelessWidget {
       },
       child: LayoutBuilder(
         builder: (context, constraints) {
+          final totalW = constraints.maxWidth;
           final totalH = constraints.maxHeight;
+
+          if (settings.hiddenTouchpadMode) {
+            final touchRect = HiddenImmersiveTouchpad.computeTouchRect(
+              Size(totalW, totalH),
+              widthRatio: settings.hiddenTouchpadWidthRatio,
+              heightRatio: settings.hiddenTouchpadHeightRatio,
+              bottomOffsetRatio: settings.hiddenTouchpadBottomOffsetRatio,
+              topSafeClearance: topSafeClearance,
+            );
+            final airTopH = math.max(0.0, touchRect.top - topSafeClearance);
+            final showOverlay = showHiddenTouchpadPreview ||
+                (settings.showHiddenTouchpadGuide &&
+                    !suppressHiddenTouchpadGuide);
+
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                // Main 100%-height 3D highway / stage visual layer (0px slider space).
+                child,
+                // Upper-screen 6-band infrared Air zone above the hidden touchpad.
+                if (!settings.autoAir &&
+                    settings.airInputMode == AirInputMode.topZone &&
+                    airTopH > 8.0)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    top: topSafeClearance,
+                    height: airTopH,
+                    child: AirTopZoneWidget(
+                      airController: coordinator.air,
+                      transparentOverlay: true,
+                      showLabels: true,
+                    ),
+                  ),
+                // Zero-space transparent 16x2 multi-touch sensing layer.
+                HiddenImmersiveTouchpad(
+                  coordinator: coordinator,
+                  widthRatio: settings.hiddenTouchpadWidthRatio,
+                  heightRatio: settings.hiddenTouchpadHeightRatio,
+                  bottomOffsetRatio: settings.hiddenTouchpadBottomOffsetRatio,
+                  topSafeClearance: topSafeClearance,
+                ),
+                // Optional subtle guide or live interactive preview box.
+                if (showOverlay)
+                  HiddenTouchpadPreviewOverlay(
+                    settings: settings,
+                    topSafeClearance: topSafeClearance,
+                    interactivePreview: showHiddenTouchpadPreview,
+                  ),
+              ],
+            );
+          }
+
           final sliderH = ChuniLayoutMath.resolveSliderHeight(
             totalH,
             settings.sliderHeightRatio,

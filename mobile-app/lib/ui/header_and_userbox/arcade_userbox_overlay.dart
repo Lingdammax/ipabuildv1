@@ -3,20 +3,23 @@ import 'dart:math' as math;
 import 'package:flutter/widgets.dart';
 
 import '../../arcade_assets/arcade_assets.dart';
+import '../../audio/chuni_audio_engine.dart';
 import '../../audio/sfx_synthesizer.dart';
 import '../../core_types/models.dart';
 import 'arcade_loadout_models.dart';
-import 'arcade_penguin_avatar.dart';
 import 'arcade_player_header_bar.dart';
 
 /// Right-pane tabs inside [ArcadeUserBoxOverlay].
 enum ArcadeUserBoxTab {
   character('CHARACTER', 'A000 PORTRAIT'),
   nameplate('NAMEPLATE', 'A000 PLATE'),
-  trophyAndAvatar('TROPHY & AVATAR', 'TITLE & PENGUIN'),
-  stageAndOptions('STAGE & PLAY OPTIONS', 'STAGE / SPEED / INPUT');
+  trophyAndAvatar('TROPHY', 'A000 TITLE'),
+  stageAndOptions('STAGE & OPTIONS', 'STAGE / AUDIO / PLAY');
 
   const ArcadeUserBoxTab(this.title, this.subtitle);
+
+  /// Alias for the Trophy selector tab.
+  static const ArcadeUserBoxTab trophy = trophyAndAvatar;
 
   final String title;
   final String subtitle;
@@ -41,17 +44,17 @@ const List<_SkillPresetItem> _kArcadeSkillPresets = <_SkillPresetItem>[
 /// widgets, zero dark backend panels).
 ///
 /// Features:
-/// - **Left Live Preview Stage**: Real `A000/ddsImage/*_00.dds` character
-///   portrait, live `A000/namePlate` preview (`ArcadeNamePlateCard`), live
-///   16-layer `ArcadePenguinAvatar`, and selected `A000/stage` & `A000/frame`.
+/// - **Left Live Preview Stage**: Centered `A000/ddsImage/*_00.dds` character
+///   portrait showcase card, live `A000/namePlate` preview (`ArcadeNamePlateCard`),
+///   and selected `A000/stage` preview card.
 /// - **Right Tabbed Arcade Mecha Panels**:
 ///   1. `CHARACTER` (`A000/ddsImage` thumbnail grid + search + pagination + skill)
 ///   2. `NAMEPLATE` (~838 `A000/namePlate/*.dds` lazy-loaded grid + search + page jump)
-///   3. `TROPHY & AVATAR` (`A000/trophy` rarity ribbons + 7-slot `A000/avatarAccessory`
-///      Wear/Head/Face/Skin/Item/Front/Back + expression customization)
-///   4. `STAGE & PLAY OPTIONS` (`A000/stage` & `A000/frame`, Note Speed `1.0–12.0`,
-///      Field Wall / Shutter Cover `0–60%`, Mirror, AutoPlay, Fast/Late, Air Input
-///      Mode — all custom arcade mechanical stepper bars).
+///   3. `TROPHY` (`A000/trophy` rarity ribbons + search + rarity filters + pagination)
+///   4. `STAGE & OPTIONS` (`A000/stage`, `AUDIO · 音量設定` BGM & SFX
+///      volume steppers, Note Speed `1.0–12.0`, Field Wall / Shutter Cover `0–60%`,
+///      Mirror, AutoPlay, Fast/Late, Air Input Mode — all custom arcade mechanical
+///      stepper bars).
 class ArcadeUserBoxOverlay extends StatefulWidget {
   const ArcadeUserBoxOverlay({
     super.key,
@@ -67,6 +70,7 @@ class ArcadeUserBoxOverlay extends StatefulWidget {
     this.onStartPlay,
     this.onClose,
     this.onPlaySfx,
+    this.audioEngine,
     this.atlas,
     this.catalog,
     this.autoScanCatalog = true,
@@ -91,6 +95,7 @@ class ArcadeUserBoxOverlay extends StatefulWidget {
   final VoidCallback? onStartPlay;
   final VoidCallback? onClose;
   final void Function(SfxKind kind)? onPlaySfx;
+  final ChuniAudioEngine? audioEngine;
   final ArcadeTextureAtlas? atlas;
   final ArcadeA000Catalog? catalog;
   final bool autoScanCatalog;
@@ -117,6 +122,7 @@ class ArcadeUserBoxOverlay extends StatefulWidget {
     ArcadeUserBoxTab initialTab = ArcadeUserBoxTab.character,
     VoidCallback? onStartPlay,
     void Function(SfxKind kind)? onPlaySfx,
+    ChuniAudioEngine? audioEngine,
     ArcadeTextureAtlas? atlas,
     ArcadeA000Catalog? catalog,
   }) {
@@ -145,6 +151,7 @@ class ArcadeUserBoxOverlay extends StatefulWidget {
                   selectedDifficulty: selectedDifficulty,
                   initialTab: initialTab,
                   onPlaySfx: onPlaySfx,
+                  audioEngine: audioEngine,
                   atlas: atlas,
                   catalog: catalog,
                   onSettingsChanged: (next) {
@@ -183,13 +190,11 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
   late PlayerProfile _profile;
   late ArcadeLoadoutSelection _loadout;
 
-  ArcadeAvatarCategory _activeAvatarCategory = ArcadeAvatarCategory.wear;
   int? _trophyRarityFilter;
 
   int _characterPage = 0;
   int _namePlatePage = 0;
   int _trophyPage = 0;
-  int _avatarPage = 0;
   int _stagePage = 0;
 
   final TextEditingController _searchController = TextEditingController();
@@ -200,10 +205,7 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
       const <ArcadeCharacterPortraitEntry>[];
   List<ArcadeNamePlateEntry> _namePlates = const <ArcadeNamePlateEntry>[];
   List<ArcadeTrophyEntry> _trophies = const <ArcadeTrophyEntry>[];
-  List<ArcadeAvatarAccessoryEntry> _avatarAccessories =
-      const <ArcadeAvatarAccessoryEntry>[];
   List<ArcadeStageEntry> _stages = const <ArcadeStageEntry>[];
-  List<ArcadeFrameEntry> _frames = const <ArcadeFrameEntry>[];
 
   bool _loadingCatalog = false;
   bool _trophiesLoadedFull = false;
@@ -240,10 +242,7 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
     if (oldWidget.charactersOverride != widget.charactersOverride ||
         oldWidget.namePlatesOverride != widget.namePlatesOverride ||
         oldWidget.trophiesOverride != widget.trophiesOverride ||
-        oldWidget.avatarAccessoriesOverride !=
-            widget.avatarAccessoriesOverride ||
-        oldWidget.stagesOverride != widget.stagesOverride ||
-        oldWidget.framesOverride != widget.framesOverride) {
+        oldWidget.stagesOverride != widget.stagesOverride) {
       _syncFromOverridesAndCatalog();
     }
   }
@@ -265,7 +264,6 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
         _characterPage = 0;
         _namePlatePage = 0;
         _trophyPage = 0;
-        _avatarPage = 0;
         _stagePage = 0;
       });
     }
@@ -302,16 +300,10 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
         (_catalog.trophies.isNotEmpty
             ? _catalog.trophies
             : _defaultTrophies());
-    _avatarAccessories = widget.avatarAccessoriesOverride ??
-        (_catalog.avatarAccessories.isNotEmpty
-            ? _catalog.avatarAccessories
-            : _defaultAccessories());
     _stages = widget.stagesOverride ??
         (_catalog.stages.isNotEmpty
             ? _filterUsableStages(_catalog.stages)
             : _defaultStages());
-    _frames = widget.framesOverride ??
-        (_catalog.frames.isNotEmpty ? _catalog.frames : _defaultFrames());
   }
 
   Future<void> _kickOffCatalogLoad() async {
@@ -333,25 +325,10 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
           }
         }));
       }
-      if (widget.avatarAccessoriesOverride == null &&
-          _catalog.avatarAccessories.isEmpty) {
-        futures.add(_catalog.loadAvatarAccessories().then((list) {
-          if (mounted && list.isNotEmpty) {
-            setState(() => _avatarAccessories = list);
-          }
-        }));
-      }
       if (widget.stagesOverride == null && _catalog.stages.isEmpty) {
         futures.add(_catalog.loadStages().then((list) {
           if (mounted && list.isNotEmpty) {
             setState(() => _stages = _filterUsableStages(list));
-          }
-        }));
-      }
-      if (widget.framesOverride == null && _catalog.frames.isEmpty) {
-        futures.add(_catalog.loadFrames().then((list) {
-          if (mounted && list.isNotEmpty) {
-            setState(() => _frames = list);
           }
         }));
       }
@@ -383,6 +360,7 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
 
   void _emitSettings(GameplaySettings next) {
     setState(() => _settings = next);
+    widget.audioEngine?.applySettings(next);
     widget.onSettingsChanged(next);
   }
 
@@ -396,7 +374,31 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
     widget.onLoadoutChanged?.call(next);
   }
 
-  void _sfx(SfxKind kind) => widget.onPlaySfx?.call(kind);
+  void _sfx(SfxKind kind) {
+    if (widget.onPlaySfx != null) {
+      widget.onPlaySfx!(kind);
+    } else {
+      widget.audioEngine?.triggerUiSfx(kind);
+    }
+  }
+
+  void _emitSfxVolume(double nextVol) {
+    final stepped = double.parse(nextVol.clamp(0.0, 1.0).toStringAsFixed(2));
+    final next = _settings.copyWith(sfxVolume: stepped);
+    _emitSettings(next);
+    if (widget.audioEngine != null) {
+      widget.audioEngine!.triggerSfx(SfxKind.tap);
+    } else {
+      widget.onPlaySfx?.call(SfxKind.tap);
+    }
+  }
+
+  void _emitBgmVolume(double nextVol) {
+    final stepped = double.parse(nextVol.clamp(0.0, 1.0).toStringAsFixed(2));
+    final next = _settings.copyWith(bgmVolume: stepped);
+    _emitSettings(next);
+    _sfx(SfxKind.diffSwitch);
+  }
 
   void _selectTab(ArcadeUserBoxTab tab) {
     if (_activeTab == tab) return;
@@ -441,13 +443,6 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
       rawName: rawName,
       mateRoot: _catalog.mateRoot,
     );
-  }
-
-  ArcadeFrameEntry? _currentFrameEntry() {
-    for (final f in _frames) {
-      if (f.id == _loadout.frameId) return f;
-    }
-    return _frames.isNotEmpty ? _frames.first : null;
   }
 
   @override
@@ -639,7 +634,6 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
           : _loadout.characterName,
     );
     final stageEntry = _currentStageEntry();
-    final frameEntry = _currentFrameEntry();
 
     return ArcadeSlantedPlate(
       skewOffset: compact ? 10 : 14,
@@ -663,7 +657,6 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
           const double namePlateAspect =
               ArcadeNamePlateCard.canonicalAspectRatio; // 576 / 228 (~2.526:1)
           const double stageAspect = 960.0 / 450.0; // ~2.133:1
-          const double frameAspect = 764.0 / 140.0; // ~5.457:1
 
           final colW = colConstraints.maxWidth.isFinite
               ? colConstraints.maxWidth
@@ -673,7 +666,7 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
               : 600.0;
           final gap = compact ? 6.0 : 8.0;
 
-          // Keep >= ~40% vertical height for Character Portrait + Penguin,
+          // Keep >= ~40% vertical height for centered Character Portrait showcase,
           // while preserving exact 576:228 NamePlate & 960:450 Stage ratios.
           final maxNpH = math.max(48.0, colH * 0.28);
           final npH = math.min(colW / namePlateAspect, maxNpH);
@@ -686,115 +679,52 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: <Widget>[
-              // Upper visual stage: Large Character Portrait (`*_00.dds`) + Live Penguin Avatar
+              // Upper visual stage: Centered Character Portrait Showcase (`*_00.dds`)
               Expanded(
                 child: ClipRRect(
+                  key: const Key('userbox_preview_character_stage'),
                   borderRadius: BorderRadius.circular(10),
-                  child: LayoutBuilder(
-                    builder: (context, charConstraints) {
-                      final stageH = charConstraints.maxHeight.isFinite
-                          ? charConstraints.maxHeight
-                          : 240.0;
-                      final stageW = charConstraints.maxWidth.isFinite
-                          ? charConstraints.maxWidth
-                          : colW;
-                      final penguinH = (stageH * 0.78)
-                          .clamp(76.0, compact ? 132.0 : 192.0);
-                      final penguinW = math.min(
-                        penguinH * (168.0 / 192.0),
-                        stageW * 0.42,
-                      );
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: <Widget>[
-                          // Bright X-VERSE prism backdrop behind character & penguin
-                          const CustomPaint(
-                            painter: _PreviewStagePrismPainter(),
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: <Widget>[
+                      // Bright X-VERSE prism showcase backdrop behind character
+                      const CustomPaint(
+                        painter: _PreviewStagePrismPainter(),
+                      ),
+                      // Centered Character Portrait (`A000/ddsImage/*_00.dds`, 1080x1080)
+                      Positioned.fill(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            compact ? 8 : 14,
+                            compact ? 6 : 10,
+                            compact ? 8 : 14,
+                            0,
                           ),
-                          // Character Portrait (`A000/ddsImage/*_00.dds`, 1080x1080)
-                          Positioned.fill(
-                            right: penguinW * 0.62,
-                            child: ArcadeSprite(
-                              atlas: _atlas,
-                              textureKey: charFullPath,
-                              fit: BoxFit.contain,
-                              alignment: Alignment.bottomCenter,
-                              fallback: Center(
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    ArcadeOutlinedText(
-                                      charDisplayName,
-                                      fontSize: compact ? 18 : 24,
-                                      fillColor:
-                                          ArcadeXversePalette.xverseYellow,
-                                      outlineColor: ArcadeXversePalette
-                                          .xverseNavyOutline,
-                                      outlineWidth: 4.5,
-                                      textAlign: TextAlign.center,
-                                    ),
-                                    const SizedBox(height: 4),
-                                    Text(
-                                      'ID ${_profile.characterId}',
-                                      style: const TextStyle(
-                                        color: Color(0xFF0369A1),
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w800,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                          // Live 16-layer Penguin Paper-Doll standing on right pedestal
-                          Positioned(
-                            right: 4,
-                            bottom: 4,
-                            width: penguinW,
-                            height: penguinH,
-                            child: ArcadePenguinAvatar(
-                              loadout: _loadout.avatar,
-                              atlas: _atlas,
-                              catalog: _catalog,
-                              width: penguinW,
-                              height: penguinH,
-                              animate: widget.animate,
-                              showPedestal: true,
-                            ),
-                          ),
-                          // Top-left Character + Skill info tag
-                          Positioned(
-                            left: 8,
-                            top: 8,
-                            child: ArcadeParallelogramStrip(
-                              skewOffset: 10,
-                              color: const Color(0xEEFFFFFF),
-                              borderColor:
-                                  ArcadeXversePalette.xverseNavyOutline,
-                              borderWidth: 1.6,
-                              showStripes: false,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 4,
-                              ),
+                          child: ArcadeSprite(
+                            atlas: _atlas,
+                            textureKey: charFullPath,
+                            fit: BoxFit.contain,
+                            alignment: Alignment.bottomCenter,
+                            fallback: Center(
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
                                 mainAxisSize: MainAxisSize.min,
                                 children: <Widget>[
-                                  Text(
+                                  ArcadeOutlinedText(
                                     charDisplayName,
-                                    style: TextStyle(
-                                      color: ArcadeXversePalette.xverseInk,
-                                      fontSize: compact ? 11 : 13,
-                                      fontWeight: FontWeight.w900,
-                                    ),
+                                    fontSize: compact ? 18 : 24,
+                                    fillColor:
+                                        ArcadeXversePalette.xverseYellow,
+                                    outlineColor: ArcadeXversePalette
+                                        .xverseNavyOutline,
+                                    outlineWidth: 4.5,
+                                    textAlign: TextAlign.center,
                                   ),
+                                  const SizedBox(height: 4),
                                   Text(
-                                    'SKILL: ${_profile.skillName}',
-                                    style: TextStyle(
-                                      color: const Color(0xFF0284C7),
-                                      fontSize: compact ? 9 : 11,
+                                    'ID ${_profile.characterId}',
+                                    style: const TextStyle(
+                                      color: Color(0xFF0369A1),
+                                      fontSize: 11,
                                       fontWeight: FontWeight.w800,
                                     ),
                                   ),
@@ -802,9 +732,57 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
                               ),
                             ),
                           ),
-                        ],
-                      );
-                    },
+                        ),
+                      ),
+                      // Top-left Character + Skill info tag
+                      Positioned(
+                        left: 8,
+                        top: 8,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: math.max(120.0, colW * 0.72),
+                          ),
+                          child: ArcadeParallelogramStrip(
+                            skewOffset: 10,
+                            color: const Color(0xEEFFFFFF),
+                            borderColor:
+                                ArcadeXversePalette.xverseNavyOutline,
+                            borderWidth: 1.6,
+                            showStripes: false,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 4,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Text(
+                                  charDisplayName,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: ArcadeXversePalette.xverseInk,
+                                    fontSize: compact ? 11 : 13,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                Text(
+                                  'SKILL: ${_profile.skillName}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: const Color(0xFF0284C7),
+                                    fontSize: compact ? 9 : 11,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -829,7 +807,7 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
               ),
               SizedBox(height: gap),
 
-              // Live Stage (`960x450`) & HUD Frame (`764x140`) Mini Preview Card
+              // Live Stage (`960x450`) Mini Preview Card
               Center(
                 child: SizedBox(
                   width: stgW,
@@ -860,42 +838,14 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
                               )
                             else
                               const _StageFallbackBanner(),
-                            // Selected HUD Frame overlay (`A000/frame`, 764x140, ~92% stage width)
-                            if (frameEntry != null)
-                              Positioned(
-                                left: stgW * 0.04,
-                                right: stgW * 0.04,
-                                top: math.max(4.0, stgH * 0.04),
-                                child: AspectRatio(
-                                  key: const Key('userbox_preview_frame'),
-                                  aspectRatio: frameAspect,
-                                  child: ArcadeSprite(
-                                    atlas: _atlas,
-                                    textureKey: frameEntry.imageDdsRelPath,
-                                    fit: BoxFit.contain,
-                                  ),
-                                ),
-                              ),
                             Positioned(
                               left: 6,
                               right: 6,
                               bottom: 5,
-                              child: Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: _MiniInfoBadge(
-                                      label: 'STAGE',
-                                      value: stageEntry?.name ?? 'CHUNITHM',
-                                    ),
-                                  ),
-                                  const SizedBox(width: 6),
-                                  Expanded(
-                                    child: _MiniInfoBadge(
-                                      label: 'FRAME',
-                                      value: frameEntry?.name ?? 'X-VERSE',
-                                    ),
-                                  ),
-                                ],
+                              child: _MiniInfoBadge(
+                                key: const Key('userbox_preview_stage_badge'),
+                                label: 'STAGE',
+                                value: stageEntry?.name ?? 'CHUNITHM',
                               ),
                             ),
                           ],
@@ -933,8 +883,7 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
             child: switch (_activeTab) {
               ArcadeUserBoxTab.character => _buildCharacterTab(compact),
               ArcadeUserBoxTab.nameplate => _buildNamePlateTab(compact),
-              ArcadeUserBoxTab.trophyAndAvatar =>
-                _buildTrophyAndAvatarTab(compact),
+              ArcadeUserBoxTab.trophyAndAvatar => _buildTrophyTab(compact),
               ArcadeUserBoxTab.stageAndOptions =>
                 _buildStageAndOptionsTab(compact),
             },
@@ -1211,9 +1160,8 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
     );
   }
 
-  // --- TAB 3: TROPHY (`A000/trophy`) & AVATAR (`A000/avatarAccessory` 7 slots) ---
-  Widget _buildTrophyAndAvatarTab(bool compact) {
-    // Filtered Trophies
+  // --- TAB 3: TROPHY (`A000/trophy`) ---
+  Widget _buildTrophyTab(bool compact) {
     final trophiesFiltered = _trophies.where((t) {
       if (_trophyRarityFilter != null && t.rareType != _trophyRarityFilter) {
         return false;
@@ -1225,9 +1173,11 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
       return true;
     }).toList(growable: false);
 
-    final trophyPageSize = compact ? 6 : 8;
-    final trophyTotalPages =
-        math.max(1, (trophiesFiltered.length + trophyPageSize - 1) ~/ trophyPageSize);
+    final trophyPageSize = compact ? 10 : 14;
+    final trophyTotalPages = math.max(
+      1,
+      (trophiesFiltered.length + trophyPageSize - 1) ~/ trophyPageSize,
+    );
     final safeTrophyPage = _trophyPage.clamp(0, trophyTotalPages - 1);
     final tStart = safeTrophyPage * trophyPageSize;
     final tEnd = math.min(trophiesFiltered.length, tStart + trophyPageSize);
@@ -1235,34 +1185,17 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
         ? trophiesFiltered.sublist(tStart, tEnd)
         : const <ArcadeTrophyEntry>[];
 
-    // Filtered Avatar Accessories for active slot
-    final slotItems = _avatarAccessories
-        .where((a) => a.category == _activeAvatarCategory)
-        .toList(growable: false);
-    final avatarPageSize = compact ? 6 : 8;
-    final avatarTotalPages =
-        math.max(1, (slotItems.length + avatarPageSize - 1) ~/ avatarPageSize);
-    final safeAvatarPage = _avatarPage.clamp(0, avatarTotalPages - 1);
-    final aStart = safeAvatarPage * avatarPageSize;
-    final aEnd = math.min(slotItems.length, aStart + avatarPageSize);
-    final avatarPageItems = aStart < slotItems.length
-        ? slotItems.sublist(aStart, aEnd)
-        : const <ArcadeAvatarAccessoryEntry>[];
-
-    const categories = <ArcadeAvatarCategory>[
-      ArcadeAvatarCategory.wear,
-      ArcadeAvatarCategory.head,
-      ArcadeAvatarCategory.face,
-      ArcadeAvatarCategory.skin,
-      ArcadeAvatarCategory.item,
-      ArcadeAvatarCategory.front,
-      ArcadeAvatarCategory.back,
-    ];
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        // --- TROPHY SECTION ---
+        _buildSearchAndPaginationBar(
+          hint: 'Search ${trophiesFiltered.length} trophies...',
+          page: safeTrophyPage,
+          totalPages: trophyTotalPages,
+          compact: compact,
+          onPageChanged: (p) => setState(() => _trophyPage = p),
+        ),
+        const SizedBox(height: 6),
         Row(
           children: <Widget>[
             _SectionMiniHeader(
@@ -1272,7 +1205,7 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
             const SizedBox(width: 8),
             Expanded(
               child: SizedBox(
-                height: 24,
+                height: 26,
                 child: ListView(
                   scrollDirection: Axis.horizontal,
                   children: <Widget>[
@@ -1308,22 +1241,15 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
                 ),
               ),
             ),
-            const SizedBox(width: 6),
-            _CompactPager(
-              page: safeTrophyPage,
-              totalPages: trophyTotalPages,
-              onPageChanged: (p) => setState(() => _trophyPage = p),
-            ),
           ],
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         Expanded(
-          flex: 44,
           child: GridView.builder(
             gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: 2,
-              mainAxisSpacing: 6,
-              crossAxisSpacing: 6,
+              mainAxisSpacing: 8,
+              crossAxisSpacing: 8,
               childAspectRatio: 4.5,
             ),
             itemCount: trophyPageItems.length,
@@ -1397,158 +1323,11 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
             },
           ),
         ),
-        const SizedBox(height: 8),
-
-        // --- PENGUIN AVATAR DRESS-UP SECTION ---
-        Row(
-          children: <Widget>[
-            _SectionMiniHeader(
-              title: 'PENGUIN AVATAR',
-              accent: ArcadeXversePalette.xverseCyan,
-            ),
-            const SizedBox(width: 8),
-            // Expression cycle stepper (`0..23`)
-            GestureDetector(
-              onTap: () {
-                _sfx(SfxKind.diffSwitch);
-                final nextExpr = (_loadout.avatar.expressionIndex + 1) % 24;
-                _emitLoadout(
-                  _loadout.copyWith(
-                    avatar:
-                        _loadout.avatar.copyWith(expressionIndex: nextExpr),
-                  ),
-                );
-              },
-              child: ArcadeParallelogramStrip(
-                skewOffset: 6,
-                color: ArcadeXversePalette.xverseYellow,
-                borderColor: ArcadeXversePalette.xverseNavyOutline,
-                borderWidth: 1.4,
-                showStripes: false,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                child: Text(
-                  'FACE #${_loadout.avatar.expressionIndex + 1}',
-                  style: const TextStyle(
-                    color: ArcadeXversePalette.xverseInk,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ),
-            ),
-            const Spacer(),
-            _CompactPager(
-              page: safeAvatarPage,
-              totalPages: avatarTotalPages,
-              onPageChanged: (p) => setState(() => _avatarPage = p),
-            ),
-          ],
-        ),
-        const SizedBox(height: 5),
-        // 7 Avatar Category Slot Pills (WEAR / HEAD / FACE / SKIN / ITEM / FRONT / BACK)
-        SizedBox(
-          height: 28,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            itemCount: categories.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 4),
-            itemBuilder: (context, idx) {
-              final cat = categories[idx];
-              final active = _activeAvatarCategory == cat;
-              return GestureDetector(
-                onTap: () {
-                  _sfx(SfxKind.diffSwitch);
-                  setState(() {
-                    _activeAvatarCategory = cat;
-                    _avatarPage = 0;
-                  });
-                },
-                child: ArcadeParallelogramStrip(
-                  skewOffset: 7,
-                  color: active
-                      ? ArcadeXversePalette.xverseCyan
-                      : ArcadeXversePalette.xverseOffWhite,
-                  borderColor: active
-                      ? ArcadeXversePalette.xverseNavyOutline
-                      : const Color(0xFF94A3B8),
-                  borderWidth: 1.5,
-                  showStripes: false,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 3,
-                  ),
-                  child: Center(
-                    child: Text(
-                      cat.label,
-                      style: TextStyle(
-                        color: active
-                            ? ArcadeXversePalette.xverseWhite
-                            : ArcadeXversePalette.xverseInk,
-                        fontSize: 10,
-                        fontWeight: FontWeight.w900,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 6),
-        Expanded(
-          flex: 56,
-          child: GridView.builder(
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: compact ? 3 : 4,
-              mainAxisSpacing: 6,
-              crossAxisSpacing: 6,
-              childAspectRatio: 1.0,
-            ),
-            itemCount: avatarPageItems.length,
-            itemBuilder: (context, idx) {
-              final acc = avatarPageItems[idx];
-              final equippedId =
-                  _loadout.avatar.idForCategory(_activeAvatarCategory);
-              final selected = equippedId == acc.id;
-              return GestureDetector(
-                onTap: () {
-                  _sfx(SfxKind.confirm);
-                  _emitLoadout(
-                    _loadout.copyWith(
-                      avatar: _loadout.avatar
-                          .withCategory(_activeAvatarCategory, acc.id),
-                    ),
-                  );
-                },
-                child: _CatalogThumbnailTile(
-                  selected: selected,
-                  label: acc.name,
-                  badge: acc.category.label,
-                  child: ArcadeSprite(
-                    atlas: _atlas,
-                    textureKey: acc.iconDdsRelPath,
-                    fit: BoxFit.contain,
-                    fallback: Center(
-                      child: Text(
-                        acc.category.label,
-                        style: const TextStyle(
-                          color: Color(0xFF0369A1),
-                          fontSize: 12,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
       ],
     );
   }
 
-  // --- TAB 4: STAGE, FRAME & MECHANICAL PLAY OPTIONS ---
+  // --- TAB 4: STAGE & MECHANICAL PLAY OPTIONS ---
   Widget _buildStageAndOptionsTab(bool compact) {
     final stagePageSize = compact ? 3 : 4;
     final stageTotalPages =
@@ -1632,62 +1411,48 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
             );
           },
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
 
-        // A000/frame Picker Strip
-        Row(
-          children: <Widget>[
-            _SectionMiniHeader(
-              title: 'HUD FRAME (${_frames.length})',
-              accent: ArcadeXversePalette.xverseYellow,
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: SizedBox(
-                height: 36,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _frames.length,
-                  separatorBuilder: (_, _) => const SizedBox(width: 6),
-                  itemBuilder: (context, idx) {
-                    final fr = _frames[idx];
-                    final selected = _loadout.frameId == fr.id;
-                    return GestureDetector(
-                      onTap: () {
-                        _sfx(SfxKind.diffSwitch);
-                        _emitLoadout(_loadout.copyWith(frameId: fr.id));
-                      },
-                      child: ArcadeParallelogramStrip(
-                        skewOffset: 8,
-                        color: selected
-                            ? ArcadeXversePalette.xverseYellow
-                            : ArcadeXversePalette.xverseOffWhite,
-                        borderColor: selected
-                            ? ArcadeXversePalette.xverseNavyOutline
-                            : const Color(0xFF94A3B8),
-                        borderWidth: 1.8,
-                        showStripes: false,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 4,
-                        ),
-                        child: Center(
-                          child: Text(
-                            fr.name,
-                            style: const TextStyle(
-                              color: ArcadeXversePalette.xverseInk,
-                              fontSize: 11,
-                              fontWeight: FontWeight.w900,
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          ],
+        // --- AUDIO VOLUME CONTROLS (ZERO Material Slider!) ---
+        const _SectionMiniHeader(
+          title: 'AUDIO · 音量設定',
+          accent: ArcadeXversePalette.xverseYellow,
+        ),
+        const SizedBox(height: 6),
+
+        // BGM Volume (0% – 100%, step 5%)
+        _ArcadeMechanicalStepperBar(
+          key: const Key('userbox_stepper_bgm_volume'),
+          decrementKey: const Key('userbox_bgm_vol_dec'),
+          incrementKey: const Key('userbox_bgm_vol_inc'),
+          label: 'BGM VOLUME',
+          subtitle: '背景音乐音量',
+          valueLabel: '${(_settings.bgmVolume.clamp(0.0, 1.0) * 100).round()}%',
+          normalizedValue: _settings.bgmVolume.clamp(0.0, 1.0),
+          segments: 20,
+          accentColor: ArcadeXversePalette.xverseCyan,
+          onDecrement: () => _emitBgmVolume(_settings.bgmVolume - 0.05),
+          onIncrement: () => _emitBgmVolume(_settings.bgmVolume + 0.05),
+          onSelectNormalized: (t) =>
+              _emitBgmVolume((t * 20.0).round() * 0.05),
+        ),
+        const SizedBox(height: 6),
+
+        // SFX Volume (0% – 100%, step 5%, plays tap preview chime on change)
+        _ArcadeMechanicalStepperBar(
+          key: const Key('userbox_stepper_sfx_volume'),
+          decrementKey: const Key('userbox_sfx_vol_dec'),
+          incrementKey: const Key('userbox_sfx_vol_inc'),
+          label: 'SFX VOLUME',
+          subtitle: '按键音音量',
+          valueLabel: '${(_settings.sfxVolume.clamp(0.0, 1.0) * 100).round()}%',
+          normalizedValue: _settings.sfxVolume.clamp(0.0, 1.0),
+          segments: 20,
+          accentColor: ArcadeXversePalette.xverseYellow,
+          onDecrement: () => _emitSfxVolume(_settings.sfxVolume - 0.05),
+          onIncrement: () => _emitSfxVolume(_settings.sfxVolume + 0.05),
+          onSelectNormalized: (t) =>
+              _emitSfxVolume((t * 20.0).round() * 0.05),
         ),
         const SizedBox(height: 10),
 
@@ -1700,6 +1465,9 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
 
         // 1. Note Speed (1.0 – 12.0)
         _ArcadeMechanicalStepperBar(
+          key: const Key('userbox_stepper_note_speed'),
+          decrementKey: const Key('userbox_note_speed_dec'),
+          incrementKey: const Key('userbox_note_speed_inc'),
           label: 'NOTE SPEED',
           valueLabel: _settings.noteSpeed.clamp(1.0, 12.0).toStringAsFixed(2),
           normalizedValue:
@@ -1727,6 +1495,9 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
 
         // 2. Field Wall / Shutter Cover (0% – 60%)
         _ArcadeMechanicalStepperBar(
+          key: const Key('userbox_stepper_field_wall'),
+          decrementKey: const Key('userbox_field_wall_dec'),
+          incrementKey: const Key('userbox_field_wall_inc'),
           label: 'FIELD WALL',
           valueLabel:
               '${(_settings.trackCoverRatio.clamp(0.0, 0.60) * 100).round()}%',
@@ -1962,7 +1733,7 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
         ),
         const SizedBox(height: 10),
 
-        // 6. Layout & Scale Controls (Slider Height/Width + Track Width/Height + 1:1 Sync)
+        // 6. Layout & Scale Controls (Touchpad Mode + Slider/Hidden Touchpad + Track Width/Height + 1:1 Sync)
         Row(
           children: <Widget>[
             const _SectionMiniHeader(
@@ -1977,13 +1748,18 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
                 _sfx(SfxKind.confirm);
                 _emitSettings(
                   _settings.copyWith(
-                    highwayWidthRatio: _settings.sliderWidthRatio,
+                    highwayWidthRatio: _settings.hiddenTouchpadMode
+                        ? _settings.hiddenTouchpadWidthRatio
+                        : _settings.sliderWidthRatio,
                   ),
                 );
               },
               child: ArcadeParallelogramStrip(
                 skewOffset: 7,
-                color: (_settings.highwayWidthRatio - _settings.sliderWidthRatio)
+                color: (_settings.highwayWidthRatio -
+                                (_settings.hiddenTouchpadMode
+                                    ? _settings.hiddenTouchpadWidthRatio
+                                    : _settings.sliderWidthRatio))
                             .abs() <
                         0.005
                     ? ArcadeXversePalette.xverseYellow
@@ -2010,114 +1786,336 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
         ),
         const SizedBox(height: 6),
 
-        // 6.1 Slider Height (16% – 44%, step 2%, default 28%)
-        _ArcadeMechanicalStepperBar(
-          key: const Key('userbox_stepper_slider_height'),
-          decrementKey: const Key('userbox_slider_height_dec'),
-          incrementKey: const Key('userbox_slider_height_inc'),
-          label: 'SLIDER HEIGHT',
-          subtitle: '触控板高度',
-          valueLabel: '${(_settings.sliderHeightRatio * 100).round()}%',
-          normalizedValue: ((_settings.sliderHeightRatio -
-                      ChuniLayoutMath.minSliderHeightRatio) /
-                  (ChuniLayoutMath.maxSliderHeightRatio -
-                      ChuniLayoutMath.minSliderHeightRatio))
-              .clamp(0.0, 1.0),
-          segments: 14,
-          accentColor: ArcadeXversePalette.xverseYellow,
-          onDecrement: () {
+        // 6.0 Touchpad Mode Selector: DECK (physical slider) vs HIDDEN (zero-space immersive)
+        _ArcadeOptionSegmentSelector<bool>(
+          label: 'TOUCHPAD MODE',
+          accentColor: ArcadeXversePalette.xverseCyan,
+          activeTextColor: ArcadeXversePalette.xverseWhite,
+          value: _settings.hiddenTouchpadMode,
+          options: const <(bool, String, Key)>[
+            (false, 'DECK · 实体手台', Key('userbox_touchpad_mode_deck')),
+            (true, 'HIDDEN · 隐藏触摸板', Key('userbox_touchpad_mode_hidden')),
+          ],
+          onChanged: (hidden) {
             _sfx(SfxKind.diffSwitch);
-            final next = double.parse(
-              (_settings.sliderHeightRatio - 0.02)
-                  .clamp(
-                    ChuniLayoutMath.minSliderHeightRatio,
-                    ChuniLayoutMath.maxSliderHeightRatio,
-                  )
-                  .toStringAsFixed(2),
-            );
-            _emitSettings(_settings.copyWith(sliderHeightRatio: next));
-          },
-          onIncrement: () {
-            _sfx(SfxKind.diffSwitch);
-            final next = double.parse(
-              (_settings.sliderHeightRatio + 0.02)
-                  .clamp(
-                    ChuniLayoutMath.minSliderHeightRatio,
-                    ChuniLayoutMath.maxSliderHeightRatio,
-                  )
-                  .toStringAsFixed(2),
-            );
-            _emitSettings(_settings.copyWith(sliderHeightRatio: next));
-          },
-          onSelectNormalized: (t) {
-            _sfx(SfxKind.diffSwitch);
-            final stepped = double.parse(
-              (ChuniLayoutMath.minSliderHeightRatio +
-                      (t * 14.0).round() * 0.02)
-                  .clamp(
-                    ChuniLayoutMath.minSliderHeightRatio,
-                    ChuniLayoutMath.maxSliderHeightRatio,
-                  )
-                  .toStringAsFixed(2),
-            );
-            _emitSettings(_settings.copyWith(sliderHeightRatio: stepped));
+            _emitSettings(_settings.copyWith(hiddenTouchpadMode: hidden));
           },
         ),
         const SizedBox(height: 6),
 
-        // 6.2 Slider Width (65% – 100%, step 5%, default 100%)
-        _ArcadeMechanicalStepperBar(
-          key: const Key('userbox_stepper_slider_width'),
-          decrementKey: const Key('userbox_slider_width_dec'),
-          incrementKey: const Key('userbox_slider_width_inc'),
-          label: 'SLIDER WIDTH',
-          subtitle: '触控板宽度',
-          valueLabel: '${(_settings.sliderWidthRatio * 100).round()}%',
-          normalizedValue: ((_settings.sliderWidthRatio -
-                      ChuniLayoutMath.minSliderWidthRatio) /
-                  (ChuniLayoutMath.maxSliderWidthRatio -
-                      ChuniLayoutMath.minSliderWidthRatio))
-              .clamp(0.0, 1.0),
-          segments: 7,
-          accentColor: ArcadeXversePalette.xverseGold,
-          onDecrement: () {
-            _sfx(SfxKind.diffSwitch);
-            final next = double.parse(
-              (_settings.sliderWidthRatio - 0.05)
-                  .clamp(
-                    ChuniLayoutMath.minSliderWidthRatio,
-                    ChuniLayoutMath.maxSliderWidthRatio,
-                  )
-                  .toStringAsFixed(2),
-            );
-            _emitSettings(_settings.copyWith(sliderWidthRatio: next));
-          },
-          onIncrement: () {
-            _sfx(SfxKind.diffSwitch);
-            final next = double.parse(
-              (_settings.sliderWidthRatio + 0.05)
-                  .clamp(
-                    ChuniLayoutMath.minSliderWidthRatio,
-                    ChuniLayoutMath.maxSliderWidthRatio,
-                  )
-                  .toStringAsFixed(2),
-            );
-            _emitSettings(_settings.copyWith(sliderWidthRatio: next));
-          },
-          onSelectNormalized: (t) {
-            _sfx(SfxKind.diffSwitch);
-            final stepped = double.parse(
-              (ChuniLayoutMath.minSliderWidthRatio + (t * 7.0).round() * 0.05)
-                  .clamp(
-                    ChuniLayoutMath.minSliderWidthRatio,
-                    ChuniLayoutMath.maxSliderWidthRatio,
-                  )
-                  .toStringAsFixed(2),
-            );
-            _emitSettings(_settings.copyWith(sliderWidthRatio: stepped));
-          },
-        ),
-        const SizedBox(height: 6),
+        if (_settings.hiddenTouchpadMode) ...<Widget>[
+          // 6.1H Hidden Touchpad Judge Line Bottom Ratio (6% – 35%, step 2%, default 12%)
+          _ArcadeMechanicalStepperBar(
+            key: const Key('userbox_stepper_hidden_judge_line'),
+            decrementKey: const Key('userbox_hidden_judge_line_dec'),
+            incrementKey: const Key('userbox_hidden_judge_line_inc'),
+            label: 'JUDGE LINE Y',
+            subtitle: '判定线高度',
+            valueLabel:
+                '${(_settings.hiddenTouchpadJudgeLineBottomRatio * 100).round()}%',
+            normalizedValue: ((_settings.hiddenTouchpadJudgeLineBottomRatio -
+                        ChuniLayoutMath
+                            .minHiddenTouchpadJudgeLineBottomRatio) /
+                    (ChuniLayoutMath.maxHiddenTouchpadJudgeLineBottomRatio -
+                        ChuniLayoutMath
+                            .minHiddenTouchpadJudgeLineBottomRatio))
+                .clamp(0.0, 1.0),
+            segments: 15,
+            accentColor: ArcadeXversePalette.xverseYellow,
+            onDecrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.hiddenTouchpadJudgeLineBottomRatio - 0.02)
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(
+                _settings.copyWith(hiddenTouchpadJudgeLineBottomRatio: next),
+              );
+            },
+            onIncrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.hiddenTouchpadJudgeLineBottomRatio + 0.02)
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(
+                _settings.copyWith(hiddenTouchpadJudgeLineBottomRatio: next),
+              );
+            },
+            onSelectNormalized: (t) {
+              _sfx(SfxKind.diffSwitch);
+              final stepped = double.parse(
+                (ChuniLayoutMath.minHiddenTouchpadJudgeLineBottomRatio +
+                        (t * 14.5).round() * 0.02)
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(
+                _settings.copyWith(hiddenTouchpadJudgeLineBottomRatio: stepped),
+              );
+            },
+          ),
+          const SizedBox(height: 6),
+
+          // 6.2H Hidden Touchpad Height (15% – 85%, step 5%, default 38%)
+          _ArcadeMechanicalStepperBar(
+            key: const Key('userbox_stepper_hidden_touch_height'),
+            decrementKey: const Key('userbox_hidden_touch_height_dec'),
+            incrementKey: const Key('userbox_hidden_touch_height_inc'),
+            label: 'TOUCH HEIGHT',
+            subtitle: '触控区高度',
+            valueLabel:
+                '${(_settings.hiddenTouchpadHeightRatio * 100).round()}%',
+            normalizedValue: ((_settings.hiddenTouchpadHeightRatio -
+                        ChuniLayoutMath.minHiddenTouchpadHeightRatio) /
+                    (ChuniLayoutMath.maxHiddenTouchpadHeightRatio -
+                        ChuniLayoutMath.minHiddenTouchpadHeightRatio))
+                .clamp(0.0, 1.0),
+            segments: 14,
+            accentColor: ArcadeXversePalette.xverseCyan,
+            onDecrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.hiddenTouchpadHeightRatio - 0.05).toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(hiddenTouchpadHeightRatio: next));
+            },
+            onIncrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.hiddenTouchpadHeightRatio + 0.05).toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(hiddenTouchpadHeightRatio: next));
+            },
+            onSelectNormalized: (t) {
+              _sfx(SfxKind.diffSwitch);
+              final stepped = double.parse(
+                (ChuniLayoutMath.minHiddenTouchpadHeightRatio +
+                        (t * 14.0).round() * 0.05)
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(
+                _settings.copyWith(hiddenTouchpadHeightRatio: stepped),
+              );
+            },
+          ),
+          const SizedBox(height: 6),
+
+          // 6.3H Hidden Touchpad Width (50% – 100%, step 5%, default 100%)
+          _ArcadeMechanicalStepperBar(
+            key: const Key('userbox_stepper_hidden_touch_width'),
+            decrementKey: const Key('userbox_hidden_touch_width_dec'),
+            incrementKey: const Key('userbox_hidden_touch_width_inc'),
+            label: 'TOUCH WIDTH',
+            subtitle: '触控区宽度',
+            valueLabel:
+                '${(_settings.hiddenTouchpadWidthRatio * 100).round()}%',
+            normalizedValue: ((_settings.hiddenTouchpadWidthRatio -
+                        ChuniLayoutMath.minHiddenTouchpadWidthRatio) /
+                    (ChuniLayoutMath.maxHiddenTouchpadWidthRatio -
+                        ChuniLayoutMath.minHiddenTouchpadWidthRatio))
+                .clamp(0.0, 1.0),
+            segments: 10,
+            accentColor: ArcadeXversePalette.xverseGold,
+            onDecrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.hiddenTouchpadWidthRatio - 0.05).toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(hiddenTouchpadWidthRatio: next));
+            },
+            onIncrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.hiddenTouchpadWidthRatio + 0.05).toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(hiddenTouchpadWidthRatio: next));
+            },
+            onSelectNormalized: (t) {
+              _sfx(SfxKind.diffSwitch);
+              final stepped = double.parse(
+                (ChuniLayoutMath.minHiddenTouchpadWidthRatio +
+                        (t * 10.0).round() * 0.05)
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(
+                _settings.copyWith(hiddenTouchpadWidthRatio: stepped),
+              );
+            },
+          ),
+          const SizedBox(height: 6),
+
+          // 6.4H Hidden Touchpad Bottom Offset (0% – 30%, step 2%, default 0%)
+          _ArcadeMechanicalStepperBar(
+            key: const Key('userbox_stepper_hidden_touch_bottom'),
+            decrementKey: const Key('userbox_hidden_touch_bottom_dec'),
+            incrementKey: const Key('userbox_hidden_touch_bottom_inc'),
+            label: 'TOUCH BOTTOM',
+            subtitle: '触控底边距',
+            valueLabel:
+                '${(_settings.hiddenTouchpadBottomOffsetRatio * 100).round()}%',
+            normalizedValue: ((_settings.hiddenTouchpadBottomOffsetRatio -
+                        ChuniLayoutMath.minHiddenTouchpadBottomOffsetRatio) /
+                    (ChuniLayoutMath.maxHiddenTouchpadBottomOffsetRatio -
+                        ChuniLayoutMath.minHiddenTouchpadBottomOffsetRatio))
+                .clamp(0.0, 1.0),
+            segments: 15,
+            accentColor: ArcadeXversePalette.xverseSky,
+            onDecrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.hiddenTouchpadBottomOffsetRatio - 0.02)
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(
+                _settings.copyWith(hiddenTouchpadBottomOffsetRatio: next),
+              );
+            },
+            onIncrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.hiddenTouchpadBottomOffsetRatio + 0.02)
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(
+                _settings.copyWith(hiddenTouchpadBottomOffsetRatio: next),
+              );
+            },
+            onSelectNormalized: (t) {
+              _sfx(SfxKind.diffSwitch);
+              final stepped = double.parse(
+                (ChuniLayoutMath.minHiddenTouchpadBottomOffsetRatio +
+                        (t * 15.0).round() * 0.02)
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(
+                _settings.copyWith(hiddenTouchpadBottomOffsetRatio: stepped),
+              );
+            },
+          ),
+          const SizedBox(height: 6),
+
+          // 6.5H Hidden Touchpad Subtle Gameplay Guide Toggle
+          _ArcadeMechanicalToggleRow(
+            key: const Key('userbox_toggle_hidden_touch_guide'),
+            label: 'TOUCH GUIDE · 游玩时显示范围引导线',
+            value: _settings.showHiddenTouchpadGuide,
+            activeColor: ArcadeXversePalette.xverseCyan,
+            onChanged: (v) {
+              _sfx(SfxKind.diffSwitch);
+              _emitSettings(_settings.copyWith(showHiddenTouchpadGuide: v));
+            },
+          ),
+          const SizedBox(height: 6),
+        ] else ...<Widget>[
+          // 6.1 Slider Height (16% – 44%, step 2%, default 28%)
+          _ArcadeMechanicalStepperBar(
+            key: const Key('userbox_stepper_slider_height'),
+            decrementKey: const Key('userbox_slider_height_dec'),
+            incrementKey: const Key('userbox_slider_height_inc'),
+            label: 'SLIDER HEIGHT',
+            subtitle: '触控板高度',
+            valueLabel: '${(_settings.sliderHeightRatio * 100).round()}%',
+            normalizedValue: ((_settings.sliderHeightRatio -
+                        ChuniLayoutMath.minSliderHeightRatio) /
+                    (ChuniLayoutMath.maxSliderHeightRatio -
+                        ChuniLayoutMath.minSliderHeightRatio))
+                .clamp(0.0, 1.0),
+            segments: 14,
+            accentColor: ArcadeXversePalette.xverseYellow,
+            onDecrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.sliderHeightRatio - 0.02)
+                    .clamp(
+                      ChuniLayoutMath.minSliderHeightRatio,
+                      ChuniLayoutMath.maxSliderHeightRatio,
+                    )
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(sliderHeightRatio: next));
+            },
+            onIncrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.sliderHeightRatio + 0.02)
+                    .clamp(
+                      ChuniLayoutMath.minSliderHeightRatio,
+                      ChuniLayoutMath.maxSliderHeightRatio,
+                    )
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(sliderHeightRatio: next));
+            },
+            onSelectNormalized: (t) {
+              _sfx(SfxKind.diffSwitch);
+              final stepped = double.parse(
+                (ChuniLayoutMath.minSliderHeightRatio +
+                        (t * 14.0).round() * 0.02)
+                    .clamp(
+                      ChuniLayoutMath.minSliderHeightRatio,
+                      ChuniLayoutMath.maxSliderHeightRatio,
+                    )
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(sliderHeightRatio: stepped));
+            },
+          ),
+          const SizedBox(height: 6),
+
+          // 6.2 Slider Width (65% – 100%, step 5%, default 100%)
+          _ArcadeMechanicalStepperBar(
+            key: const Key('userbox_stepper_slider_width'),
+            decrementKey: const Key('userbox_slider_width_dec'),
+            incrementKey: const Key('userbox_slider_width_inc'),
+            label: 'SLIDER WIDTH',
+            subtitle: '触控板宽度',
+            valueLabel: '${(_settings.sliderWidthRatio * 100).round()}%',
+            normalizedValue: ((_settings.sliderWidthRatio -
+                        ChuniLayoutMath.minSliderWidthRatio) /
+                    (ChuniLayoutMath.maxSliderWidthRatio -
+                        ChuniLayoutMath.minSliderWidthRatio))
+                .clamp(0.0, 1.0),
+            segments: 7,
+            accentColor: ArcadeXversePalette.xverseGold,
+            onDecrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.sliderWidthRatio - 0.05)
+                    .clamp(
+                      ChuniLayoutMath.minSliderWidthRatio,
+                      ChuniLayoutMath.maxSliderWidthRatio,
+                    )
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(sliderWidthRatio: next));
+            },
+            onIncrement: () {
+              _sfx(SfxKind.diffSwitch);
+              final next = double.parse(
+                (_settings.sliderWidthRatio + 0.05)
+                    .clamp(
+                      ChuniLayoutMath.minSliderWidthRatio,
+                      ChuniLayoutMath.maxSliderWidthRatio,
+                    )
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(sliderWidthRatio: next));
+            },
+            onSelectNormalized: (t) {
+              _sfx(SfxKind.diffSwitch);
+              final stepped = double.parse(
+                (ChuniLayoutMath.minSliderWidthRatio + (t * 7.0).round() * 0.05)
+                    .clamp(
+                      ChuniLayoutMath.minSliderWidthRatio,
+                      ChuniLayoutMath.maxSliderWidthRatio,
+                    )
+                    .toStringAsFixed(2),
+              );
+              _emitSettings(_settings.copyWith(sliderWidthRatio: stepped));
+            },
+          ),
+          const SizedBox(height: 6),
+        ],
 
         // 6.3 Upper Track Width (60% – 100%, step 5%, default 100% synced 1:1)
         _ArcadeMechanicalStepperBar(
@@ -2225,6 +2223,134 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
             );
             _emitSettings(_settings.copyWith(highwayHeightRatio: stepped));
           },
+        ),
+        const SizedBox(height: 6),
+
+        // 6.5 Highway Tilt Angle (13.0° – 36.0°, step 0.5°, default 20.5°)
+        _ArcadeMechanicalStepperBar(
+          key: const Key('userbox_stepper_highway_tilt'),
+          decrementKey: const Key('userbox_highway_tilt_dec'),
+          incrementKey: const Key('userbox_highway_tilt_inc'),
+          label: 'HIGHWAY TILT',
+          subtitle: '轨道斜度 · 20.5° 默认',
+          valueLabel: '${_settings.highwayTiltAngle.toStringAsFixed(1)}°',
+          normalizedValue: ((_settings.highwayTiltAngle -
+                      ChuniLayoutMath.minHighwayTiltAngle) /
+                  (ChuniLayoutMath.maxHighwayTiltAngle -
+                      ChuniLayoutMath.minHighwayTiltAngle))
+              .clamp(0.0, 1.0),
+          segments: 12,
+          accentColor: ArcadeXversePalette.xverseYellow,
+          onDecrement: () {
+            _sfx(SfxKind.diffSwitch);
+            final next = double.parse(
+              (_settings.highwayTiltAngle -
+                      ChuniLayoutMath.highwayTiltAngleStep)
+                  .clamp(
+                    ChuniLayoutMath.minHighwayTiltAngle,
+                    ChuniLayoutMath.maxHighwayTiltAngle,
+                  )
+                  .toStringAsFixed(1),
+            );
+            _emitSettings(_settings.copyWith(highwayTiltAngle: next));
+          },
+          onIncrement: () {
+            _sfx(SfxKind.diffSwitch);
+            final next = double.parse(
+              (_settings.highwayTiltAngle +
+                      ChuniLayoutMath.highwayTiltAngleStep)
+                  .clamp(
+                    ChuniLayoutMath.minHighwayTiltAngle,
+                    ChuniLayoutMath.maxHighwayTiltAngle,
+                  )
+                  .toStringAsFixed(1),
+            );
+            _emitSettings(_settings.copyWith(highwayTiltAngle: next));
+          },
+          onSelectNormalized: (t) {
+            _sfx(SfxKind.diffSwitch);
+            final raw = ChuniLayoutMath.minHighwayTiltAngle +
+                (t * 46.0).round() * ChuniLayoutMath.highwayTiltAngleStep;
+            final stepped = double.parse(
+              raw
+                  .clamp(
+                    ChuniLayoutMath.minHighwayTiltAngle,
+                    ChuniLayoutMath.maxHighwayTiltAngle,
+                  )
+                  .toStringAsFixed(1),
+            );
+            _emitSettings(_settings.copyWith(highwayTiltAngle: stepped));
+          },
+        ),
+        const SizedBox(height: 4),
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          children: <(double, String, Key, Color)>[
+            (
+              13.5,
+              '13.5° 低趴',
+              const Key('userbox_highway_tilt_preset_low'),
+              ArcadeXversePalette.xverseCyan,
+            ),
+            (
+              ChuniLayoutMath.authenticHighwayTiltPreset,
+              '15.8° 街机',
+              const Key('userbox_highway_tilt_reset_arcade'),
+              ArcadeXversePalette.xverseSky,
+            ),
+            (
+              ChuniLayoutMath.defaultHighwayTiltAngle,
+              '20.5° 默认',
+              const Key('userbox_highway_tilt_reset_default'),
+              ArcadeXversePalette.xverseYellow,
+            ),
+            (
+              26.0,
+              '26.0° 陡倾',
+              const Key('userbox_highway_tilt_preset_steep'),
+              ArcadeXversePalette.xverseMagenta,
+            ),
+            (
+              35.0,
+              '35.0° 俯视',
+              const Key('userbox_highway_tilt_preset_flat'),
+              const Color(0xFF8B5CF6),
+            ),
+          ].map((preset) {
+            final (angle, label, key, color) = preset;
+            final selected = (_settings.highwayTiltAngle - angle).abs() < 0.05;
+            final isLightBg = color == ArcadeXversePalette.xverseYellow;
+            return GestureDetector(
+              key: key,
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                _sfx(SfxKind.confirm);
+                _emitSettings(_settings.copyWith(highwayTiltAngle: angle));
+              },
+              child: ArcadeParallelogramStrip(
+                skewOffset: 6,
+                color: selected ? color : ArcadeXversePalette.xverseOffWhite,
+                borderColor: ArcadeXversePalette.xverseNavyOutline,
+                borderWidth: selected ? 1.8 : 1.2,
+                showStripes: false,
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    color: selected
+                        ? (isLightBg
+                            ? ArcadeXversePalette.xverseInk
+                            : ArcadeXversePalette.xverseWhite)
+                        : ArcadeXversePalette.xverseInk,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
         ),
         ],
       ),
@@ -2372,15 +2498,15 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
               child: Center(
                 child: Text(
-                  'SPEED ${_settings.noteSpeed.toStringAsFixed(2)}  •  WALL ${(_settings.trackCoverRatio * 100).round()}%  •  ${_settings.mirrorChart ? "MIRROR" : "NORMAL"}  •  ${_settings.autoPlay ? "AUTO" : (_settings.autoAir ? "AUTO AIR" : "MANUAL")}',
+                  'SPEED ${_settings.noteSpeed.toStringAsFixed(2)}  •  WALL ${(_settings.trackCoverRatio * 100).round()}%  •  ${_settings.mirrorChart ? "MIRROR" : "NORMAL"}  •  ${_settings.autoPlay ? "AUTO" : (_settings.autoAir ? "AUTO AIR" : "MANUAL")}${compact ? "" : "  •  BGM ${(_settings.bgmVolume * 100).round()}% / SFX ${(_settings.sfxVolume * 100).round()}%"}',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: ArcadeXversePalette.xverseInk,
-                    fontSize: compact ? 10 : 13,
+                    fontSize: compact ? 10 : 12.5,
                     fontWeight: FontWeight.w900,
-                    letterSpacing: 0.8,
+                    letterSpacing: 0.7,
                   ),
                 ),
               ),
@@ -2476,87 +2602,6 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
         ),
       ];
 
-  static List<ArcadeAvatarAccessoryEntry> _defaultAccessories() =>
-      const <ArcadeAvatarAccessoryEntry>[
-        ArcadeAvatarAccessoryEntry(
-          id: ArcadeAvatarLoadout.defaultWearId,
-          folderName: 'avatarAccessory01100001',
-          name: 'NORMAL WEAR',
-          categoryId: 1,
-          iconDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01100001/CHU_UI_Avatar_Icon_01100001.dds',
-          textureDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01100001/CHU_UI_Avatar_Tex_01100001.dds',
-          defaultHave: true,
-        ),
-        ArcadeAvatarAccessoryEntry(
-          id: ArcadeAvatarLoadout.defaultHeadId,
-          folderName: 'avatarAccessory01200001',
-          name: 'NORMAL HEAD',
-          categoryId: 2,
-          iconDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01200001/CHU_UI_Avatar_Icon_01200001.dds',
-          textureDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01200001/CHU_UI_Avatar_Tex_01200001.dds',
-          defaultHave: true,
-        ),
-        ArcadeAvatarAccessoryEntry(
-          id: ArcadeAvatarLoadout.defaultFaceId,
-          folderName: 'avatarAccessory01300001',
-          name: 'NORMAL FACE',
-          categoryId: 3,
-          iconDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01300001/CHU_UI_Avatar_Icon_01300001.dds',
-          textureDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01300001/CHU_UI_Avatar_Tex_01300001.dds',
-          defaultHave: true,
-        ),
-        ArcadeAvatarAccessoryEntry(
-          id: ArcadeAvatarLoadout.defaultSkinId,
-          folderName: 'avatarAccessory01400001',
-          name: 'NORMAL SKIN',
-          categoryId: 4,
-          iconDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01400001/CHU_UI_Avatar_Icon_01400001.dds',
-          textureDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01400001/CHU_UI_Avatar_Tex_01400001.dds',
-          defaultHave: true,
-        ),
-        ArcadeAvatarAccessoryEntry(
-          id: ArcadeAvatarLoadout.defaultItemId,
-          folderName: 'avatarAccessory01500001',
-          name: 'NORMAL ITEM',
-          categoryId: 5,
-          iconDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01500001/CHU_UI_Avatar_Icon_01500001.dds',
-          textureDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01500001/CHU_UI_Avatar_Tex_01500001.dds',
-          defaultHave: true,
-        ),
-        ArcadeAvatarAccessoryEntry(
-          id: ArcadeAvatarLoadout.defaultFrontId,
-          folderName: 'avatarAccessory01600001',
-          name: 'NORMAL FRONT',
-          categoryId: 6,
-          iconDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01600001/CHU_UI_Avatar_Icon_01600001.dds',
-          textureDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01600001/CHU_UI_Avatar_Tex_01600001.dds',
-          defaultHave: true,
-        ),
-        ArcadeAvatarAccessoryEntry(
-          id: ArcadeAvatarLoadout.defaultBackId,
-          folderName: 'avatarAccessory01700001',
-          name: 'NORMAL BACK',
-          categoryId: 7,
-          iconDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01700001/CHU_UI_Avatar_Icon_01700001.dds',
-          textureDdsRelPath:
-              'data/A000/avatarAccessory/avatarAccessory01700001/CHU_UI_Avatar_Tex_01700001.dds',
-          defaultHave: true,
-        ),
-      ];
-
   static List<ArcadeStageEntry> _defaultStages() => const <ArcadeStageEntry>[
         ArcadeStageEntry(
           id: 11,
@@ -2569,23 +2614,6 @@ class _ArcadeUserBoxOverlayState extends State<ArcadeUserBoxOverlay> {
           folderName: 'stage024201',
           name: 'Diverse System',
           imageDdsRelPath: 'data/A000/stage/stage024201/CHU_UI_Stage_24201.dds',
-        ),
-      ];
-
-  static List<ArcadeFrameEntry> _defaultFrames() => const <ArcadeFrameEntry>[
-        ArcadeFrameEntry(
-          id: 4,
-          folderName: 'frame00000004',
-          name: 'VERSE',
-          imageDdsRelPath: ArcadeAtlasPresets.defaultFrameVrs,
-          defaultHave: true,
-        ),
-        ArcadeFrameEntry(
-          id: 5,
-          folderName: 'frame00000005',
-          name: 'X-VERSE',
-          imageDdsRelPath: ArcadeAtlasPresets.defaultFrameMat,
-          defaultHave: true,
         ),
       ];
 }
@@ -2660,14 +2688,23 @@ class _PreviewStagePrismPainter extends CustomPainter {
           ],
         ).createShader(rect),
     );
-    // Crisp prism sunburst circle
+    // Centered prism sunburst rings behind the character showcase portrait
+    final center = Offset(size.width * 0.50, size.height * 0.48);
     canvas.drawCircle(
-      Offset(size.width * 0.38, size.height * 0.45),
-      size.shortestSide * 0.42,
+      center,
+      size.shortestSide * 0.44,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..color = ArcadeXversePalette.xverseCyan.withValues(alpha: 0.35),
+        ..strokeWidth = 3.0
+        ..color = ArcadeXversePalette.xverseCyan.withValues(alpha: 0.36),
+    );
+    canvas.drawCircle(
+      center,
+      size.shortestSide * 0.33,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.8
+        ..color = ArcadeXversePalette.xverseYellow.withValues(alpha: 0.52),
     );
   }
 
@@ -2843,7 +2880,7 @@ class _DefaultNormalPlatePainter extends CustomPainter {
 }
 
 class _MiniInfoBadge extends StatelessWidget {
-  const _MiniInfoBadge({required this.label, required this.value});
+  const _MiniInfoBadge({super.key, required this.label, required this.value});
 
   final String label;
   final String value;
@@ -2904,10 +2941,11 @@ class _ArcadeSlantedTabButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
+      key: Key('userbox_tab_${tab.name}'),
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: ArcadeSlantedPlate(
-        skewOffset: compact ? 8 : 12,
+        skewOffset: compact ? 8 : 11,
         chamfer: 5,
         gradient: selected
             ? const LinearGradient(
@@ -2935,7 +2973,7 @@ class _ArcadeSlantedTabButton extends StatelessWidget {
         accentWidth: 4.5,
         borderWidth: selected ? 2.4 : 1.6,
         padding: EdgeInsets.symmetric(
-          horizontal: compact ? 6 : 10,
+          horizontal: compact ? 6 : 8,
           vertical: compact ? 5 : 7,
         ),
         shadowColor: selected
@@ -2944,29 +2982,38 @@ class _ArcadeSlantedTabButton extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            Text(
-              tab.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: ArcadeXversePalette.xverseInk,
-                fontSize: compact ? 9.5 : 12.0,
-                fontWeight: FontWeight.w900,
-                letterSpacing: 0.5,
+            FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.center,
+              child: Text(
+                tab.title,
+                maxLines: 1,
+                softWrap: false,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: ArcadeXversePalette.xverseInk,
+                  fontSize: compact ? 10.5 : 11.5,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 0.4,
+                ),
               ),
             ),
             if (!compact)
-              Text(
-                tab.subtitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: selected
-                      ? const Color(0xFF1E3A5F)
-                      : const Color(0xFF64748B),
-                  fontSize: 9.0,
-                  fontWeight: FontWeight.w800,
+              FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.center,
+                child: Text(
+                  tab.subtitle,
+                  maxLines: 1,
+                  softWrap: false,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    color: selected
+                        ? const Color(0xFF1E3A5F)
+                        : const Color(0xFF64748B),
+                    fontSize: 8.8,
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
           ],

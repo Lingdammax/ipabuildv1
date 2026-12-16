@@ -151,6 +151,45 @@ fn generate_progressive_judge_ticks(
     ticks_ms
 }
 
+/// Generates strictly interior `[AIRHOLD]` presence judge ticks in `(start_tick, end_tick)`
+/// (no judge unit at `start_tick` where the player's hand is on the ground slider hitting
+/// the parent note, and excluding segment endpoint ticks where an `AirAction` joint/tail sits).
+fn generate_air_hold_interior_ticks(
+    timeline: &Timeline,
+    start_tick: i64,
+    end_tick: i64,
+    progjudge_bpm: f64,
+    progjudge_aer: f64,
+    excluded_ticks: &[i64],
+    offset_ms: f64,
+) -> Vec<f64> {
+    let mut ticks_ms = Vec::new();
+    if end_tick <= start_tick {
+        return ticks_ms;
+    }
+
+    let mut cur = start_tick;
+    let mut guard = 0usize;
+    const MAX_TICKS_PER_NOTE: usize = 65_536;
+
+    while guard < MAX_TICKS_PER_NOTE {
+        guard += 1;
+        let bpm = timeline.bpm_at_tick(cur);
+        let step =
+            compute_progjudge_step_ticks(bpm, progjudge_bpm, progjudge_aer, timeline.resolution);
+        let next = cur.saturating_add(step);
+        if next >= end_tick {
+            break;
+        }
+        if !excluded_ticks.contains(&next) {
+            ticks_ms.push(timeline.abs_tick_to_time_ms(next) + offset_ms);
+        }
+        cur = next;
+    }
+
+    ticks_ms
+}
+
 /// Generates Air-Crush (`ALD`) judge ticks based on its `density` interval.
 /// `density == 0` is decorative / visual-only in CHUNITHM (0 judge ticks).
 fn generate_air_crush_judge_ticks(
@@ -377,7 +416,11 @@ pub fn compile_raw_chart(
     // Collect `(abs_tick, lane, width)` of Air* and Flick children that can attach to a Slide tail
     // (per specs/c2s_judge_math.md §2.2: Slide suppresses its tail tick if an AIR* or FLK attaches
     // at `t == end_tick` on overlapping lanes).
+    // Also collect `(abs_tick, lane, width)` of explicit AIR*, explicit AAC, and playable ALD
+    // (`density > 0`) that suppress an AirHold (`AHD`/`AHX`/`ASD`/`ASC`) segment tail `AirAction`
+    // (per P1-8 verified on 0003_00.c2s, 0428_04.c2s, 8206_05.c2s).
     let mut slide_tail_children: HashMap<i64, Vec<(i32, i32)>> = HashMap::new();
+    let mut air_hold_tail_suppressors: HashMap<i64, Vec<(i32, i32)>> = HashMap::new();
     for (abs_tick, n) in &resolved_notes {
         let is_air_or_flick = matches!(
             n.op,
@@ -395,6 +438,24 @@ pub fn compile_raw_chart(
         );
         if is_air_or_flick {
             slide_tail_children
+                .entry(*abs_tick)
+                .or_default()
+                .push((n.lane, n.width));
+        }
+
+        let suppresses_air_hold_tail = matches!(
+            n.op,
+            RawNoteOp::AirUp
+                | RawNoteOp::AirDown
+                | RawNoteOp::AirUpLeft
+                | RawNoteOp::AirUpRight
+                | RawNoteOp::AirDownLeft
+                | RawNoteOp::AirDownRight
+                | RawNoteOp::AirAction
+        ) || (matches!(n.op, RawNoteOp::AirCrush)
+            && n.air_crush_density.unwrap_or(0) > 0);
+        if suppresses_air_hold_tail {
+            air_hold_tail_suppressors
                 .entry(*abs_tick)
                 .or_default()
                 .push((n.lane, n.width));
@@ -547,10 +608,14 @@ pub fn compile_raw_chart(
                     });
                 }
             }
-            RawNoteOp::AirSlideStraight | RawNoteOp::AirSlideCurve => {
+            RawNoteOp::AirHold
+            | RawNoteOp::AirHoldEx
+            | RawNoteOp::AirSlideStraight
+            | RawNoteOp::AirSlideCurve => {
                 let end_tick = abs_tick.saturating_add(n.duration_ticks);
                 let is_curve = matches!(n.op, RawNoteOp::AirSlideCurve);
-                let seg = ChainSegment {
+                let is_ahd = matches!(n.op, RawNoteOp::AirHold | RawNoteOp::AirHoldEx);
+                let mut seg = ChainSegment {
                     start_tick: abs_tick,
                     end_tick,
                     start_lane: n.lane as f64,
@@ -568,17 +633,21 @@ pub fn compile_raw_chart(
                             && c.end_tick == abs_tick
                             && c.end_lane == n.lane
                             && c.end_width == n.width
-                            && (c.end_height - n.start_height).abs() < 0.05
+                            && (is_ahd || (c.end_height - n.start_height).abs() < 0.05)
                     })
                 } else {
                     None
                 };
 
                 if let Some(chain) = attached {
+                    if is_ahd {
+                        seg.start_height = chain.end_height;
+                        seg.end_height = chain.end_height;
+                    }
                     chain.end_tick = end_tick;
                     chain.end_lane = n.end_lane;
                     chain.end_width = n.end_width;
-                    chain.end_height = n.end_height;
+                    chain.end_height = seg.end_height;
                     chain.segments.push(seg);
                 } else {
                     air_slide_chains.push(PendingChain {
@@ -606,8 +675,6 @@ pub fn compile_raw_chart(
             | RawNoteOp::AirUpRight
             | RawNoteOp::AirDownLeft
             | RawNoteOp::AirDownRight
-            | RawNoteOp::AirHold
-            | RawNoteOp::AirHoldEx
             | RawNoteOp::AirCrush
             | RawNoteOp::AirAction => {
                 air_attachments.push((abs_tick, n));
@@ -699,18 +766,24 @@ pub fn compile_raw_chart(
         }
     };
 
-    // Materialize Air-Slide chains (`ASC`/`ASD`).
+    // Materialize chained Air-Hold / Air-Slide chains (`AHD`/`AHX`/`ASD`/`ASC`).
+    // Per P1-8: no judge unit at `start_tick`; interior `[AIRHOLD]` presence ticks strictly in
+    // `(start_tick, end_tick)` excluding segment endpoints, plus a purple `AirAction` (`AAC`)
+    // check at every segment's `end_tick` (unless suppressed by an explicit `AIR*`, explicit
+    // `AAC`, or playable `ALD` overlapping at that endpoint).
     let mut air_notes: Vec<(Option<usize>, NoteEvent)> = Vec::new();
+    let res_i64 = timeline.resolution.max(1);
     for chain in air_slide_chains {
         let time_ms = timeline.abs_tick_to_time_ms(chain.start_tick) + opts.offset_ms;
         let end_time_ms = timeline.abs_tick_to_time_ms(chain.end_tick) + opts.offset_ms;
-        let judge_ticks_ms = generate_progressive_judge_ticks(
+        let seg_end_ticks: Vec<i64> = chain.segments.iter().map(|s| s.end_tick).collect();
+        let judge_ticks_ms = generate_air_hold_interior_ticks(
             &timeline,
             chain.start_tick,
             chain.end_tick,
             progjudge_bpm,
             progjudge_aer,
-            false,
+            &seg_end_ticks,
             opts.offset_ms,
         );
         let path = build_chain_path(&timeline, &chain.segments, opts.curve_subdivisions, opts.offset_ms);
@@ -740,6 +813,49 @@ pub fn compile_raw_chart(
                 parent_id: None,
             },
         ));
+
+        for seg in &chain.segments {
+            if seg.end_tick <= seg.start_tick {
+                continue;
+            }
+            let seg_lane = seg.end_lane.round() as i32;
+            let seg_width = seg.end_width.round().max(1.0) as i32;
+            let is_suppressed = air_hold_tail_suppressors
+                .get(&seg.end_tick)
+                .map(|children| {
+                    let s0 = seg_lane;
+                    let s1 = seg_lane + seg_width;
+                    children.iter().any(|&(cl, cw)| {
+                        let c0 = cl;
+                        let c1 = cl + cw;
+                        c0 < s1 && s0 < c1
+                    })
+                })
+                .unwrap_or(false);
+            if !is_suppressed {
+                let seg_end_ms = timeline.abs_tick_to_time_ms(seg.end_tick) + opts.offset_ms;
+                air_notes.push((
+                    None,
+                    NoteEvent {
+                        id: 0,
+                        kind: NoteKind::AirAction,
+                        measure: (seg.end_tick / res_i64) as i32,
+                        tick: (seg.end_tick % res_i64) as i32,
+                        abs_tick: seg.end_tick,
+                        time_ms: seg_end_ms,
+                        end_abs_tick: seg.end_tick,
+                        end_time_ms: seg_end_ms,
+                        lane: seg_lane,
+                        width: seg_width,
+                        height: seg.end_height,
+                        raw_opcode: "AAC".to_string(),
+                        judge_ticks_ms: vec![seg_end_ms],
+                        path: Vec::new(),
+                        parent_id: None,
+                    },
+                ));
+            }
+        }
     }
 
     // Materialize standalone Air / AirHold / AirCrush / AirAction notes.
@@ -779,58 +895,6 @@ pub fn compile_raw_chart(
                         raw_opcode: n.raw_opcode.clone(),
                         judge_ticks_ms: vec![time_ms],
                         path: Vec::new(),
-                        parent_id: None,
-                    },
-                ));
-            }
-            RawNoteOp::AirHold | RawNoteOp::AirHoldEx => {
-                let end_tick = abs_tick.saturating_add(n.duration_ticks);
-                let end_time_ms = timeline.abs_tick_to_time_ms(end_tick) + opts.offset_ms;
-                let judge_ticks_ms = generate_progressive_judge_ticks(
-                    &timeline,
-                    abs_tick,
-                    end_tick,
-                    progjudge_bpm,
-                    progjudge_aer,
-                    false,
-                    opts.offset_ms,
-                );
-                let path = vec![
-                    PathControlPoint {
-                        abs_tick,
-                        time_ms,
-                        lane: n.lane as f64,
-                        width: n.width as f64,
-                        is_curve: false,
-                        height: n.start_height,
-                    },
-                    PathControlPoint {
-                        abs_tick: end_tick,
-                        time_ms: end_time_ms,
-                        lane: n.lane as f64,
-                        width: n.width as f64,
-                        is_curve: false,
-                        height: n.end_height,
-                    },
-                ];
-                let parent_idx = find_parent_idx(abs_tick, n.lane, n.width, &n.parent_type);
-                air_notes.push((
-                    parent_idx,
-                    NoteEvent {
-                        id: 0,
-                        kind: NoteKind::AirHold,
-                        measure: n.measure,
-                        tick: n.tick,
-                        abs_tick,
-                        time_ms,
-                        end_abs_tick: end_tick,
-                        end_time_ms,
-                        lane: n.lane,
-                        width: n.width,
-                        height: n.start_height,
-                        raw_opcode: n.raw_opcode.clone(),
-                        judge_ticks_ms,
-                        path,
                         parent_id: None,
                     },
                 ));

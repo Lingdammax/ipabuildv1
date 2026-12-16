@@ -768,33 +768,42 @@ class _CenterMusicboxCard extends StatelessWidget {
                     // Top header bar: Difficulty pill + Genre tag + BPM bitmap
                     Row(
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 7,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            gradient: diffStyle.buildGradient(),
-                            borderRadius: BorderRadius.circular(4),
-                            border: Border.all(
-                              color: ArcadeXversePalette.xverseWhite,
-                              width: 1.2,
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: w * 0.36),
+                          child: Container(
+                            key: const Key('center_card_diff_pill'),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2,
                             ),
-                          ),
-                          child: Text(
-                            diffStyle.fullLabel,
-                            style: TextStyle(
-                              fontSize: compact ? 8.5 : 10,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 0.5,
-                              color: diffStyle.textOnFill,
+                            decoration: BoxDecoration(
+                              gradient: diffStyle.buildGradient(),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: ArcadeXversePalette.xverseWhite,
+                                width: 1.2,
+                              ),
+                            ),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                diffStyle.fullLabel,
+                                maxLines: 1,
+                                style: TextStyle(
+                                  fontSize: compact ? 8.5 : 10,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.5,
+                                  color: diffStyle.textOnFill,
+                                ),
+                              ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 5),
+                        SizedBox(width: compact ? 4 : 5),
                         Expanded(
                           child: Text(
                             song.genre,
+                            key: const Key('center_card_genre_label'),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
@@ -812,42 +821,61 @@ class _CenterMusicboxCard extends StatelessWidget {
                             ),
                           ),
                         ),
-                        // BPM readout (with bitmap digits from CHU_UI_Select_musicbox_00.dds)
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 5,
-                            vertical: 1.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: ArcadeXversePalette.xverseWhite
-                                .withValues(alpha: 0.90),
-                            borderRadius: BorderRadius.circular(4),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Text(
-                                'BPM ',
-                                style: TextStyle(
-                                  fontSize: 8,
-                                  fontWeight: FontWeight.w900,
-                                  color: Color(0xFF475569),
-                                ),
+                        SizedBox(width: compact ? 4 : 6),
+                        // BPM readout (pixel-verified bitmap digits from CHU_UI_Select_musicbox_00.dds)
+                        ConstrainedBox(
+                          constraints: BoxConstraints(maxWidth: w * 0.42),
+                          child: Container(
+                            key: const Key('center_card_bpm_pill'),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: compact ? 5 : 7,
+                              vertical: compact ? 1.5 : 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: ArcadeXversePalette.xverseWhite
+                                  .withValues(alpha: 0.94),
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: ArcadeXversePalette.xverseNavyOutline
+                                    .withValues(alpha: 0.22),
+                                width: 1.0,
                               ),
-                              ArcadeBitmapNumberText(
-                                value: bpmVal,
-                                fontSpec: SongSelectArcadeSprites
-                                    .musicboxBpmFontSpec,
-                                atlas: atlas,
-                                textureKey:
-                                    SongSelectArcadeSprites.selectMusicBox,
-                                digitHeight: 11,
-                                tintColor: ArcadeXversePalette.xverseInk,
-                                fallbackColor: ArcadeXversePalette.xverseInk,
-                                fallbackOutlineColor:
-                                    ArcadeXversePalette.xverseWhite,
+                            ),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              alignment: Alignment.centerRight,
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    'BPM',
+                                    style: TextStyle(
+                                      fontSize: compact ? 7.5 : 8.5,
+                                      fontWeight: FontWeight.w900,
+                                      letterSpacing: 0.3,
+                                      color: const Color(0xFF475569),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 3),
+                                  ArcadeBitmapNumberText(
+                                    key: const Key('center_card_bpm_digits'),
+                                    value: bpmVal,
+                                    fontSpec: SongSelectArcadeSprites
+                                        .musicboxBpmFontSpec,
+                                    atlas: atlas,
+                                    textureKey:
+                                        SongSelectArcadeSprites.selectMusicBox,
+                                    digitHeight: compact ? 10.5 : 12.0,
+                                    tintColor: ArcadeXversePalette.xverseInk,
+                                    fallbackColor:
+                                        ArcadeXversePalette.xverseInk,
+                                    fallbackOutlineColor:
+                                        ArcadeXversePalette.xverseWhite,
+                                  ),
+                                ],
                               ),
-                            ],
+                            ),
                           ),
                         ),
                       ],
@@ -1366,16 +1394,19 @@ class _FlankingMusicboxCard extends StatelessWidget {
                             ),
                           ),
                           const SizedBox(height: 2),
-                          Text(
-                            'BPM $bpmVal',
-                            maxLines: 1,
-                            style: const TextStyle(
-                              fontSize: 9.0,
-                              fontWeight: FontWeight.w800,
-                              color: Color(0xFF475569),
-                              fontFeatures: <FontFeature>[
-                                FontFeature.tabularFigures(),
-                              ],
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'BPM $bpmVal',
+                              maxLines: 1,
+                              style: const TextStyle(
+                                fontSize: 9.0,
+                                fontWeight: FontWeight.w800,
+                                color: Color(0xFF475569),
+                                fontFeatures: <FontFeature>[
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                             ),
                           ),
                         ],

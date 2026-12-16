@@ -109,33 +109,43 @@ impl ParsedJudgeTimingIni {
         Some((in_ms, out_ms, ng_ms))
     }
 
-    /// Convert parsed INI into the standard `JudgeConfig` (defaults to `HARD`
-    /// profile for Expert/Master/Ultima, falling back to `EASY` if absent).
+    /// Convert parsed INI into the standard authentic arcade `JudgeConfig`.
+    ///
+    /// In CHUNITHM X-VERSE, `[TAP.EASY]` (`±33.33 / ±66.67 / ±100.0 ms`) and `[EXT.EASY]`
+    /// (`±100.0 ms`) apply identically across all difficulties (`BASIC`..`ULTIMA`) unless
+    /// an explicit Hard timing profile is requested via `to_judge_config_with_hard_profile(true)`.
     pub fn to_judge_config(&self) -> JudgeConfig {
-        self.to_judge_config_for_difficulty(3)
+        self.to_judge_config_with_hard_profile(false)
     }
 
-    /// Convert parsed INI into a `JudgeConfig` tailored to `diff_idx`
-    /// (`0..=1` Basic/Advanced -> `*.EASY`, `2..=5` Expert+ -> `*.HARD`).
-    pub fn to_judge_config_for_difficulty(&self, diff_idx: i32) -> JudgeConfig {
+    /// Convert parsed INI into a `JudgeConfig` for `diff_idx`.
+    ///
+    /// Per authentic CHUNITHM v2.50 rules (audit `P0-2`), all difficulties default to
+    /// `[TAP.EASY]` / `[EXT.EASY]` (`±100.0 ms` ATK) rather than `[TAP.HARD]` (`±83.33 ms`).
+    pub fn to_judge_config_for_difficulty(&self, _diff_idx: i32) -> JudgeConfig {
+        self.to_judge_config_with_hard_profile(false)
+    }
+
+    /// Convert parsed INI into a `JudgeConfig`, optionally selecting the strict
+    /// `[TAP.HARD]` / `[EXT.HARD]` (`±83.33 ms`) timing profile when `use_hard_profile` is true.
+    pub fn to_judge_config_with_hard_profile(&self, use_hard_profile: bool) -> JudgeConfig {
         let mut cfg = JudgeConfig::default();
-        let use_easy = (0..=1).contains(&diff_idx);
 
         // 1. TAP
-        let tap_sec = if use_easy {
-            self.first_section(&["TAP.EASY", "TAP.HARD", "TAP"])
-        } else {
+        let tap_sec = if use_hard_profile {
             self.first_section(&["TAP.HARD", "TAP.EASY", "TAP"])
+        } else {
+            self.first_section(&["TAP.EASY", "TAP.HARD", "TAP"])
         };
         if let Some(sec) = tap_sec {
             cfg.tap = extract_symmetric_window(sec, &cfg.tap);
         }
 
         // 2. EX TAP
-        let ext_sec = if use_easy {
-            self.first_section(&["EXT.EASY", "EXT.HARD", "EXT"])
-        } else {
+        let ext_sec = if use_hard_profile {
             self.first_section(&["EXT.HARD", "EXT.EASY", "EXT"])
+        } else {
+            self.first_section(&["EXT.EASY", "EXT.HARD", "EXT"])
         };
         if let Some(sec) = ext_sec {
             cfg.ex_tap = extract_symmetric_window(sec, &cfg.ex_tap);
@@ -146,7 +156,7 @@ impl ParsedJudgeTimingIni {
             cfg.flick = extract_symmetric_window(sec, &cfg.flick);
         }
 
-        // 4. HOLD (KEEP)
+        // 4. HOLD & SLIDE sustain ticks ([KEEP]: 50 / 100 / 150 ms)
         if let Some(sec) = self.section("KEEP") {
             let jcr = sec
                 .get("KEEP_JCR")
@@ -157,23 +167,19 @@ impl ParsedJudgeTimingIni {
             let jcr_ms = jcr.unwrap_or(cfg.hold.justice_critical);
             let jus_ms = jus.unwrap_or(jcr_ms.max(cfg.hold.justice)).max(jcr_ms);
             let atk_ms = atk.unwrap_or(jus_ms.max(cfg.hold.attack)).max(jus_ms);
-            cfg.hold = JudgeWindowMs {
+            let keep_win = JudgeWindowMs {
                 justice_critical: jcr_ms,
                 justice: jus_ms,
                 attack: atk_ms,
                 miss: atk_ms,
             };
-        }
-
-        // 5. SLIDE (SLIDE.04 / SLIDE.16 .. SLIDE.01)
-        let slide_sec = self.first_section(&[
+            cfg.hold = keep_win.clone();
+            cfg.slide = keep_win;
+        } else if let Some(sec) = self.first_section(&[
             "SLIDE.04", "SLIDE.08", "SLIDE.16", "SLIDE.01", "SLIDE",
-        ]);
-        if let Some(sec) = slide_sec {
-            let area = max_abs_opt(sec.get("AREA_FAST"), sec.get("AREA_LATE"))
-                .map(frames_to_ms);
-            let trig = max_abs_opt(sec.get("TRIG_FAST"), sec.get("TRIG_LATE"))
-                .map(frames_to_ms);
+        ]) {
+            let area = max_abs_opt(sec.get("AREA_FAST"), sec.get("AREA_LATE")).map(frames_to_ms);
+            let trig = max_abs_opt(sec.get("TRIG_FAST"), sec.get("TRIG_LATE")).map(frames_to_ms);
             if let (Some(a), Some(t)) = (area, trig) {
                 let jcr = a.min(t);
                 let atk = a.max(t);
@@ -187,7 +193,7 @@ impl ParsedJudgeTimingIni {
             }
         }
 
-        // 6. AIR (prefer symmetric AIR.TAPDOWN / AIR.KEEPDOWN, fallback to AIR.TAPUP)
+        // 5. AIR (prefer symmetric AIR.TAPDOWN / AIR.KEEPDOWN, fallback to AIR.TAPUP)
         if let Some(sec) = self.first_section(&[
             "AIR.TAPDOWN",
             "AIR.KEEPDOWN",
@@ -197,31 +203,56 @@ impl ParsedJudgeTimingIni {
             cfg.air = extract_symmetric_window(sec, &cfg.air);
         }
 
-        // 7. AIR ACTION
+        // 6. AIR ACTION ([AIR.ACTION]: ±100 / ±183.33 / ±266.67 ms)
         if let Some(sec) = self.first_section(&["AIR.ACTION", "AIR.LADDER"]) {
             cfg.air_action = extract_symmetric_window(sec, &cfg.air_action);
         }
 
-        // 8. MINE (merged from both [MINE] sections: IN/OUT/NG has real timing frames)
+        // 7. AIR HOLD ([AIRHOLD]: 200 / 400 / 600 ms)
+        if let Some(sec) = self.section("AIRHOLD") {
+            let jcr = sec
+                .get("KEEP_JCR")
+                .or_else(|| sec.get("KEEP_JHV"))
+                .map(|v| frames_to_ms(*v));
+            let jus = sec.get("KEEP_JUS").map(|v| frames_to_ms(*v));
+            let atk = sec.get("KEEP_ATK").map(|v| frames_to_ms(*v));
+            let jcr_ms = jcr.unwrap_or(cfg.air_hold.justice_critical);
+            let jus_ms = jus.unwrap_or(jcr_ms.max(cfg.air_hold.justice)).max(jcr_ms);
+            let atk_ms = atk.unwrap_or(jus_ms.max(cfg.air_hold.attack)).max(jus_ms);
+            cfg.air_hold = JudgeWindowMs {
+                justice_critical: jcr_ms,
+                justice: jus_ms,
+                attack: atk_ms,
+                miss: atk_ms,
+            };
+        }
+
+        // 8. AIR CRUSH ([AIR.LADDER]: ±266.667 ms, JCR or MISS only)
+        if let Some(sec) = self.section("AIR.LADDER") {
+            cfg.air_crush = extract_symmetric_window(sec, &cfg.air_crush);
+        }
+
+        // 9. MINE (merged from both [MINE] sections: IN = -2.1f (-35ms), OUT = +1.0f (+16.667ms))
         if let Some(sec) = self.section("MINE") {
-            let from_in_out_ng = [sec.get("IN"), sec.get("OUT"), sec.get("NG")]
-                .into_iter()
-                .flatten()
-                .map(|v| v.abs())
-                .fold(0.0_f64, f64::max);
-            if from_in_out_ng > 0.0 {
-                let w = frames_to_ms(from_in_out_ng);
-                cfg.mine = JudgeWindowMs {
-                    justice_critical: w,
-                    justice: w,
-                    attack: w,
-                    miss: w,
-                };
-            } else {
-                let from_fl = max_abs_opt(sec.get("FAST_MIS"), sec.get("LATE_MIS"))
-                    .unwrap_or(0.0);
-                if from_fl > 0.0 {
-                    let w = frames_to_ms(from_fl);
+            let in_ms = sec
+                .get("IN")
+                .or_else(|| sec.get("NG"))
+                .map(|v| frames_to_ms(*v))
+                .filter(|v| *v > 0.0);
+            let out_ms = sec
+                .get("OUT")
+                .map(|v| frames_to_ms(*v))
+                .filter(|v| *v > 0.0);
+            match (in_ms, out_ms) {
+                (Some(early), Some(late)) => {
+                    cfg.mine = JudgeWindowMs {
+                        justice_critical: early,
+                        justice: early,
+                        attack: early,
+                        miss: late,
+                    };
+                }
+                (Some(w), None) | (None, Some(w)) => {
                     cfg.mine = JudgeWindowMs {
                         justice_critical: w,
                         justice: w,
@@ -229,10 +260,23 @@ impl ParsedJudgeTimingIni {
                         miss: w,
                     };
                 }
+                (None, None) => {
+                    let from_fl = max_abs_opt(sec.get("FAST_MIS"), sec.get("LATE_MIS"))
+                        .unwrap_or(0.0);
+                    if from_fl > 0.0 {
+                        let w = frames_to_ms(from_fl);
+                        cfg.mine = JudgeWindowMs {
+                            justice_critical: w,
+                            justice: w,
+                            attack: w,
+                            miss: w,
+                        };
+                    }
+                }
             }
         }
 
-        // 9. OFFSETS ([OFFSET] values are in 60fps frames)
+        // 10. OFFSETS ([OFFSET] values are in 60fps frames)
         if let Some(sec) = self.section("OFFSET") {
             if let Some(&music_frames) = sec.get("MUSIC") {
                 cfg.audio_offset_ms = music_frames * FRAME_MS;

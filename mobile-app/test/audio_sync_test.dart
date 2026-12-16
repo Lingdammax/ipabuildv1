@@ -2,9 +2,11 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:chuniport_mobile/audio/audio.dart';
 import 'package:chuniport_mobile/core_types/core_types.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -86,6 +88,60 @@ class _FakeBridge implements ChuniEngineBridge {
 
   @override
   void dispose() {}
+}
+
+class _FakeSfxAudioPlayer implements AudioPlayer {
+  _FakeSfxAudioPlayer(this.playerId);
+
+  @override
+  final String playerId;
+
+  @override
+  PlayerState state = PlayerState.stopped;
+
+  final List<double> setVolumeCalls = <double>[];
+  int resumeCalls = 0;
+  int stopCalls = 0;
+  int playCalls = 0;
+  int disposeCalls = 0;
+
+  @override
+  Future<void> setVolume(double volume) async {
+    setVolumeCalls.add(volume);
+  }
+
+  @override
+  Future<void> resume() async {
+    resumeCalls++;
+    state = PlayerState.playing;
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+    state = PlayerState.stopped;
+  }
+
+  @override
+  Future<void> play(
+    Source source, {
+    double? volume,
+    double? balance,
+    AudioContext? ctx,
+    Duration? position,
+    PlayerMode? mode,
+  }) async {
+    playCalls++;
+    state = PlayerState.playing;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposeCalls++;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
@@ -557,7 +613,7 @@ void main() {
     test('provides strictly negative native SFX cue IDs and parses chu.h macros', () async {
       final defaults = ChuSfxResolver.defaults();
       expect(defaults.cueIdFor(SfxKind.tap), equals(44));
-      expect(defaults.cueIdFor(SfxKind.exTap), equals(54));
+      expect(defaults.cueIdFor(SfxKind.exTap), equals(46));
       expect(defaults.cueIdFor(SfxKind.flick), equals(98));
       expect(defaults.cueIdFor(SfxKind.air), equals(58));
       expect(defaults.cueIdFor(SfxKind.slide), equals(72));
@@ -565,7 +621,7 @@ void main() {
 
       // Native M3 FFI cue IDs MUST be strictly negative -(id + 1) < 0!
       expect(defaults.nativeSfxCueIdFor(SfxKind.tap), equals(-45));
-      expect(defaults.nativeSfxCueIdFor(SfxKind.exTap), equals(-55));
+      expect(defaults.nativeSfxCueIdFor(SfxKind.exTap), equals(-47));
       expect(defaults.nativeSfxCueIdFor(SfxKind.flick), equals(-99));
       expect(defaults.nativeSfxCueIdFor(SfxKind.air), equals(-59));
       expect(defaults.nativeSfxCueIdFor(SfxKind.slide), equals(-73));
@@ -580,15 +636,15 @@ void main() {
 
       const mockHeader = '''
         #define CRI_CHU_SE_TOUCH_ANSWER               (  144) /* tap answer */
-        #define CRI_CHU_SE_TOUCH_TAP_JCRITICAL_ACTION (  154) /* extap */
+        #define CRI_CHU_SE_TOUCH_CHARA_LASER          (  146) /* extap */
         #define CRI_CHU_SE_AIR_CUT_UP                 (  158) /* air */
         #define CRI_CHU_SE_TOUCH_FLICK_JUSTICE        (  198) /* flick */
       ''';
       final parsed = ChuSfxResolver.fromHeaderContent(mockHeader);
       expect(parsed.cueIdFor(SfxKind.tap), equals(144));
       expect(parsed.nativeSfxCueIdFor(SfxKind.tap), equals(-145));
-      expect(parsed.cueIdFor(SfxKind.exTap), equals(154));
-      expect(parsed.nativeSfxCueIdFor(SfxKind.exTap), equals(-155));
+      expect(parsed.cueIdFor(SfxKind.exTap), equals(146));
+      expect(parsed.nativeSfxCueIdFor(SfxKind.exTap), equals(-147));
       expect(parsed.cueIdFor(SfxKind.air), equals(158));
       expect(parsed.cueIdFor(SfxKind.flick), equals(198));
       // Unspecified macros gracefully fall back to built-in defaults.
@@ -602,8 +658,8 @@ void main() {
         expect(realResolver.allMacroCueIds.length, greaterThan(50));
         expect(realResolver.cueIdFor(SfxKind.tap), equals(44));
         expect(realResolver.nativeSfxCueIdFor(SfxKind.tap), equals(-45));
-        expect(realResolver.cueIdFor(SfxKind.exTap), equals(54));
-        expect(realResolver.nativeSfxCueIdFor(SfxKind.exTap), equals(-55));
+        expect(realResolver.cueIdFor(SfxKind.exTap), equals(46));
+        expect(realResolver.nativeSfxCueIdFor(SfxKind.exTap), equals(-47));
         expect(realResolver.cueIdFor(SfxKind.flick), equals(98));
         expect(realResolver.cueIdFor(SfxKind.air), equals(58));
         expect(realResolver.cueIdFor(SfxKind.slide), equals(72));
@@ -687,8 +743,8 @@ void main() {
               reason: 'SFX transcode received non-negative BGM cueId=$cueId!',
             );
 
-            if (cueId == -55) {
-              // Valid short native transcode for ExTAP (-(54+1)).
+            if (cueId == -47) {
+              // Valid short native transcode for ExTAP (-(46+1), CRI_CHU_SE_TOUCH_CHARA_LASER).
               await File(outPath).writeAsBytes(transcodedExTapWav);
               return outPath;
             }
@@ -723,8 +779,8 @@ void main() {
         expect(engine.isUsingNativeSfx(SfxKind.tap), isTrue);
         expect(engine.activeSfxBytesFor(SfxKind.tap), equals(validCachedTapWav));
 
-        // ExTAP transcoded via negative cueId -55.
-        expect(fakeBridge.requestedCueIds, contains(-55));
+        // ExTAP transcoded via negative cueId -47 (CRI_CHU_SE_TOUCH_CHARA_LASER).
+        expect(fakeBridge.requestedCueIds, contains(-47));
         expect(report.loadedNativeKinds, contains(SfxKind.exTap));
         expect(engine.isUsingNativeSfx(SfxKind.exTap), isTrue);
         expect(engine.activeSfxBytesFor(SfxKind.exTap), equals(transcodedExTapWav));
@@ -884,7 +940,7 @@ void main() {
         expect(real.cueIdFor(SfxKind.airDown), equals(306));
         expect(real.cueIdFor(SfxKind.airAction), equals(88));
         expect(real.cueIdFor(SfxKind.holdTick), equals(47));
-        expect(real.cueIdFor(SfxKind.damage), equals(488));
+        expect(real.cueIdFor(SfxKind.damage), equals(303));
         expect(real.cueIdFor(SfxKind.wheelTick), equals(66));
         expect(real.cueIdFor(SfxKind.genreSwitch), equals(475));
         expect(real.cueIdFor(SfxKind.diffSwitch), equals(63));
@@ -1258,8 +1314,8 @@ void main() {
       expect(engine.hasAnySyntheticSfx, isFalse);
       expect(report.hasExtractedKit, isTrue);
       expect(report.extractedKitIndex.manifestPath, isNotNull);
-      expect(report.extractedKitIndex.totalAudioFilesScanned, greaterThanOrEqualTo(76));
-      expect(report.extractedKitIndex.slotPaths.length, equals(38));
+      expect(report.extractedKitIndex.totalAudioFilesScanned, greaterThanOrEqualTo(80));
+      expect(report.extractedKitIndex.slotPaths.length, equals(40));
 
       // All 4 playable System BGM channels bound to authentic WAVs.
       expect(
@@ -1297,9 +1353,20 @@ void main() {
         );
       }
 
-      // Previously-unmapped 3 cues + calibration metronome mapped cleanly to real game files.
-      expect(report.extractedKitIndex.sfxPaths[SfxKind.airDown], endsWith('se_air.wav'));
-      expect(report.extractedKitIndex.sfxPaths[SfxKind.airAction], endsWith('se_extap.wav'));
+      // Dedicated authentic SEGA waves for AirDown (306), AirAction (88), ExTap (46), Tap (54), plus cardScan & metronome.
+      expect(report.extractedKitIndex.sfxPaths[SfxKind.exTap], endsWith('se_extap.wav'));
+      expect(
+        report.extractedKitIndex.pathToNativeCueId[
+            report.extractedKitIndex.sfxPaths[SfxKind.exTap]!],
+        equals(-47),
+      );
+      expect(
+        report.extractedKitIndex.pathToNativeCueId[
+            report.extractedKitIndex.sfxPaths[SfxKind.tap]!],
+        equals(-55),
+      );
+      expect(report.extractedKitIndex.sfxPaths[SfxKind.airDown], endsWith('se_air_down.wav'));
+      expect(report.extractedKitIndex.sfxPaths[SfxKind.airAction], endsWith('se_air_action.wav'));
       expect(report.extractedKitIndex.sfxPaths[SfxKind.cardScan], endsWith('se_start.wav'));
       expect(report.extractedKitIndex.sfxPaths[SfxKind.metronome], endsWith('se_click.wav'));
       expect(report.extractedKitIndex.sfxPaths[SfxKind.metronomeAccent], endsWith('se_tap.wav'));
@@ -1387,6 +1454,708 @@ void main() {
       } finally {
         if (await tempOggKit.exists()) {
           await tempOggKit.delete(recursive: true);
+        }
+      }
+    });
+  });
+
+  group('iOS Low-Latency AVAudioEngine SFX Bridge & Cross-Platform Tightening', () {
+    test('IosLowLatencySfxBridge dispatches initialize/preload/play/stopAll/dispose cleanly', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('chuniport/ios_sfx_unit_test');
+      final recordedCalls = <MethodCall>[];
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        recordedCalls.add(call);
+        switch (call.method) {
+          case 'initialize':
+            return true;
+          case 'preload':
+            return true;
+          case 'play':
+            return true;
+          case 'stopAll':
+            return null;
+          case 'dispose':
+            return null;
+          default:
+            return null;
+        }
+      });
+
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final bridge = IosLowLatencySfxBridge(
+        channel: channel,
+        isIosOverride: true,
+      );
+
+      expect(bridge.isSupported, isTrue);
+      expect(await bridge.initialize(), isTrue);
+      expect(bridge.isAvailable, isTrue);
+
+      final preloaded = await bridge.preload(SfxKind.tap, '/tmp/se_tap.wav');
+      expect(preloaded, isTrue);
+      expect(bridge.isKindPreloaded(SfxKind.tap), isTrue);
+
+      // Fire-and-forget play (clamps >1.0 to 1.0, skips silent <= 0.001).
+      bridge.play(SfxKind.tap, 1.4);
+      bridge.play(SfxKind.tap, 0.0);
+      await Future<void>.delayed(Duration.zero);
+
+      await bridge.stopAll();
+      await bridge.dispose();
+      expect(bridge.isAvailable, isFalse);
+      expect(bridge.preloadedKinds, isEmpty);
+
+      // Further calls after dispose are safe no-ops.
+      bridge.play(SfxKind.tap, 0.9);
+      await bridge.stopAll();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(
+        recordedCalls.map((c) => c.method).toList(),
+        equals(['initialize', 'preload', 'play', 'stopAll', 'dispose']),
+      );
+      expect(
+        recordedCalls[1].arguments,
+        equals(<String, Object>{'kind': 'tap', 'path': '/tmp/se_tap.wav'}),
+      );
+      expect(
+        recordedCalls[2].arguments,
+        equals(<String, Object>{'kind': 'tap', 'volume': 1.0}),
+      );
+    });
+
+    test('IosLowLatencySfxBridge is a zero-call no-op on non-iOS and degrades on MissingPluginException', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const nonIosChannel = MethodChannel('chuniport/ios_sfx_non_ios_test');
+      var callCount = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(nonIosChannel, (MethodCall call) async {
+        callCount++;
+        return true;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(nonIosChannel, null);
+      });
+
+      final nonIosBridge = IosLowLatencySfxBridge(
+        channel: nonIosChannel,
+        isIosOverride: false,
+      );
+      expect(nonIosBridge.isSupported, isFalse);
+      expect(nonIosBridge.isAvailable, isFalse);
+      expect(await nonIosBridge.initialize(), isFalse);
+      expect(await nonIosBridge.preload(SfxKind.tap, '/tmp/se_tap.wav'), isFalse);
+      nonIosBridge.play(SfxKind.tap, 0.9);
+      await nonIosBridge.stopAll();
+      await nonIosBridge.dispose();
+      expect(callCount, equals(0));
+
+      // Unregistered channel triggers MissingPluginException -> safe fallback.
+      final missingBridge = IosLowLatencySfxBridge(
+        channel: const MethodChannel('chuniport/ios_sfx_missing_plugin_test'),
+        isIosOverride: true,
+      );
+      expect(await missingBridge.initialize(), isFalse);
+      expect(missingBridge.isAvailable, isFalse);
+      expect(await missingBridge.preload(SfxKind.tap, '/tmp/se_tap.wav'), isFalse);
+      missingBridge.play(SfxKind.tap, 0.9);
+      await missingBridge.stopAll();
+      await missingBridge.dispose();
+    });
+
+    test('ChuniAudioEngine routes iOS preload, play, metronome fallback, stopAll, and dispose through IosLowLatencySfxBridge', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('chuniport/ios_sfx_engine_test');
+      final recordedCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        recordedCalls.add(call);
+        if (call.method == 'initialize' || call.method == 'preload' || call.method == 'play') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final tempKit = await Directory.systemTemp.createTemp('chuni_ios_bridge_kit_');
+      try {
+        final synth = const SfxSynthesizer();
+        final sfxDir = await Directory(p.join(tempKit.path, 'sfx')).create(recursive: true);
+        final tapPath = p.join(sfxDir.path, 'se_tap.wav');
+        await File(tapPath).writeAsBytes(synth.synthesize(SfxKind.tap));
+
+        var fakeUs = 0;
+        final bridge = IosLowLatencySfxBridge(
+          channel: channel,
+          isIosOverride: true,
+        );
+        final engine = ChuniAudioEngine(
+          enableHardwareAudio: false,
+          iosSfxBridge: bridge,
+          monotonicMicros: () => fakeUs,
+        );
+        await engine.initialize();
+        engine.debugSetIosNativeSfxEnabledForTest(true);
+
+        final report = await engine.discoverAudioKit(
+          extractedAudioKitDir: tempKit.path,
+          transcodeOggToWav: true,
+        );
+        expect(report.loadedSfxKinds, contains(SfxKind.tap));
+        expect(bridge.isKindPreloaded(SfxKind.tap), isTrue);
+
+        // Trigger Tap hit -> single fire-and-forget native play call.
+        engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+        // Trigger Metronome Accent -> directly preloaded from se_tap.wav by discoverAudioKit.
+        fakeUs += 20000;
+        await engine.playMetronomeTick(accent: true);
+        await Future<void>.delayed(Duration.zero);
+
+        await engine.stopAllSfx();
+        engine.dispose();
+        await Future<void>.delayed(Duration.zero);
+
+        final setVolumeCalls = recordedCalls.where((c) => c.method == 'setVolume').toList();
+        final preloadCalls = recordedCalls.where((c) => c.method == 'preload').toList();
+        final playCalls = recordedCalls.where((c) => c.method == 'play').toList();
+        expect(setVolumeCalls, isNotEmpty);
+        expect((setVolumeCalls.last.arguments as Map)['volume'], closeTo(0.90, 1e-6));
+        expect(preloadCalls, isNotEmpty);
+        expect(
+          preloadCalls.any(
+            (c) =>
+                (c.arguments as Map)['kind'] == 'tap' &&
+                (c.arguments as Map)['path'] == tapPath,
+          ),
+          isTrue,
+        );
+        expect(playCalls.length, equals(2));
+        expect((playCalls[0].arguments as Map)['kind'], equals('tap'));
+        // Per-hit gain multiplier is 1.0 for JC; master sfxVolume (0.90) is synced via setVolume.
+        expect((playCalls[0].arguments as Map)['volume'], closeTo(1.0, 1e-6));
+        expect((playCalls[1].arguments as Map)['kind'], equals('metronomeAccent'));
+        expect(recordedCalls.any((c) => c.method == 'stopAll'), isTrue);
+        expect(recordedCalls.any((c) => c.method == 'dispose'), isTrue);
+
+        // Verify native metronome fallback when only SfxKind.tap is preloaded.
+        recordedCalls.clear();
+        final tapOnlyBridge = IosLowLatencySfxBridge(
+          channel: channel,
+          isIosOverride: true,
+        );
+        final tapOnlyEngine = ChuniAudioEngine(
+          enableHardwareAudio: false,
+          iosSfxBridge: tapOnlyBridge,
+          monotonicMicros: () => fakeUs,
+        );
+        await tapOnlyEngine.initialize();
+        tapOnlyEngine.debugSetIosNativeSfxEnabledForTest(true);
+        expect(await tapOnlyBridge.preload(SfxKind.tap, tapPath), isTrue);
+        fakeUs += 20000;
+        await tapOnlyEngine.playMetronomeTick(accent: false);
+        await Future<void>.delayed(Duration.zero);
+        final fallbackPlays = recordedCalls.where((c) => c.method == 'play').toList();
+        expect(fallbackPlays.length, equals(1));
+        expect((fallbackPlays.first.arguments as Map)['kind'], equals('tap'));
+        tapOnlyEngine.dispose();
+        await Future<void>.delayed(Duration.zero);
+      } finally {
+        if (await tempKit.exists()) {
+          await tempKit.delete(recursive: true);
+        }
+      }
+    });
+
+    test('12ms same-frame chord coalesce guard collapses duplicate SfxKind hits while preserving telemetry and distinct kinds', () async {
+      var fakeUs = 100000;
+      final engine = ChuniAudioEngine(
+        enableHardwareAudio: false,
+        monotonicMicros: () => fakeUs,
+      );
+      await engine.initialize();
+
+      final tapPlayer = _FakeSfxAudioPlayer('test_tap_0');
+      final exTapPlayer = _FakeSfxAudioPlayer('test_extap_0');
+      final airPlayer = _FakeSfxAudioPlayer('test_air_0');
+      final dummyBytes = const SfxSynthesizer().synthesize(SfxKind.tap);
+
+      engine.debugInstallTestSfxPool(
+        SfxKind.tap,
+        [tapPlayer],
+        source: BytesSource(dummyBytes, mimeType: 'audio/wav'),
+        initialVolume: engine.sfxVolume,
+      );
+      engine.debugInstallTestSfxPool(
+        SfxKind.exTap,
+        [exTapPlayer],
+        source: BytesSource(dummyBytes, mimeType: 'audio/wav'),
+        initialVolume: engine.sfxVolume,
+      );
+      engine.debugInstallTestSfxPool(
+        SfxKind.airUp,
+        [airPlayer],
+        source: BytesSource(dummyBytes, mimeType: 'audio/wav'),
+        initialVolume: engine.sfxVolume,
+      );
+
+      // 3-note simultaneous Tap chord within 12ms (0ms, +3ms, +11ms).
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      fakeUs += 3000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      fakeUs += 8000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justice);
+      await Future<void>.delayed(Duration.zero);
+
+      // Telemetry still records all 3 logical hits; hardware only fires ONCE!
+      expect(engine.triggeredSfxCount, equals(3));
+      expect(engine.lastTriggeredSfx, equals(SfxKind.tap));
+      expect(engine.dispatchedSfxCount, equals(1));
+      expect(engine.coalescedSfxCount, equals(2));
+      expect(tapPlayer.resumeCalls, equals(1));
+
+      // Different SfxKinds at the exact same microsecond all fire independently.
+      engine.triggerHitSfx(NoteType.exTap, JudgeKind.justiceCritical);
+      engine.triggerHitSfx(NoteType.airUp, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(engine.triggeredSfxCount, equals(5));
+      expect(engine.dispatchedSfxCount, equals(3));
+      expect(engine.coalescedSfxCount, equals(2));
+      expect(exTapPlayer.resumeCalls, equals(1));
+      expect(airPlayer.resumeCalls, equals(1));
+
+      // Crossing the 12ms window from the first Tap dispatch (+1ms more => 12ms) fires again.
+      fakeUs += 1000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(engine.triggeredSfxCount, equals(6));
+      expect(engine.dispatchedSfxCount, equals(4));
+      expect(tapPlayer.resumeCalls, equals(2));
+
+      // stopAllSfx clears the coalesce timestamps so an immediate hit fires cleanly.
+      await engine.stopAllSfx();
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(engine.dispatchedSfxCount, equals(5));
+      expect(tapPlayer.resumeCalls, equals(3));
+
+      engine.dispose();
+    });
+
+    test('_fireSfxSlot skips redundant setVolume calls when per-slot volume is unchanged', () async {
+      var fakeUs = 0;
+      final engine = ChuniAudioEngine(
+        enableHardwareAudio: false,
+        monotonicMicros: () => fakeUs,
+      );
+      await engine.initialize();
+
+      final slot0 = _FakeSfxAudioPlayer('test_vol_slot_0');
+      final dummyBytes = const SfxSynthesizer().synthesize(SfxKind.tap);
+
+      // Simulate pool initialized at engine.sfxVolume (0.90), already preloaded.
+      engine.debugInstallTestSfxPool(
+        SfxKind.tap,
+        [slot0],
+        source: BytesSource(dummyBytes, mimeType: 'audio/wav'),
+        preloaded: true,
+        initialVolume: engine.sfxVolume,
+      );
+
+      // 4 consecutive JC Tap hits (same effective volume 0.90) -> ZERO setVolume calls!
+      for (var i = 0; i < 4; i++) {
+        fakeUs += 20000;
+        engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+        await Future<void>.delayed(Duration.zero);
+      }
+      expect(slot0.resumeCalls, equals(4));
+      expect(slot0.setVolumeCalls, isEmpty);
+
+      // Attack hit changes volumeScale to 0.82 (0.90 * 0.82 = 0.738) -> ONE setVolume call.
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.attack);
+      await Future<void>.delayed(Duration.zero);
+      expect(slot0.resumeCalls, equals(5));
+      expect(slot0.setVolumeCalls.length, equals(1));
+      expect(slot0.setVolumeCalls.last, closeTo(0.90 * 0.82, 1e-6));
+
+      // Second consecutive Attack hit (still 0.738) -> skips redundant setVolume!
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.attack);
+      await Future<void>.delayed(Duration.zero);
+      expect(slot0.resumeCalls, equals(6));
+      expect(slot0.setVolumeCalls.length, equals(1));
+
+      // Returning to JC hit (0.90) -> updates setVolume once more.
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+      expect(slot0.resumeCalls, equals(7));
+      expect(slot0.setVolumeCalls.length, equals(2));
+      expect(slot0.setVolumeCalls.last, closeTo(0.90, 1e-6));
+
+      // Slot with unknown initial volume calls setVolume once, then skips repeats.
+      final slotUnknown = _FakeSfxAudioPlayer('test_vol_slot_unknown');
+      engine.debugInstallTestSfxPool(
+        SfxKind.exTap,
+        [slotUnknown],
+        source: BytesSource(dummyBytes, mimeType: 'audio/wav'),
+        preloaded: true,
+        initialVolume: null,
+      );
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.exTap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.exTap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+      expect(slotUnknown.resumeCalls, equals(2));
+      expect(slotUnknown.setVolumeCalls.length, equals(1));
+      expect(slotUnknown.setVolumeCalls.first, closeTo(0.90, 1e-6));
+
+      engine.dispose();
+    });
+
+    test('iOS AudioContext configures playback + mixWithOthers to coexist with AVAudioEngine SFX', () {
+      final ctx = ChuniAudioEngine.buildGameAudioContext();
+      expect(ctx.iOS.category, equals(AVAudioSessionCategory.playback));
+      expect(
+        ctx.iOS.options,
+        contains(AVAudioSessionOptions.mixWithOthers),
+      );
+      expect(ctx.android.audioFocus, equals(AndroidAudioFocus.none));
+      expect(ctx.android.stayAwake, isFalse);
+    });
+
+    test('iOS sfxVolume changes from UserBox/Pause Menu sync in real time to IosLowLatencySfxBridge without double-attenuation', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('chuniport/ios_sfx_volume_sync_test');
+      final recordedCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        recordedCalls.add(call);
+        if (call.method == 'initialize' ||
+            call.method == 'preload' ||
+            call.method == 'play') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      var fakeUs = 0;
+      final bridge = IosLowLatencySfxBridge(
+        channel: channel,
+        isIosOverride: true,
+      );
+      final engine = ChuniAudioEngine(
+        enableHardwareAudio: false,
+        iosSfxBridge: bridge,
+        monotonicMicros: () => fakeUs,
+      );
+
+      // Apply persisted settings BEFORE initialize() (exact app boot sequence).
+      engine.applySettings(const GameplaySettings(bgmVolume: 0.70, sfxVolume: 0.65));
+      expect(bridge.masterVolume, closeTo(0.65, 1e-6));
+
+      await engine.initialize();
+      expect(await bridge.initialize(), isTrue);
+      engine.debugSetIosNativeSfxEnabledForTest(true);
+      expect(await bridge.preload(SfxKind.tap, '/tmp/se_tap.wav'), isTrue);
+      await Future<void>.delayed(Duration.zero);
+
+      // Pause Menu / UserBox adjusts sfxVolume live to 0.40.
+      engine.setVolumes(sfx: 0.40);
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.masterVolume, closeTo(0.40, 1e-6));
+
+      // Attack hit passes per-hit multiplier 0.82 (native multiplies by master 0.40).
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.attack);
+      await Future<void>.delayed(Duration.zero);
+
+      // Muting sfxVolume to 0.0 syncs setVolume(0.0) and skips play dispatch.
+      engine.setVolumes(sfx: 0.0);
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+
+      final volumeCalls = recordedCalls
+          .where((c) => c.method == 'setVolume')
+          .map((c) => ((c.arguments as Map)['volume'] as num).toDouble())
+          .toList();
+      final playCalls = recordedCalls.where((c) => c.method == 'play').toList();
+
+      expect(volumeCalls, contains(closeTo(0.65, 1e-6)));
+      expect(volumeCalls, contains(closeTo(0.40, 1e-6)));
+      expect(volumeCalls.last, closeTo(0.0, 1e-6));
+      expect(playCalls.length, equals(1));
+      expect((playCalls.first.arguments as Map)['volume'], closeTo(0.82, 1e-6));
+
+      engine.dispose();
+      await Future<void>.delayed(Duration.zero);
+    });
+
+    test('iOS native play() false/exception and preload() failure gracefully fall back to audioplayers pool without throwing', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('chuniport/ios_sfx_fallback_test');
+      var playShouldThrow = false;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        switch (call.method) {
+          case 'initialize':
+            return true;
+          case 'preload':
+            final kind = (call.arguments as Map)['kind'] as String;
+            // Tap preloads into native mixer; ExTap fails native preload.
+            return kind == 'tap';
+          case 'play':
+            if (playShouldThrow) {
+              throw PlatformException(
+                code: 'AUDIO_ENGINE_STOPPED',
+                message: 'Simulated route transition error',
+              );
+            }
+            // Simulate engine temporarily refusing playback.
+            return false;
+          default:
+            return null;
+        }
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      var fakeUs = 0;
+      final bridge = IosLowLatencySfxBridge(
+        channel: channel,
+        isIosOverride: true,
+      );
+      final engine = ChuniAudioEngine(
+        enableHardwareAudio: false,
+        iosSfxBridge: bridge,
+        monotonicMicros: () => fakeUs,
+      );
+      await engine.initialize();
+      engine.debugSetIosNativeSfxEnabledForTest(true);
+
+      final dummyBytes = const SfxSynthesizer().synthesize(SfxKind.tap);
+      final tapFallbackPlayer = _FakeSfxAudioPlayer('fallback_tap_0');
+      final exTapFallbackPlayer = _FakeSfxAudioPlayer('fallback_extap_0');
+      engine.debugInstallTestSfxPool(
+        SfxKind.tap,
+        [tapFallbackPlayer],
+        source: BytesSource(dummyBytes, mimeType: 'audio/wav'),
+        preloaded: true,
+        initialVolume: engine.sfxVolume,
+      );
+      engine.debugInstallTestSfxPool(
+        SfxKind.exTap,
+        [exTapFallbackPlayer],
+        source: BytesSource(dummyBytes, mimeType: 'audio/wav'),
+        preloaded: true,
+        initialVolume: engine.sfxVolume,
+      );
+
+      expect(await bridge.preload(SfxKind.tap, '/tmp/se_tap.wav'), isTrue);
+      expect(await bridge.preload(SfxKind.exTap, '/tmp/se_extap.wav'), isFalse);
+
+      // 1. ExTap failed native preload -> immediately falls back to audioplayers.
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.exTap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+      expect(exTapFallbackPlayer.resumeCalls, equals(1));
+
+      // 2. Tap is preloaded natively, but native play() returns false -> falls back cleanly!
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+      expect(tapFallbackPlayer.resumeCalls, equals(1));
+
+      // 3. Native play() throws PlatformException -> caught & falls back cleanly!
+      playShouldThrow = true;
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+      expect(tapFallbackPlayer.resumeCalls, equals(2));
+
+      engine.dispose();
+      await Future<void>.delayed(Duration.zero);
+    });
+
+    test('song transitions (clearBgm / loadBgm / stopBgm) keep iOS native preloaded buffers intact without calling dispose', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('chuniport/ios_sfx_song_switch_test');
+      final recordedCalls = <MethodCall>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        recordedCalls.add(call);
+        if (call.method == 'initialize' ||
+            call.method == 'preload' ||
+            call.method == 'play') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      var fakeUs = 0;
+      final bridge = IosLowLatencySfxBridge(
+        channel: channel,
+        isIosOverride: true,
+      );
+      final engine = ChuniAudioEngine(
+        enableHardwareAudio: false,
+        iosSfxBridge: bridge,
+        monotonicMicros: () => fakeUs,
+      );
+      await engine.initialize();
+      engine.debugSetIosNativeSfxEnabledForTest(true);
+      expect(await bridge.preload(SfxKind.tap, '/tmp/se_tap.wav'), isTrue);
+      expect(await bridge.preload(SfxKind.exTap, '/tmp/se_extap.wav'), isTrue);
+
+      // Song 1 lifecycle -> exit -> Song 2 lifecycle.
+      await engine.loadBgm('/tmp/song1.wav');
+      await engine.playBgm();
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.tap, JudgeKind.justiceCritical);
+      await engine.stopBgm();
+      await engine.clearBgm();
+
+      // Bridge must still be available with all buffers preloaded; dispose NOT called!
+      expect(bridge.isAvailable, isTrue);
+      expect(bridge.isKindPreloaded(SfxKind.tap), isTrue);
+      expect(bridge.isKindPreloaded(SfxKind.exTap), isTrue);
+      expect(recordedCalls.any((c) => c.method == 'dispose'), isFalse);
+      expect(recordedCalls.where((c) => c.method == 'stopAll').length, greaterThanOrEqualTo(2));
+
+      // Song 2 hits still fire through native iOS mixer cleanly.
+      await engine.loadBgm('/tmp/song2.wav');
+      await engine.playBgm();
+      fakeUs += 20000;
+      engine.triggerHitSfx(NoteType.exTap, JudgeKind.justiceCritical);
+      await Future<void>.delayed(Duration.zero);
+
+      final playKinds = recordedCalls
+          .where((c) => c.method == 'play')
+          .map((c) => (c.arguments as Map)['kind'])
+          .toList();
+      expect(playKinds, equals(['tap', 'exTap']));
+
+      engine.dispose();
+      await Future<void>.delayed(Duration.zero);
+      expect(recordedCalls.any((c) => c.method == 'dispose'), isTrue);
+    });
+
+    test('iOS OGG-to-WAV transcoding uses cue-versioned _c47 (ExTap Cue 46) and _c55 (Tap Cue 54) filenames and preloads native mixer', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      const channel = MethodChannel('chuniport/ios_sfx_ogg_cue_version_test');
+      final preloadedArgs = <Map<Object?, Object?>>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        if (call.method == 'preload') {
+          preloadedArgs.add(call.arguments as Map<Object?, Object?>);
+          return true;
+        }
+        if (call.method == 'initialize' || call.method == 'play') {
+          return true;
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
+
+      final tempRoot = await Directory.systemTemp.createTemp('chuni_ios_ogg_cue_ver_');
+      try {
+        final kitDir = await Directory(p.join(tempRoot.path, 'kit')).create(recursive: true);
+        final oggDir = await Directory(p.join(kitDir.path, 'ogg')).create(recursive: true);
+        final cacheDir = await Directory(p.join(tempRoot.path, 'cache')).create(recursive: true);
+
+        // Minimal OGG ("OggS") placeholder files + schema-v2 manifest mapping se_tap=54 (-55) & se_extap=46 (-47).
+        final fakeOgg = Uint8List(64)
+          ..[0] = 0x4F
+          ..[1] = 0x67
+          ..[2] = 0x67
+          ..[3] = 0x53;
+        await File(p.join(oggDir.path, 'se_tap.ogg')).writeAsBytes(fakeOgg);
+        await File(p.join(oggDir.path, 'se_extap.ogg')).writeAsBytes(fakeOgg);
+        await File(p.join(kitDir.path, 'audio_kit_manifest.json')).writeAsString('''
+{
+  "schema_version": 2,
+  "slots": [
+    {"slot": "se_tap", "cue_id": 54, "neg_cue_id": -55, "ogg_rel_path": "ogg/se_tap.ogg"},
+    {"slot": "se_extap", "cue_id": 46, "neg_cue_id": -47, "ogg_rel_path": "ogg/se_extap.ogg"}
+  ]
+}
+''');
+
+        final synth = const SfxSynthesizer();
+        final fakeBridge = _FakeBridge(
+          onTranscode: (int cueId, String outWavPath) async {
+            final bytes = cueId == -47
+                ? synth.synthesize(SfxKind.exTap)
+                : synth.synthesize(SfxKind.tap);
+            await File(outWavPath).writeAsBytes(bytes, flush: true);
+            return outWavPath;
+          },
+        );
+
+        final iosBridge = IosLowLatencySfxBridge(
+          channel: channel,
+          isIosOverride: true,
+        );
+        final engine = ChuniAudioEngine(
+          enableHardwareAudio: false,
+          iosSfxBridge: iosBridge,
+        );
+        await engine.initialize();
+        engine.debugSetIosNativeSfxEnabledForTest(true);
+
+        final report = await engine.discoverAudioKit(
+          extractedAudioKitDir: kitDir.path,
+          bridge: fakeBridge,
+          cacheDir: cacheDir.path,
+          transcodeOggToWav: true,
+          loadUiSfx: false,
+        );
+
+        expect(report.loadedSfxKinds, containsAll([SfxKind.tap, SfxKind.exTap]));
+        expect(fakeBridge.requestedCueIds, containsAll([-55, -47]));
+        expect(iosBridge.isKindPreloaded(SfxKind.tap), isTrue);
+        expect(iosBridge.isKindPreloaded(SfxKind.exTap), isTrue);
+
+        final tapPreload = preloadedArgs.firstWhere((m) => m['kind'] == 'tap');
+        final exTapPreload = preloadedArgs.firstWhere((m) => m['kind'] == 'exTap');
+        expect(tapPreload['path'].toString(), endsWith('_se_tap_c55.wav'));
+        expect(exTapPreload['path'].toString(), endsWith('_se_extap_c47.wav'));
+
+        engine.dispose();
+        await Future<void>.delayed(Duration.zero);
+      } finally {
+        if (await tempRoot.exists()) {
+          await tempRoot.delete(recursive: true);
         }
       }
     });

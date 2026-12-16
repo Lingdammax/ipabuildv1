@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:chuniport_mobile/core_types/core_types.dart';
 import 'package:chuniport_mobile/engine_bridge/engine_bridge.dart';
@@ -79,6 +80,86 @@ void main() {
       }
       expect(GroundSliderEngine.isLaneActive(frame.sliderMask32, 1), isFalse);
       expect(GroundSliderEngine.isLaneActive(frame.sliderMask32, 9), isFalse);
+
+      // Authentic §5 Part A.5: Intermediate Supercover cells are strictly a
+      // 1-frame transient pulse and MUST release immediately on the next tick!
+      now += 4.0;
+      final nextFrame = engine.tick(nowMs: now);
+      for (int lane = 2; lane <= 7; lane++) {
+        expect(
+          GroundSliderEngine.isLaneActive(nextFrame.sliderMask32, lane),
+          isFalse,
+          reason: 'Intermediate swept lane $lane must release on next tick (no 8ms slam)',
+        );
+      }
+      expect(GroundSliderEngine.isLaneActive(nextFrame.sliderMask32, 8), isTrue);
+    });
+
+    test('no fake single-lane dx>=0.45 neighbor pulse; preserves press-and-drag scrub & same-lane row split', () {
+      double now = 2500.0;
+      final engine = GroundSliderEngine(clockMsProvider: () => now);
+
+      // 1. Fast micro-wobble within a single lane (5.10 -> 5.90, dx = 0.80 lanes)
+      //    MUST NOT emit any fake pulse into adjacent lanes 4 or 6!
+      engine.handlePointerDown(
+        pointerId: 1,
+        normX: 5.10 / 16.0,
+        normY: 0.25,
+        timestampMs: now,
+      );
+      engine.tick(nowMs: now);
+
+      now += 8.0;
+      engine.handlePointerMove(
+        pointerId: 1,
+        normX: 5.90 / 16.0,
+        normY: 0.25,
+        timestampMs: now,
+      );
+      final wobbleFrame = engine.tick(nowMs: now);
+      expect(GroundSliderEngine.isLaneActive(wobbleFrame.sliderMask32, 5), isTrue);
+      expect(GroundSliderEngine.isLaneActive(wobbleFrame.sliderMask32, 4), isFalse);
+      expect(GroundSliderEngine.isLaneActive(wobbleFrame.sliderMask32, 6), isFalse);
+
+      // 2. Same-lane vertical upper/lower row split ((5, 0) -> (5, 1)) produces
+      //    a clean 32-cell rising edge on (5, 1) (Part B Rule 2: 上下分割).
+      final prevMask = wobbleFrame.sliderMask32;
+      now += 8.0;
+      engine.handlePointerMove(
+        pointerId: 1,
+        normX: 5.50 / 16.0,
+        normY: 0.80,
+        timestampMs: now,
+      );
+      final splitFrame = engine.tick(nowMs: now);
+      final rising32 = splitFrame.sliderMask32 & ~prevMask;
+      expect(rising32 & (1 << GroundSliderEngine.cellIndexOf(5, 1)), isNonZero);
+
+      // 3. Press-and-drag scrub (lane 5 -> 6 -> 7 -> 8) cleanly releases vacated
+      //    lanes outside hysteresis without trailing 7ms tail (Part B Rule 1: こすり).
+      int lastMask = splitFrame.sliderMask32;
+      for (int targetLane = 6; targetLane <= 8; targetLane++) {
+        now += 8.0;
+        engine.handlePointerMove(
+          pointerId: 1,
+          normX: (targetLane + 0.5) / 16.0,
+          normY: 0.80,
+          timestampMs: now,
+        );
+        final scrubFrame = engine.tick(nowMs: now);
+        final cellRising = scrubFrame.sliderMask32 & ~lastMask;
+        expect(
+          cellRising & (3 << (targetLane * 2)),
+          isNonZero,
+          reason: 'Scrubbing into lane $targetLane must produce rising trigger',
+        );
+        expect(
+          GroundSliderEngine.isLaneActive(scrubFrame.sliderMask32, targetLane - 1),
+          isFalse,
+          reason: 'Vacated lane ${targetLane - 1} past 0.15 hysteresis must release immediately',
+        );
+        lastMask = scrubFrame.sliderMask32;
+      }
     });
 
     test('hysteresis margin, fat-finger chord footprint & release grace prevent Hold drops', () {
@@ -928,6 +1009,362 @@ void main() {
       expect(groundMiss, greaterThan(100), reason: 'Ground notes must remain 100% manual');
       expect(groundHit, 0);
     });
+
+    test('handles long playable AirCrush, ignores decorative ALD, and survives dense bursts under 60Hz/120Hz/jitter', () async {
+      final chart = CompiledChart(
+        musicId: 99998,
+        diffIdx: 4,
+        title: 'AutoAir Extreme Boundary Stress Chart',
+        artist: 'Test',
+        constant: 15.0,
+        durationMs: 5600.0,
+        totalComboWeight: 42,
+        bpmEvents: const [BpmEvent(measure: 0, tick: 0, timeMs: 0.0, bpm: 180.0)],
+        speedEvents: const [],
+        notes: [
+          // Decorative ALD (density == 0 -> empty tickTimesMs): MUST emit 0 units and NEVER trigger sensors!
+          const ChartNote(
+            id: 1,
+            type: NoteType.airAction,
+            lane: 0,
+            width: 16,
+            timeMs: 300.0,
+            endTimeMs: 700.0,
+            isAirCrush: true,
+            airDirection: AirDirection.up,
+            tickTimesMs: [],
+          ),
+          // AirUp right after decorative ALD (would suffer FAST ATTACK if decorative ALD raised airMask6)
+          const ChartNote(
+            id: 2,
+            type: NoteType.airUp,
+            lane: 4,
+            width: 4,
+            timeMs: 520.0,
+            airDirection: AirDirection.up,
+          ),
+          // Long playable AirCrush (20 ticks over 1900ms — exposes Native FFI completedNoteIds tick-#1 bug!)
+          ChartNote(
+            id: 3,
+            type: NoteType.airAction,
+            lane: 2,
+            width: 12,
+            timeMs: 900.0,
+            endTimeMs: 2800.0,
+            isAirCrush: true,
+            airDirection: AirDirection.up,
+            tickTimesMs: List<double>.generate(20, (i) => 900.0 + i * 100.0),
+          ),
+          // Dense 6-cluster AirAction burst (4..25ms spacing) + simultaneous AirDown + AirAction + tail AirHold
+          const ChartNote(
+            id: 4,
+            type: NoteType.airHold,
+            lane: 2,
+            width: 6,
+            timeMs: 3100.0,
+            endTimeMs: 3600.0,
+            omitHeadJudge: true,
+            airDirection: AirDirection.up,
+            tickTimesMs: [3300.0, 3500.0],
+          ),
+          const ChartNote(id: 5, type: NoteType.airAction, lane: 2, width: 6, timeMs: 3200.0, airDirection: AirDirection.up),
+          const ChartNote(id: 6, type: NoteType.airAction, lane: 2, width: 6, timeMs: 3212.0, airDirection: AirDirection.up),
+          const ChartNote(id: 7, type: NoteType.airAction, lane: 2, width: 6, timeMs: 3228.0, airDirection: AirDirection.up),
+          const ChartNote(id: 8, type: NoteType.airAction, lane: 2, width: 6, timeMs: 3240.0, airDirection: AirDirection.up),
+          const ChartNote(id: 9, type: NoteType.airAction, lane: 2, width: 6, timeMs: 3255.0, airDirection: AirDirection.up),
+          const ChartNote(id: 10, type: NoteType.airAction, lane: 2, width: 6, timeMs: 3270.0, airDirection: AirDirection.up),
+          // Simultaneous opposing AirDown + AirAction (4ms apart!) + AirUp
+          const ChartNote(id: 11, type: NoteType.airDownLeft, lane: 0, width: 4, timeMs: 3600.0, airDirection: AirDirection.downLeft),
+          const ChartNote(id: 12, type: NoteType.airAction, lane: 2, width: 6, timeMs: 3604.0, airDirection: AirDirection.up),
+          const ChartNote(id: 13, type: NoteType.airUpRight, lane: 12, width: 4, timeMs: 3600.0, airDirection: AirDirection.upRight),
+          // AirDown followed 166.7ms later by AirUp (tests zero airRising during AirDown!)
+          const ChartNote(id: 14, type: NoteType.airDown, lane: 4, width: 4, timeMs: 4100.0, airDirection: AirDirection.down),
+          const ChartNote(id: 15, type: NoteType.airUp, lane: 4, width: 4, timeMs: 4266.67, airDirection: AirDirection.up),
+          // Dense 4-note AirUp stream (28ms spacing)
+          const ChartNote(id: 16, type: NoteType.airUpLeft, lane: 0, width: 4, timeMs: 4600.0, airDirection: AirDirection.upLeft),
+          const ChartNote(id: 17, type: NoteType.airUpLeft, lane: 0, width: 4, timeMs: 4628.0, airDirection: AirDirection.upLeft),
+          const ChartNote(id: 18, type: NoteType.airUpLeft, lane: 0, width: 4, timeMs: 4656.0, airDirection: AirDirection.upLeft),
+          const ChartNote(id: 19, type: NoteType.airUpLeft, lane: 0, width: 4, timeMs: 4684.0, airDirection: AirDirection.upLeft),
+          // Ground Tap right in the middle of AirCrush (must NEVER auto-hit!)
+          const ChartNote(id: 20, type: NoteType.tap, lane: 6, width: 4, timeMs: 1800.0),
+        ],
+      );
+
+      final bridge = HybridChuniEngineBridge();
+      addTearDown(bridge.dispose);
+      final backends = <String>[
+        'dart',
+        if (bridge.nativeLoader.hasJudgeSession) 'native',
+      ];
+      final noteById = {for (final n in chart.notes) n.id: n};
+
+      for (final backend in backends) {
+        for (final mode in ['120hz', '60hz', 'jitter']) {
+          final session = backend == 'native'
+              ? await bridge.createSession(chart)
+              : DartJudgeSession(chart: chart);
+          final synth = AutoAirSynthesizer.fromChart(chart);
+          final rng = math.Random(1337);
+          SessionSnapshot snap = SessionSnapshot.empty;
+          int airJc = 0;
+          int airJ = 0;
+          int airA = 0;
+          int airM = 0;
+          int groundMiss = 0;
+          int groundHit = 0;
+
+          double t = 0.0;
+          while (t <= 5500.0) {
+            final autoAir = synth.step(
+              nowMs: t,
+              completedNoteIds: snap.completedNoteIds,
+            );
+            // Decorative ALD at 300..420ms (before AirUp #2 @ 520ms) must NOT raise airMask6!
+            if (t >= 300.0 && t <= 420.0) {
+              expect(
+                autoAir.airMask6,
+                0,
+                reason: 'Decorative ALD (density==0) must never raise airMask6 ($backend/$mode @ ${t}ms)',
+              );
+            }
+            snap = session.step(
+              nowMs: t,
+              sliderMask32: 0,
+              airMask6: autoAir.airMask6,
+              airMotion: autoAir.airMotion,
+            );
+            for (final ev in snap.recentEvents) {
+              final n = noteById[ev.noteId];
+              final isAir = ev.isAir || (n?.isAirNote ?? false);
+              if (isAir) {
+                switch (ev.kind) {
+                  case JudgeKind.justiceCritical:
+                    airJc++;
+                    break;
+                  case JudgeKind.justice:
+                    airJ++;
+                    break;
+                  case JudgeKind.attack:
+                    airA++;
+                    break;
+                  case JudgeKind.miss:
+                    airM++;
+                    break;
+                }
+              } else {
+                if (ev.kind == JudgeKind.miss) {
+                  groundMiss++;
+                } else {
+                  groundHit++;
+                }
+              }
+            }
+            if (mode == '120hz') {
+              t += 1000.0 / 120.0;
+            } else if (mode == '60hz') {
+              t += 1000.0 / 60.0;
+            } else {
+              t += 16.0 + rng.nextDouble() * 17.0;
+            }
+          }
+          session.dispose();
+
+          // 1 (AirUp) + 20 (AirCrush) + 2 (AirHold ticks) + 6 (AirAction burst)
+          // + 3 (Down/Act/Up) + 2 (Down/Up) + 4 (AirUp stream) = 38 Air units!
+          expect(airJc, 38, reason: 'Expected 38/38 Air JC on $backend/$mode');
+          expect(airJ, 0, reason: 'Expected 0 Air JUSTICE on $backend/$mode');
+          expect(airA, 0, reason: 'Expected 0 Air ATTACK on $backend/$mode');
+          expect(airM, 0, reason: 'Expected 0 Air MISS on $backend/$mode');
+          expect(groundHit, 0, reason: 'Ground Tap must never be hit by AutoAir ($backend/$mode)');
+          expect(groundMiss, 1, reason: 'Untouched Ground Tap must miss ($backend/$mode)');
+        }
+      }
+    });
+
+    test(
+      'achieves 0 MISS & 100% JUSTICE CRITICAL across real high-difficulty .c2s charts (60Hz/120Hz/jitter, Native FFI + Pure Dart)',
+      () async {
+        final mateDir = Directory(r'E:\Game\mate');
+        if (!mateDir.existsSync()) {
+          return; // Skip only when local E:/Game/mate dataset is absent
+        }
+
+        final bridge = HybridChuniEngineBridge();
+        addTearDown(bridge.dispose);
+        await bridge.mount(mateRoot: mateDir.path);
+        final hasNative = bridge.nativeLoader.hasJudgeSession;
+
+        File? locateC2s(int musicId, int diffIdx) {
+          final idStr = musicId.toString().padLeft(4, '0');
+          final diffStr = diffIdx.toString().padLeft(2, '0');
+          for (final rel in [
+            'data/A000/music/music$idStr/${idStr}_$diffStr.c2s',
+            'bin/option/A900/music/music$idStr/${idStr}_$diffStr.c2s',
+          ]) {
+            final f = File('${mateDir.path}/$rel');
+            if (f.existsSync()) return f;
+          }
+          return null;
+        }
+
+        // Real-world stress benchmark suite covering FREEDOM DiVE (EXP 11.5 & MAS),
+        // Oshama Scramble! (ULT 15.0 w/ 163 AirCrush), B.B.K.K.B.K.K. (MAS & ULT),
+        // 0428_04, 8206_05, plus ultra-dense AirAction/AirUp/AirDown charts.
+        const benchmarks = <(String, int, int)>[
+          ('FREEDOM DiVE EXP 11.5', 196, 2),
+          ('FREEDOM DiVE MAS', 196, 3),
+          ('Oshama Scramble! ULT 15.0', 333, 4),
+          ('B.B.K.K.B.K.K. MAS', 3, 3),
+          ('B.B.K.K.B.K.K. ULT', 3, 4),
+          ('0428 ULT', 428, 4),
+          ('8206 WE', 8206, 5),
+          ('Tiger Rampage ULT', 27, 4),
+          ('Gate of Fate ULT', 63, 4),
+          ('luna blu ULT', 76, 4),
+          ('Marisa ULT', 98, 4),
+        ];
+
+        int grandTotalAirJc = 0;
+        int totalRunsVerified = 0;
+
+        for (final (label, musicId, diffIdx) in benchmarks) {
+          final c2sFile = locateC2s(musicId, diffIdx);
+          if (c2sFile == null) continue;
+
+          final dartChart = C2sParser.parse(
+            c2sFile.readAsStringSync(),
+            musicId: musicId,
+            diffIdx: diffIdx,
+            title: label,
+          );
+          final CompiledChart? nativeChart =
+              hasNative ? await bridge.loadChart(musicId, diffIdx) : null;
+
+          final backendEntries = <(String, CompiledChart)>[
+            ('dart', dartChart),
+            if (nativeChart != null && nativeChart.notes.isNotEmpty)
+              ('native', nativeChart),
+          ];
+
+          for (final (backend, chart) in backendEntries) {
+            final noteById = {for (final n in chart.notes) n.id: n};
+            for (final mode in ['120hz', '60hz', 'jitter']) {
+              totalRunsVerified++;
+              final session = backend == 'native'
+                  ? await bridge.createSession(chart)
+                  : DartJudgeSession(chart: chart);
+              final synth = AutoAirSynthesizer.fromChart(chart);
+              final rng = math.Random(42);
+              SessionSnapshot snap = SessionSnapshot.empty;
+
+              int airJc = 0;
+              int airJ = 0;
+              int airA = 0;
+              int airM = 0;
+              int groundHit = 0;
+              int groundMiss = 0;
+              final nonJcDetails = <String>[];
+
+              final endMs = chart.durationMs + 800.0;
+              double t = 0.0;
+              while (t <= endMs) {
+                final autoAir = synth.step(
+                  nowMs: t,
+                  completedNoteIds: snap.completedNoteIds,
+                );
+                snap = session.step(
+                  nowMs: t,
+                  sliderMask32: 0, // Player ground input stays 100% untouched
+                  airMask6: autoAir.airMask6,
+                  airMotion: autoAir.airMotion,
+                );
+                for (final ev in snap.recentEvents) {
+                  final n = noteById[ev.noteId];
+                  final isAir = ev.isAir || (n?.isAirNote ?? false);
+                  if (isAir) {
+                    switch (ev.kind) {
+                      case JudgeKind.justiceCritical:
+                        airJc++;
+                        break;
+                      case JudgeKind.justice:
+                        airJ++;
+                        if (nonJcDetails.length < 5) {
+                          nonJcDetails.add('J(id=${ev.noteId},${n?.type.name},dt=${ev.deltaMs.toStringAsFixed(1)})');
+                        }
+                        break;
+                      case JudgeKind.attack:
+                        airA++;
+                        if (nonJcDetails.length < 5) {
+                          nonJcDetails.add('A(id=${ev.noteId},${n?.type.name},dt=${ev.deltaMs.toStringAsFixed(1)})');
+                        }
+                        break;
+                      case JudgeKind.miss:
+                        airM++;
+                        if (nonJcDetails.length < 5) {
+                          nonJcDetails.add('MISS(id=${ev.noteId},${n?.type.name},dt=${ev.deltaMs.toStringAsFixed(1)})');
+                        }
+                        break;
+                    }
+                  } else {
+                    if (ev.kind == JudgeKind.miss) {
+                      groundMiss++;
+                    } else if (n?.type != NoteType.damage) {
+                      // Passive mine avoidance yields JC when untouched; all other
+                      // ground notes (Tap/ExTap/Flick/Hold/Slide) must NOT hit!
+                      groundHit++;
+                    }
+                  }
+                }
+                if (mode == '120hz') {
+                  t += 1000.0 / 120.0;
+                } else if (mode == '60hz') {
+                  t += 1000.0 / 60.0;
+                } else {
+                  t += 16.0 + rng.nextDouble() * 17.0;
+                }
+              }
+              session.dispose();
+              grandTotalAirJc += airJc;
+
+              expect(
+                airJc,
+                greaterThan(0),
+                reason: 'Chart $label ($backend/$mode) must judge Air units',
+              );
+              expect(
+                airM,
+                0,
+                reason: 'Zero Air MISS required on $label ($backend/$mode): $nonJcDetails',
+              );
+              expect(
+                airA,
+                0,
+                reason: 'Zero Air ATTACK required on $label ($backend/$mode): $nonJcDetails',
+              );
+              expect(
+                airJ,
+                0,
+                reason: '100% Air JUSTICE CRITICAL required on $label ($backend/$mode): $nonJcDetails',
+              );
+              expect(
+                groundHit,
+                0,
+                reason: 'AutoAir must NEVER interfere with manual ground notes on $label ($backend/$mode)',
+              );
+              expect(
+                groundMiss,
+                greaterThan(0),
+                reason: 'Untouched ground notes must miss normally on $label ($backend/$mode)',
+              );
+            }
+          }
+        }
+
+        expect(totalRunsVerified, greaterThanOrEqualTo(30));
+        expect(grandTotalAirJc, greaterThan(10000));
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
   });
 
   group('Adjustable Slider & Highway Layout Persistence & Touch Mapping', () {
@@ -982,6 +1419,7 @@ void main() {
       addTearDown(coordinator.dispose);
 
       const settings = GameplaySettings(
+        hiddenTouchpadMode: false,
         sliderHeightRatio: 0.24,
         sliderWidthRatio: 0.80,
         highwayWidthRatio: 0.80,

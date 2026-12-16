@@ -5,16 +5,14 @@ import 'package:flutter/widgets.dart';
 import '../../arcade_assets/arcade_assets.dart';
 import '../../core_types/models.dart';
 import 'arcade_loadout_models.dart';
-import 'arcade_penguin_avatar.dart';
 
 /// Reusable authentic CHUNITHM X-VERSE Player Nameplate card displaying:
-/// - Real `A000/namePlate/*.dds` (`576x228`) backdrop
-/// - Team / mode header ribbon (`CHU_UI_TeamEmblem_00_v14.dds`)
+/// - Real `A000/namePlate/*.dds` (`576x228`) backdrop with unobstructed upper artwork
 /// - Trophy rarity ribbon (`CHU_UI_title_rank_00_v10.dds`) + trophy title text
-/// - Player Level (`LV.` + bitmap digits from `CHU_UI_Common_01_v11.dds`) & Class pill
+/// - Player Level (`LV.` + bitmap digits from `CHU_UI_Common_01_v11.dds`)
 /// - Player Name in bold arcade outlined typography
 /// - Tiered Rating Badge (`CHU_UI_Common_rating_00_v13.dds` + 7-tier bitmap digits
-///   from `CHU_UI_Common_01_v11.dds`)
+///   from `CHU_UI_Common_01_v11.dds`) and play-mode pill
 class ArcadeNamePlateCard extends StatelessWidget {
   const ArcadeNamePlateCard({
     super.key,
@@ -109,7 +107,7 @@ class ArcadeNamePlateCard extends StatelessWidget {
                     begin: Alignment.topCenter,
                     end: Alignment.bottomCenter,
                     colors: <Color>[
-                      Color(0x2AFFFFFF),
+                      Color(0x18FFFFFF),
                       Color(0x00FFFFFF),
                       Color(0x200F1B33),
                     ],
@@ -117,77 +115,13 @@ class ArcadeNamePlateCard extends StatelessWidget {
                 ),
               ),
 
-              // Top Team / Mode Strip (`CHU_UI_TeamEmblem_00_v14.dds`).
+              // Trophy Honor Ribbon (`CHU_UI_title_rank_00_v10.dds`), positioned
+              // below an unobstructed upper artwork band (`y = 0..46`).
               Positioned(
-                left: 16,
-                top: 10,
-                width: showMiniCharacterIcon ? 430 : 544,
-                height: 32,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    ArcadeSprite(
-                      atlas: effectiveAtlas,
-                      textureKey: ArcadeHeaderPresets.teamEmblemSheet,
-                      crop: ArcadeHeaderPresets.teamEmblemCrop,
-                      fit: BoxFit.fill,
-                      fallback: const ArcadeParallelogramStrip(
-                        skewOffset: 10,
-                        color: ArcadeXversePalette.xverseWhite,
-                        borderColor: ArcadeXversePalette.xverseCyan,
-                        borderWidth: 1.5,
-                        padding: EdgeInsets.zero,
-                        child: SizedBox.shrink(),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Row(
-                        children: <Widget>[
-                          Container(
-                            width: 8,
-                            height: 8,
-                            decoration: const BoxDecoration(
-                              color: ArcadeXversePalette.xverseCyan,
-                              shape: BoxShape.circle,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              loadout.teamTag,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: ArcadeXversePalette.xverseInk,
-                                fontSize: 14,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 1.0,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            loadout.classEmblem,
-                            style: const TextStyle(
-                              color: Color(0xFF0284C7),
-                              fontSize: 13,
-                              fontWeight: FontWeight.w900,
-                              letterSpacing: 0.8,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // Trophy Honor Ribbon (`CHU_UI_title_rank_00_v10.dds`).
-              Positioned(
-                left: 16,
-                top: 48,
-                width: showMiniCharacterIcon ? 430 : 544,
-                height: 46,
+                left: 18,
+                top: 46,
+                width: showMiniCharacterIcon ? 426 : 540,
+                height: 44,
                 child: _TrophyRibbonBar(
                   atlas: effectiveAtlas,
                   title: trophy.name,
@@ -197,9 +131,9 @@ class ArcadeNamePlateCard extends StatelessWidget {
 
               // Player Level (`LV.` + bitmap digits) + Player Name plate.
               Positioned(
-                left: 16,
+                left: 18,
                 top: 102,
-                width: showMiniCharacterIcon ? 430 : 544,
+                width: showMiniCharacterIcon ? 426 : 540,
                 height: 52,
                 child: ArcadeSlantedPlate(
                   skewOffset: 12,
@@ -275,10 +209,10 @@ class ArcadeNamePlateCard extends StatelessWidget {
               // Bottom-Left Tiered Rating Badge (`CHU_UI_Common_rating_00_v13.dds`
               // + 7-tier bitmap digits from `CHU_UI_Common_01_v11.dds`).
               Positioned(
-                left: 16,
+                left: 18,
                 bottom: 10,
                 width: 268,
-                height: 54,
+                height: 52,
                 child: _TieredRatingBadge(
                   atlas: effectiveAtlas,
                   tier: ratingTier,
@@ -289,7 +223,7 @@ class ArcadeNamePlateCard extends StatelessWidget {
               // Play-mode & Play-count pill next to Rating Badge.
               if (!showMiniCharacterIcon)
                 Positioned(
-                  right: 16,
+                  right: 18,
                   bottom: 14,
                   height: 44,
                   child: ArcadeParallelogramStrip(
@@ -559,7 +493,7 @@ class _TieredRatingBadge extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: <Widget>[
@@ -613,12 +547,13 @@ class _TieredRatingBadge extends StatelessWidget {
 /// - **Left**: Active Character Portrait Frame (`A000/ddsImage/*_01.dds` / `*_02.dds`)
 ///   + character name plate.
 /// - **Center-Left**: Real `A000/namePlate/*.dds` with Trophy ribbon, Player Name,
-///   Level/Class, and 7-tier bitmap Rating Badge (`CHU_UI_Common_rating_00_v13.dds`
+///   Level, and 7-tier bitmap Rating Badge (`CHU_UI_Common_rating_00_v13.dds`
 ///   + `CHU_UI_Common_01_v11.dds`).
 /// - **Center-Right**: Screen Title Marquee (`CHU_UI_Time_title_00_v11.dds`) +
 ///   Track counter (`TRACK 1/3` via `CHU_UI_Time_00_v10.dds`).
-/// - **Right**: Live `ArcadePenguinAvatar` paper-doll + animated bitmap Countdown
-///   Timer (`CHU_UI_Time_00_v10.dds` or `∞` in Free Play) + UserBox tap trigger.
+/// - **Right**: Animated bitmap Countdown Timer (`CHU_UI_Time_00_v10.dds` or
+///   `∞` in Free Play) + UserBox / Audio / Options tap trigger anchored cleanly
+///   to the right edge.
 class ArcadePlayerHeaderBar extends StatefulWidget {
   const ArcadePlayerHeaderBar({
     super.key,
@@ -658,7 +593,7 @@ class ArcadePlayerHeaderBar extends StatefulWidget {
   /// `165px` at `1920px` width.
   final double? height;
 
-  /// Enables Penguin idle bounce & critical timer pulse animations.
+  /// Enables critical timer pulse animations.
   final bool animate;
 
   @override
@@ -755,7 +690,7 @@ class _ArcadePlayerHeaderBarState extends State<ArcadePlayerHeaderBar>
                 height: ArcadePlayerHeaderBar.canonicalHeight,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
+                    horizontal: 16,
                     vertical: 6,
                   ),
                   child: Row(
@@ -778,7 +713,7 @@ class _ArcadePlayerHeaderBarState extends State<ArcadePlayerHeaderBar>
                           ),
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 14),
 
                       // CENTER-LEFT: Authentic 576x228 NamePlate + Trophy + Rating
                       GestureDetector(
@@ -794,7 +729,7 @@ class _ArcadePlayerHeaderBarState extends State<ArcadePlayerHeaderBar>
                       ),
                       const SizedBox(width: 18),
 
-                      // CENTER-RIGHT: Screen Title Marquee + Track Counter
+                      // CENTER: Screen Title Marquee + Track Counter
                       Expanded(
                         child: _ScreenTitleAndTrackCluster(
                           atlas: effectiveAtlas,
@@ -803,13 +738,11 @@ class _ArcadePlayerHeaderBarState extends State<ArcadePlayerHeaderBar>
                           maxTracks: widget.maxTracks,
                         ),
                       ),
-                      const SizedBox(width: 16),
+                      const SizedBox(width: 18),
 
-                      // RIGHT: Countdown Timer + Live Penguin Avatar + UserBox Trigger
-                      _RightTimerAndAvatarCluster(
+                      // RIGHT: Countdown Timer + UserBox Trigger anchored to right edge
+                      _RightTimerAndUserBoxCluster(
                         atlas: effectiveAtlas,
-                        catalog: effectiveCatalog,
-                        loadout: widget.loadout,
                         remainingSeconds: widget.remainingSeconds,
                         isFreePlayInfinite: widget.isFreePlayInfinite ||
                             widget.remainingSeconds == null,
@@ -901,7 +834,7 @@ class _CharacterPortraitFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      width: 196,
+      width: 204,
       height: 150,
       child: ArcadeSlantedPlate(
         skewOffset: 14,
@@ -1011,7 +944,7 @@ class _ScreenTitleAndTrackCluster extends StatelessWidget {
       children: <Widget>[
         // Top accent trim (`CHU_UI_Time_title_00_v11.dds` white mask tinted X-VERSE yellow/cyan)
         SizedBox(
-          width: 470,
+          width: 520,
           height: 18,
           child: ArcadeSprite(
             atlas: atlas,
@@ -1045,7 +978,7 @@ class _ScreenTitleAndTrackCluster extends StatelessWidget {
         // sprite when available, or crisp bold white arcade title + subtitle
         // matched to X-VERSE cabinet styling so it is 100% bold & unmistakable).
         ArcadeSlantedPlate(
-          width: 506,
+          width: 560,
           height: 72,
           skewOffset: 18,
           chamfer: 8,
@@ -1062,14 +995,14 @@ class _ScreenTitleAndTrackCluster extends StatelessWidget {
           accentColor: ArcadeXversePalette.xverseYellow,
           accentWidth: 9,
           borderWidth: 2.5,
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 3),
+          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 3),
           child: Center(
             child: screenKind.titlePlateCrop != null
                 ? ArcadeSprite(
                     atlas: atlas,
                     textureKey: ArcadeHeaderPresets.timeTitleSheet,
                     crop: screenKind.titlePlateCrop,
-                    width: 452,
+                    width: 496,
                     height: 58,
                     tint: ArcadeXversePalette.xverseWhite,
                     fit: BoxFit.contain,
@@ -1083,7 +1016,7 @@ class _ScreenTitleAndTrackCluster extends StatelessWidget {
         // Track Counter (`TRACK 1/3` using `CHU_UI_Time_00_v10.dds` white-mask sprites
         // tinted to authentic CHUNITHM navy pill + yellow TRACK + crisp white digits).
         SizedBox(
-          width: 248,
+          width: 264,
           height: 36,
           child: Stack(
             alignment: Alignment.center,
@@ -1218,11 +1151,9 @@ class _ArcadeTitleMarqueeLabel extends StatelessWidget {
   }
 }
 
-class _RightTimerAndAvatarCluster extends StatelessWidget {
-  const _RightTimerAndAvatarCluster({
+class _RightTimerAndUserBoxCluster extends StatelessWidget {
+  const _RightTimerAndUserBoxCluster({
     required this.atlas,
-    required this.catalog,
-    required this.loadout,
     required this.remainingSeconds,
     required this.isFreePlayInfinite,
     required this.pulseAnimation,
@@ -1231,8 +1162,6 @@ class _RightTimerAndAvatarCluster extends StatelessWidget {
   });
 
   final ArcadeTextureAtlas atlas;
-  final ArcadeA000Catalog catalog;
-  final ArcadeLoadoutSelection loadout;
   final int? remainingSeconds;
   final bool isFreePlayInfinite;
   final Animation<double> pulseAnimation;
@@ -1262,7 +1191,8 @@ class _RightTimerAndAvatarCluster extends StatelessWidget {
       children: <Widget>[
         // Countdown Timer (`CHU_UI_Time_00_v10.dds` 72x94 or `∞`)
         SizedBox(
-          width: 176,
+          key: const Key('header_timer_plate'),
+          width: 192,
           height: 146,
           child: ArcadeSlantedPlate(
             skewOffset: 12,
@@ -1281,7 +1211,7 @@ class _RightTimerAndAvatarCluster extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.center,
               children: <Widget>[
                 SizedBox(
-                  width: 136,
+                  width: 144,
                   height: 26,
                   child: ArcadeSprite(
                     atlas: atlas,
@@ -1311,8 +1241,8 @@ class _RightTimerAndAvatarCluster extends StatelessWidget {
                             textureKey: ArcadeAtlasPresets.timerSheet,
                             crop: ArcadeAtlasPresets.timerInfinityRect,
                             tint: timerTint,
-                            width: 118,
-                            height: 66,
+                            width: 122,
+                            height: 68,
                             fit: BoxFit.contain,
                             fallback: const ArcadeOutlinedText(
                               '∞',
@@ -1356,18 +1286,19 @@ class _RightTimerAndAvatarCluster extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(width: 12),
+        const SizedBox(width: 14),
 
-        // UserBox / Play Prep Trigger Button
+        // UserBox / Play Prep / Audio Trigger Button anchored flush to right edge
         ArcadeTactileButton(
+          key: const Key('header_userbox_button'),
           onPressed: onOpenUserBox,
           primaryColor: ArcadeXversePalette.xverseYellow,
           secondaryColor: ArcadeXversePalette.xverseGold,
           borderColor: ArcadeXversePalette.xverseNavyOutline,
           glowColor: ArcadeXversePalette.xverseCyan,
-          width: 162,
-          height: 116,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          width: 224,
+          height: 136,
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
           semanticLabel: 'Open UserBox and Play Options',
           child: const Column(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -1376,53 +1307,22 @@ class _RightTimerAndAvatarCluster extends StatelessWidget {
                 'USER BOX',
                 style: TextStyle(
                   color: ArcadeXversePalette.xverseInk,
-                  fontSize: 21,
+                  fontSize: 23,
                   fontWeight: FontWeight.w900,
-                  letterSpacing: 1.0,
+                  letterSpacing: 1.2,
                 ),
               ),
-              SizedBox(height: 4),
+              SizedBox(height: 5),
               Text(
-                'OPTIONS / AVATAR',
+                'CUSTOMIZE / AUDIO',
                 style: TextStyle(
                   color: Color(0xFF1E3A5F),
-                  fontSize: 11,
+                  fontSize: 11.5,
                   fontWeight: FontWeight.w900,
-                  letterSpacing: 0.7,
+                  letterSpacing: 0.9,
                 ),
               ),
             ],
-          ),
-        ),
-        const SizedBox(width: 10),
-
-        // Live 16-layer CHUNITHM Penguin Paper-Doll Avatar
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onOpenUserBox,
-          child: Container(
-            width: 138,
-            height: 150,
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: <Color>[Color(0xAAFFFFFF), Color(0xDDCCF2FF)],
-              ),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: ArcadeXversePalette.xverseCyan,
-                width: 2.2,
-              ),
-            ),
-            child: ArcadePenguinAvatar(
-              loadout: loadout.avatar,
-              atlas: atlas,
-              catalog: catalog,
-              width: 134,
-              height: 146,
-              animate: animate,
-            ),
           ),
         ),
       ],

@@ -3,41 +3,61 @@ import 'dart:math' as math;
 import '../core_types/interfaces.dart';
 import '../core_types/models.dart';
 
-/// Timing windows (in milliseconds) for Chunithm-style judgement.
+/// Timing windows (in milliseconds) for authentic CHUNITHM v2.50 (X-VERSE) judgement.
 ///
-/// Defaults match standard 60fps frame timings from `JudgeTiming.ini`:
-/// - JUSTICE CRITICAL: ±33.33ms (2 frames)
-/// - JUSTICE:          ±66.67ms (4 frames)
-/// - ATTACK:          ±100.00ms (6 frames)
-/// - MISS:            ±133.33ms (8 frames)
-/// - ExTAP (authentic arcade — "黄键碰到就 JC", ONLY JC or MISS):
-///   * Hit window:        [-exTapMs, +exTapMs] (default ±100.0ms / ±6 frames)
-///   * Fresh tap / lateral slide-in anywhere in [-exTapMs, +exTapMs] -> JC (deltaMs = 0.0, NO FAST/LATE)
-///   * Already-held / sliding-over contact at judge line [-16.67ms, +exTapMs] -> JC (deltaMs = 0.0)
-///   * Untouched timeout: > +exTapMs -> MISS (NEVER JUSTICE, NEVER ATTACK)
-/// - FLICK (authentic arcade — NO FAST EVER, early entry forgiven):
-///   * Early contact/slide: -116.67ms..0ms (7 frames) -> JC (deltaMs clamped to 0.0)
-///   * Late JC:             0ms..+66.67ms (4 frames) -> JC (deltaMs >= 0.0)
-///   * Late JUSTICE:        +66.67ms..+100.0ms (6 frames) -> LATE JUSTICE
-///   * Late ATTACK:         +100.0ms..+133.33ms (8 frames) -> LATE ATTACK
-///   * Tap-only timeout:    > +133.33ms -> LATE ATTACK (never JUSTICE, never FAST)
-///   * Untouched timeout:   > +133.33ms -> MISS
+/// All `JudgeTiming.ini` frame values are authored in **60Hz frames**
+/// (`1.0 F@60 = 1000 / 60 = 16.666667 ms = 2.0 F@120`), evaluated in continuous
+/// milliseconds regardless of 60Hz/120Hz polling rate:
+/// - `[TAP.EASY]`:    JCR ±33.333ms (±2F), JUS ±66.667ms (±4F), ATK/MIS ±100.0ms (±6F), JHV ±16.667ms (±1F)
+/// - `[EXT.EASY]`:    JCR ±100.0ms (±6F), JHV ±100.0ms (ONLY JC or MISS, zero FAST/LATE)
+/// - `[FLICK.SLASH]`: JCR ±83.333ms (±5F, JHV ±5F -> zero FAST/LATE), JUS ±166.667ms (±10F), tap-only timeout -> LATE ATTACK
+/// - `[KEEP]`:        OFFSET -8.333ms (-0.5F), JCR 50ms (3F), JUS 100ms (6F), ATK 150ms (9F), >150ms MISS (zero FAST/LATE)
+/// - `[AIRHOLD]`:     OFFSET -8.333ms (-0.5F), JCR 200ms (12F), JUS 400ms (24F), ATK 600ms (36F), >600ms MISS (zero FAST/LATE)
+/// - `[AIR.TAPUP]`:   JCR [-100*(LOG=6F), +150]ms, JUS [-83.33, +233.33]ms, ATK [-166.67, +316.67]ms
+/// - `[AIR.FLICKUP]`: JCR [-100*, +200]ms, JUS [-83.33, +283.33]ms, ATK [-166.67, +366.67]ms
+/// - `[AIR.TAPDOWN]` & `[AIR.ACTION]`: JCR ±100ms, JUS ±183.333ms, ATK ±266.667ms
+/// - `[AIR.LADDER]` (`ALD` density > 0): JCR ±266.667ms (ONLY JC or MISS)
+/// - `[MINE]`:        IN -35.0ms (-2.1F), OUT +16.667ms (+1.0F), exact lane (`tol = 0`), +1 unit
 class JudgeTimingConfig {
+  static const double msPerFrame = 1000.0 / 60.0;
+  static const double jhvTapMs = 1000.0 / 60.0; // ±1.0 F@60 = ±16.666667 ms
+
   const JudgeTimingConfig({
-    this.jcMs = 33.333,
-    this.jMs = 66.667,
-    this.aMs = 100.0,
-    this.mMs = 133.333,
-    this.exTapMs = 100.0,
-    this.flickEarlyMs = 116.667,
-    this.flickJcMs = 66.667,
-    this.flickJMs = 100.0,
-    this.flickAMs = 133.333,
-    this.airJcMs = 83.333,
-    this.airJMs = 116.667,
-    this.airAMs = 150.0,
-    this.mineBeforeMs = 16.667,
-    this.mineAfterMs = 33.333,
+    this.jcMs = 1000.0 / 30.0, // 33.333333 ms (2.0 F@60)
+    this.jMs = 2000.0 / 30.0, // 66.666667 ms (4.0 F@60)
+    this.aMs = 100.0, // 100.000 ms (6.0 F@60)
+    this.mMs = 100.0, // 100.000 ms (6.0 F@60, no zombie gap)
+    this.exTapMs = 100.0, // 100.000 ms (6.0 F@60)
+    this.flickEarlyMs = 1000.0 / 6.0, // 166.666667 ms (10.0 F@60)
+    this.flickJcMs = 500.0 / 6.0, // 83.333333 ms (5.0 F@60)
+    this.flickJMs = 1000.0 / 6.0, // 166.666667 ms (10.0 F@60)
+    this.flickAMs = 1000.0 / 6.0, // 166.666667 ms (10.0 F@60)
+    this.keepOffsetMs = -1000.0 / 120.0, // -8.333333 ms (-0.5 F@60)
+    this.keepJcMs = 50.0, // 3.0 F@60
+    this.keepJMs = 100.0, // 6.0 F@60
+    this.keepAMs = 150.0, // 9.0 F@60
+    this.airHoldOffsetMs = -1000.0 / 120.0, // -8.333333 ms (-0.5 F@60)
+    this.airHoldJcMs = 200.0, // 12.0 F@60
+    this.airHoldJMs = 400.0, // 24.0 F@60
+    this.airHoldAMs = 600.0, // 36.0 F@60
+    this.airJcMs = 100.0, // 6.0 F@60 (AirDown / AirAction)
+    this.airJMs = 1100.0 / 6.0, // 183.333333 ms (11.0 F@60)
+    this.airAMs = 1600.0 / 6.0, // 266.666667 ms (16.0 F@60)
+    this.airUpFastJcMs = 100.0, // LOG = 6 F@60 latch -> [-100, 0]ms
+    this.airUpFastJMs = 500.0 / 6.0, // 83.333333 ms (-5.0 F@60)
+    this.airUpFastAMs = 1000.0 / 6.0, // 166.666667 ms (-10.0 F@60)
+    this.airUpLateJcMs = 150.0, // +9.0 F@60
+    this.airUpLateJMs = 1400.0 / 6.0, // 233.333333 ms (+14.0 F@60)
+    this.airUpLateAMs = 1900.0 / 6.0, // 316.666667 ms (+19.0 F@60)
+    this.airFlickUpLateJcMs = 200.0, // +12.0 F@60
+    this.airFlickUpLateJMs = 1700.0 / 6.0, // 283.333333 ms (+17.0 F@60)
+    this.airFlickUpLateAMs = 2200.0 / 6.0, // 366.666667 ms (+22.0 F@60)
+    this.airFlickDownLateJcMs = 150.0, // +9.0 F@60
+    this.airFlickDownLateJMs = 1400.0 / 6.0, // 233.333333 ms (+14.0 F@60)
+    this.airFlickDownLateAMs = 1900.0 / 6.0, // 316.666667 ms (+19.0 F@60)
+    this.airLadderMs = 1600.0 / 6.0, // 266.666667 ms (±16.0 F@60)
+    this.mineBeforeMs = 35.0, // -2.1 F@60
+    this.mineAfterMs = 100.0 / 6.0, // +1.0 F@60 = 16.666667 ms
     this.holdGraceMs = 150.0,
     this.judgeOffsetMs = 0.0,
     this.autoPlay = false,
@@ -52,18 +72,116 @@ class JudgeTimingConfig {
   final double flickJcMs;
   final double flickJMs;
   final double flickAMs;
+  final double keepOffsetMs;
+  final double keepJcMs;
+  final double keepJMs;
+  final double keepAMs;
+  final double airHoldOffsetMs;
+  final double airHoldJcMs;
+  final double airHoldJMs;
+  final double airHoldAMs;
   final double airJcMs;
   final double airJMs;
   final double airAMs;
+  final double airUpFastJcMs;
+  final double airUpFastJMs;
+  final double airUpFastAMs;
+  final double airUpLateJcMs;
+  final double airUpLateJMs;
+  final double airUpLateAMs;
+  final double airFlickUpLateJcMs;
+  final double airFlickUpLateJMs;
+  final double airFlickUpLateAMs;
+  final double airFlickDownLateJcMs;
+  final double airFlickDownLateJMs;
+  final double airFlickDownLateAMs;
+  final double airLadderMs;
   final double mineBeforeMs;
   final double mineAfterMs;
   final double holdGraceMs;
   final double judgeOffsetMs;
   final bool autoPlay;
 
-  static const double _msPerFrame = 1000.0 / 60.0;
+  static const double _msPerFrame = msPerFrame;
 
-  /// Parses timing windows from a plaintext `JudgeTiming.ini` file.
+  /// Serializes this timing configuration into the exact JSON schema accepted
+  /// by native Rust `chuni_session_create` (`chuni_types::JudgeConfig`).
+  ///
+  /// Defaults to `laneToleranceHalfUnits = 0` (authentic `chusanApp.exe`
+  /// `0x00c413b1` exact chart lane width, zero ±1 neighbor inflation).
+  Map<String, dynamic> toNativeJudgeConfigJson({
+    String skillGaugeMode = 'normal',
+    double audioOffsetMs = 0.0,
+    int laneToleranceHalfUnits = 0,
+  }) =>
+      <String, dynamic>{
+        'tap': <String, double>{
+          'justice_critical': jcMs,
+          'justice': jMs,
+          'attack': aMs,
+          'miss': mMs,
+        },
+        'ex_tap': <String, double>{
+          'justice_critical': exTapMs,
+          'justice': exTapMs,
+          'attack': exTapMs,
+          'miss': exTapMs,
+        },
+        'flick': <String, double>{
+          'justice_critical': flickJcMs,
+          'justice': flickJMs,
+          'attack': flickAMs,
+          'miss': flickAMs,
+        },
+        'hold': <String, double>{
+          'justice_critical': keepJcMs,
+          'justice': keepJMs,
+          'attack': keepAMs,
+          'miss': keepAMs,
+        },
+        'slide': <String, double>{
+          'justice_critical': keepJcMs,
+          'justice': keepJMs,
+          'attack': keepAMs,
+          'miss': keepAMs,
+        },
+        'air': <String, double>{
+          'justice_critical': airJcMs,
+          'justice': airJMs,
+          'attack': airAMs,
+          'miss': airAMs,
+        },
+        'air_action': <String, double>{
+          'justice_critical': airJcMs,
+          'justice': airJMs,
+          'attack': airAMs,
+          'miss': airAMs,
+        },
+        'air_hold': <String, double>{
+          'justice_critical': airHoldJcMs,
+          'justice': airHoldJMs,
+          'attack': airHoldAMs,
+          'miss': airHoldAMs,
+        },
+        'air_crush': <String, double>{
+          'justice_critical': airLadderMs,
+          'justice': airLadderMs,
+          'attack': airLadderMs,
+          'miss': airLadderMs,
+        },
+        'mine': <String, double>{
+          'justice_critical': mineBeforeMs,
+          'justice': mineBeforeMs,
+          'attack': mineBeforeMs,
+          'miss': mineAfterMs,
+        },
+        'audio_offset_ms': audioOffsetMs,
+        'judge_offset_ms': judgeOffsetMs,
+        'lane_tolerance_half_units': laneToleranceHalfUnits,
+        'skill_gauge_mode': skillGaugeMode,
+      };
+
+  /// Parses timing windows from a plaintext `JudgeTiming.ini` file (60Hz frame units).
   factory JudgeTimingConfig.fromIni(
     String iniContent, {
     bool hardMode = false,
@@ -92,10 +210,18 @@ class JudgeTimingConfig {
       }
     }
 
-    final tapSec = sections[hardMode ? 'TAP.HARD' : 'TAP.EASY'] ?? sections['TAP.EASY'] ?? const {};
-    final extSec = sections[hardMode ? 'EXT.HARD' : 'EXT.EASY'] ?? sections['EXT.EASY'] ?? const {};
+    final tapSec =
+        sections[hardMode ? 'TAP.HARD' : 'TAP.EASY'] ?? sections['TAP.EASY'] ?? const {};
+    final extSec =
+        sections[hardMode ? 'EXT.HARD' : 'EXT.EASY'] ?? sections['EXT.EASY'] ?? const {};
     final flickSec = sections['FLICK.SLASH'] ?? const {};
-    final airSec = sections['AIR.TAPUP'] ?? const {};
+    final keepSec = sections['KEEP'] ?? const {};
+    final airHoldSec = sections['AIRHOLD'] ?? const {};
+    final airTapUpSec = sections['AIR.TAPUP'] ?? const {};
+    final airFlickUpSec = sections['AIR.FLICKUP'] ?? const {};
+    final airTapDownSec = sections['AIR.TAPDOWN'] ?? sections['AIR.ACTION'] ?? const {};
+    final airFlickDownSec = sections['AIR.FLICKDOWN'] ?? const {};
+    final airLadderSec = sections['AIR.LADDER'] ?? const {};
     final mineSec = sections['MINE'] ?? const {};
     final offsetSec = sections['OFFSET'] ?? const {};
 
@@ -105,24 +231,69 @@ class JudgeTimingConfig {
       return v.abs() * _msPerFrame;
     }
 
-    final jc = framesToMs(tapSec, 'LATE_JCR', 33.333);
-    final j = framesToMs(tapSec, 'LATE_JUS', 66.667);
+    double signedFramesToMs(Map<String, double> s, String key, double fallbackMs) {
+      final v = s[key];
+      if (v == null) return fallbackMs;
+      return v * _msPerFrame;
+    }
+
+    final jc = framesToMs(tapSec, 'LATE_JCR', 1000.0 / 30.0);
+    final j = framesToMs(tapSec, 'LATE_JUS', 2000.0 / 30.0);
     final a = framesToMs(tapSec, 'LATE_ATK', 100.0);
-    final mRaw = framesToMs(tapSec, 'LATE_MIS', 133.333);
-    final m = math.max(mRaw, a + 33.333);
+    // Authentic `LATE_MIS` matches `LATE_ATK` (6F = 100.0ms) — never inflate by +33.33ms!
+    final m = framesToMs(tapSec, 'LATE_MIS', a);
 
     final ex = framesToMs(extSec, 'LATE_JCR', a);
-    final flickEarly = framesToMs(flickSec, 'FAST_ATK', 116.667);
-    final flickJc = framesToMs(flickSec, 'LATE_JCR', 66.667);
-    final flickJ = math.max(framesToMs(flickSec, 'LATE_JUS', 100.0), flickJc);
-    final flickA = math.max(framesToMs(flickSec, 'LATE_ATK', 133.333), flickJ);
+    final flickEarly = framesToMs(flickSec, 'FAST_ATK', 1000.0 / 6.0);
+    final flickJc = framesToMs(flickSec, 'LATE_JCR', 500.0 / 6.0);
+    final flickJ = math.max(framesToMs(flickSec, 'LATE_JUS', 1000.0 / 6.0), flickJc);
+    final flickA = math.max(framesToMs(flickSec, 'LATE_ATK', flickJ), flickJ);
 
-    final airJc = math.max(framesToMs(airSec, 'LATE_JCR', 100.0), 83.333);
-    final airJ = math.max(framesToMs(airSec, 'LATE_JUS', 150.0), airJc + 33.333);
-    final airA = math.max(framesToMs(airSec, 'LATE_ATK', 200.0), airJ + 33.333);
+    final keepOffset = signedFramesToMs(keepSec, 'OFFSET', -1000.0 / 120.0);
+    final keepJc = framesToMs(keepSec, 'KEEP_JCR', 50.0);
+    final keepJ = math.max(framesToMs(keepSec, 'KEEP_JUS', 100.0), keepJc);
+    final keepA = math.max(framesToMs(keepSec, 'KEEP_ATK', 150.0), keepJ);
 
-    final mineIn = framesToMs(mineSec, 'IN', 16.667);
-    final mineOut = framesToMs(mineSec, 'OUT', 33.333);
+    final airHoldOffset = signedFramesToMs(airHoldSec, 'OFFSET', -1000.0 / 120.0);
+    final airHoldJc = framesToMs(airHoldSec, 'KEEP_JCR', 200.0);
+    final airHoldJ = math.max(framesToMs(airHoldSec, 'KEEP_JUS', 400.0), airHoldJc);
+    final airHoldA = math.max(framesToMs(airHoldSec, 'KEEP_ATK', 600.0), airHoldJ);
+
+    final airJc = framesToMs(airTapDownSec, 'LATE_JCR', 100.0);
+    final airJ = math.max(framesToMs(airTapDownSec, 'LATE_JUS', 1100.0 / 6.0), airJc);
+    final airA = math.max(framesToMs(airTapDownSec, 'LATE_ATK', 1600.0 / 6.0), airJ);
+
+    final airUpLog = framesToMs(airTapUpSec, 'LOG', 100.0);
+    final airUpFastJ = framesToMs(airTapUpSec, 'FAST_JUS', 500.0 / 6.0);
+    final airUpFastA = framesToMs(airTapUpSec, 'FAST_ATK', 1000.0 / 6.0);
+    final airUpLateJc = framesToMs(airTapUpSec, 'LATE_JCR', 150.0);
+    final airUpLateJ = math.max(framesToMs(airTapUpSec, 'LATE_JUS', 1400.0 / 6.0), airUpLateJc);
+    final airUpLateA = math.max(framesToMs(airTapUpSec, 'LATE_ATK', 1900.0 / 6.0), airUpLateJ);
+
+    final airFlickUpLateJc = framesToMs(airFlickUpSec, 'LATE_JCR', 200.0);
+    final airFlickUpLateJ = math.max(
+      framesToMs(airFlickUpSec, 'LATE_JUS', 1700.0 / 6.0),
+      airFlickUpLateJc,
+    );
+    final airFlickUpLateA = math.max(
+      framesToMs(airFlickUpSec, 'LATE_ATK', 2200.0 / 6.0),
+      airFlickUpLateJ,
+    );
+
+    final airFlickDownLateJc = framesToMs(airFlickDownSec, 'LATE_JCR', 150.0);
+    final airFlickDownLateJ = math.max(
+      framesToMs(airFlickDownSec, 'LATE_JUS', 1400.0 / 6.0),
+      airFlickDownLateJc,
+    );
+    final airFlickDownLateA = math.max(
+      framesToMs(airFlickDownSec, 'LATE_ATK', 1900.0 / 6.0),
+      airFlickDownLateJ,
+    );
+
+    final airLadder = framesToMs(airLadderSec, 'LATE_JCR', 1600.0 / 6.0);
+
+    final mineIn = framesToMs(mineSec, 'IN', 35.0);
+    final mineOut = framesToMs(mineSec, 'OUT', 100.0 / 6.0);
     final iniJudgeOffset = (offsetSec['JUDGE'] ?? 0.0) * _msPerFrame;
 
     return JudgeTimingConfig(
@@ -135,11 +306,33 @@ class JudgeTimingConfig {
       flickJcMs: flickJc,
       flickJMs: flickJ,
       flickAMs: flickA,
+      keepOffsetMs: keepOffset,
+      keepJcMs: keepJc,
+      keepJMs: keepJ,
+      keepAMs: keepA,
+      airHoldOffsetMs: airHoldOffset,
+      airHoldJcMs: airHoldJc,
+      airHoldJMs: airHoldJ,
+      airHoldAMs: airHoldA,
       airJcMs: airJc,
       airJMs: airJ,
       airAMs: airA,
+      airUpFastJcMs: airUpLog,
+      airUpFastJMs: airUpFastJ,
+      airUpFastAMs: airUpFastA,
+      airUpLateJcMs: airUpLateJc,
+      airUpLateJMs: airUpLateJ,
+      airUpLateAMs: airUpLateA,
+      airFlickUpLateJcMs: airFlickUpLateJc,
+      airFlickUpLateJMs: airFlickUpLateJ,
+      airFlickUpLateAMs: airFlickUpLateA,
+      airFlickDownLateJcMs: airFlickDownLateJc,
+      airFlickDownLateJMs: airFlickDownLateJ,
+      airFlickDownLateAMs: airFlickDownLateA,
+      airLadderMs: airLadder,
       mineBeforeMs: mineIn,
       mineAfterMs: mineOut,
+      holdGraceMs: keepA,
       judgeOffsetMs: judgeOffsetMs + iniJudgeOffset,
       autoPlay: autoPlay,
     );
@@ -157,12 +350,17 @@ class JudgeTimingConfig {
 
     final resolvedAMs = readNum('aMs', 'a_ms', base.aMs);
     final hasExplicitAMs = cfg.containsKey('aMs') || cfg.containsKey('a_ms');
+    final resolvedKeepAMs = readNum(
+      'keepAMs',
+      'keep_a_ms',
+      readNum('holdGraceMs', 'hold_grace_ms', base.keepAMs),
+    );
 
     return JudgeTimingConfig(
       jcMs: readNum('jcMs', 'jc_ms', base.jcMs),
       jMs: readNum('jMs', 'j_ms', base.jMs),
       aMs: resolvedAMs,
-      mMs: readNum('mMs', 'm_ms', base.mMs),
+      mMs: readNum('mMs', 'm_ms', hasExplicitAMs ? resolvedAMs : base.mMs),
       exTapMs: readNum(
         'exTapMs',
         'ex_tap_ms',
@@ -172,12 +370,58 @@ class JudgeTimingConfig {
       flickJcMs: readNum('flickJcMs', 'flick_jc_ms', base.flickJcMs),
       flickJMs: readNum('flickJMs', 'flick_j_ms', base.flickJMs),
       flickAMs: readNum('flickAMs', 'flick_a_ms', base.flickAMs),
+      keepOffsetMs: readNum('keepOffsetMs', 'keep_offset_ms', base.keepOffsetMs),
+      keepJcMs: readNum('keepJcMs', 'keep_jc_ms', base.keepJcMs),
+      keepJMs: readNum('keepJMs', 'keep_j_ms', base.keepJMs),
+      keepAMs: resolvedKeepAMs,
+      airHoldOffsetMs:
+          readNum('airHoldOffsetMs', 'air_hold_offset_ms', base.airHoldOffsetMs),
+      airHoldJcMs: readNum('airHoldJcMs', 'air_hold_jc_ms', base.airHoldJcMs),
+      airHoldJMs: readNum('airHoldJMs', 'air_hold_j_ms', base.airHoldJMs),
+      airHoldAMs: readNum('airHoldAMs', 'air_hold_a_ms', base.airHoldAMs),
       airJcMs: readNum('airJcMs', 'air_jc_ms', base.airJcMs),
       airJMs: readNum('airJMs', 'air_j_ms', base.airJMs),
       airAMs: readNum('airAMs', 'air_a_ms', base.airAMs),
+      airUpFastJcMs: readNum('airUpFastJcMs', 'air_up_fast_jc_ms', base.airUpFastJcMs),
+      airUpFastJMs: readNum('airUpFastJMs', 'air_up_fast_j_ms', base.airUpFastJMs),
+      airUpFastAMs: readNum('airUpFastAMs', 'air_up_fast_a_ms', base.airUpFastAMs),
+      airUpLateJcMs: readNum('airUpLateJcMs', 'air_up_late_jc_ms', base.airUpLateJcMs),
+      airUpLateJMs: readNum('airUpLateJMs', 'air_up_late_j_ms', base.airUpLateJMs),
+      airUpLateAMs: readNum('airUpLateAMs', 'air_up_late_a_ms', base.airUpLateAMs),
+      airFlickUpLateJcMs: readNum(
+        'airFlickUpLateJcMs',
+        'air_flick_up_late_jc_ms',
+        base.airFlickUpLateJcMs,
+      ),
+      airFlickUpLateJMs: readNum(
+        'airFlickUpLateJMs',
+        'air_flick_up_late_j_ms',
+        base.airFlickUpLateJMs,
+      ),
+      airFlickUpLateAMs: readNum(
+        'airFlickUpLateAMs',
+        'air_flick_up_late_a_ms',
+        base.airFlickUpLateAMs,
+      ),
+      airFlickDownLateJcMs: readNum(
+        'airFlickDownLateJcMs',
+        'air_flick_down_late_jc_ms',
+        base.airFlickDownLateJcMs,
+      ),
+      airFlickDownLateJMs: readNum(
+        'airFlickDownLateJMs',
+        'air_flick_down_late_j_ms',
+        base.airFlickDownLateJMs,
+      ),
+      airFlickDownLateAMs: readNum(
+        'airFlickDownLateAMs',
+        'air_flick_down_late_a_ms',
+        base.airFlickDownLateAMs,
+      ),
+      airLadderMs: readNum('airLadderMs', 'air_ladder_ms', base.airLadderMs),
       mineBeforeMs: readNum('mineBeforeMs', 'mine_before_ms', base.mineBeforeMs),
       mineAfterMs: readNum('mineAfterMs', 'mine_after_ms', base.mineAfterMs),
-      holdGraceMs: readNum('holdGraceMs', 'hold_grace_ms', base.holdGraceMs),
+      holdGraceMs: resolvedKeepAMs,
       judgeOffsetMs: readNum('judgeOffsetMs', 'judge_offset_ms', base.judgeOffsetMs),
       autoPlay: (cfg['autoPlay'] ?? cfg['auto_play'] ?? base.autoPlay) as bool,
     );
@@ -190,12 +434,33 @@ enum _NoteRunState {
   completed,
 }
 
+/// Precomputed authentic `chusanApp.exe` (`0x011f0cd0` + `0x00c3cc69`) per-lane
+/// timing bounds for a `CUT = 1` ground head-judged note (`Tap`, `ExTap`,
+/// `HoldHead`, `SlideHead`).
+class NoteLaneWindows {
+  const NoteLaneWindows({
+    required this.laneFastMis,
+    required this.laneLateMis,
+    required this.maxLateMis,
+  });
+
+  /// Per-lane (`0..15`) clamped earliest hittable delta in ms (`<= 0.0`).
+  final List<double> laneFastMis;
+
+  /// Per-lane (`0..15`) clamped latest hittable delta in ms (`>= 0.0`).
+  final List<double> laneLateMis;
+
+  /// Latest hittable delta across all exact covered lanes of this note.
+  final double maxLateMis;
+}
+
 class _NoteTracker {
-  _NoteTracker(this.note)
+  _NoteTracker(this.note, {this.cutWindows})
       : sustainTicks = DartJudgeSession.extractSustainTicks(note),
         hasSustainBody = DartJudgeSession.hasSustainBody(note);
 
   final ChartNote note;
+  final NoteLaneWindows? cutWindows;
   final List<double> sustainTicks;
   final bool hasSustainBody;
   _NoteRunState state = _NoteRunState.pending;
@@ -203,27 +468,34 @@ class _NoteTracker {
   double lastHeldMs = -1e9;
   bool isCurrentlyHeld = false;
   bool flickTouched = false;
-  int flickInitialLaneMask16 = 0;
-  int flickInitialMask = 0;
+  bool flickSlashedEarly = false;
+  double flickMinCentroid = 0.0;
+  double flickMaxCentroid = 0.0;
+  double flickLastCentroid = 0.0;
+  int flickLastActiveLanes16 = 0;
   double flickTouchDeltaMs = 0.0;
 }
 
 /// Clean-room pure Dart real-time judgement state machine.
 ///
-/// Implements exact 1,010,000-point Chunithm scoring:
-/// - JC = 1.01 weight, J = 1.00 weight, A = 0.50 weight, M = 0.00 weight
-/// - `score = round((earnedWeight / totalUnits) * 1,000,000)` -> max 1,010,000.
+/// Implements exact authentic 1,010,000-point CHUNITHM integer-floor scoring:
+/// - JC = 101, J = 100, A = 50, M = 0 (`weightX100`)
+/// - `score = ((earnedWeightX100 * 10000) ~/ totalUnits).clamp(0, 1010000)`.
 class DartJudgeSession implements ChuniJudgeSession {
   DartJudgeSession({
     required this.chart,
     this.config = const JudgeTimingConfig(),
-  }) : _trackers = chart.notes.map(_NoteTracker.new).toList() {
+  }) : _trackers = _buildTrackers(chart.notes, config) {
     int units = 0;
     for (final tracker in _trackers) {
       final n = tracker.note;
-      if (n.type == NoteType.damage) continue;
-      if (_isSustainedNote(n.type)) {
-        units += 1 + tracker.sustainTicks.length;
+      _noteById[n.id] = n;
+      if (n.isAirCrush) {
+        // Decorative `ALD` (`density == 0`, empty `tickTimesMs`) contributes 0 units;
+        // playable `ALD` (`density > 0`) contributes `tickTimesMs.length` units.
+        units += n.tickTimesMs.length;
+      } else if (_isSustainedNote(n.type)) {
+        units += (n.omitHeadJudge ? 0 : 1) + tracker.sustainTicks.length;
         if (n.type != NoteType.airHold && tracker.hasSustainBody) {
           final (tailLane, tailWidth) = sampleNoteLaneWidth(n, n.effectiveEndMs);
           _holdSlideTails.add((
@@ -232,20 +504,195 @@ class DartJudgeSession implements ChuniJudgeSession {
           ));
         }
       } else {
+        // Includes `NoteType.damage` (`MNE` = +1 judge unit, matching `.c2s` `T_JUDGE_ALL`).
         units += 1;
       }
     }
     _totalUnits = math.max(1, units);
   }
 
+  static List<_NoteTracker> _buildTrackers(
+    List<ChartNote> notes,
+    JudgeTimingConfig config,
+  ) {
+    final cutList = computeAuthenticCutWindows(notes, config);
+    return List<_NoteTracker>.generate(
+      notes.length,
+      (i) => _NoteTracker(notes[i], cutWindows: cutList[i]),
+      growable: false,
+    );
+  }
+
+  /// Whether [note] is a `CUT = 1` ground head-judged note (`Tap`, `ExTap`,
+  /// non-omitted `HoldHead` / `SlideHead`). `Flick` (`CUT = 0`), `Damage`, and
+  /// `Air*` notes do NOT participate in `CUT` overlap clamping.
+  static bool isCutEligibleHead(ChartNote note) {
+    if (note.type == NoteType.tap || note.type == NoteType.exTap) return true;
+    if ((note.type == NoteType.hold ||
+            note.type == NoteType.slide ||
+            note.type == NoteType.slideCurve) &&
+        !note.omitHeadJudge) {
+      return true;
+    }
+    return false;
+  }
+
+  /// Exact `chusanApp.exe` `FumenData::calcNoteOverlaps` (`0x011f0cd0`) +
+  /// `JudgeTapChecker::init` (`0x00c3cc69`) chart-load overlap window clamping:
+  /// 1. Pairwise `0.5 * (t2 - t1)` bisection on exact shared lanes (`tol = 0`)
+  ///    for `CUT = 1` pairs with `0 < t2 - t1 < |FAST_MIS(N2)| + LATE_MIS(N1)`.
+  /// 2. `MINIMALIZE = 1` propagation (non-Ex notes only) of
+  ///    `max(|FAST_FIX|, minPrevCut)` & `max(LATE_FIX, minNextCut)` across all
+  ///    covered lanes of the note.
+  /// 3. Per-lane clamping floored at `FAST_FIX = -33.333ms` / `LATE_FIX = +33.333ms`
+  ///    for non-Ex notes (preserving `JCR` unconditionally) and `±exTapMs` for Ex.
+  static List<NoteLaneWindows?> computeAuthenticCutWindows(
+    List<ChartNote> notes,
+    JudgeTimingConfig config,
+  ) {
+    final result = List<NoteLaneWindows?>.filled(notes.length, null);
+    final eligible = <int>[];
+    for (int i = 0; i < notes.length; i++) {
+      if (isCutEligibleHead(notes[i])) {
+        eligible.add(i);
+      }
+    }
+    if (eligible.isEmpty) return result;
+
+    // Sort eligible indices by target time ascending for O(N * window) pairwise scan.
+    eligible.sort((a, b) => notes[a].timeMs.compareTo(notes[b].timeMs));
+
+    final m = eligible.length;
+    final isEx = List<bool>.filled(m, false);
+    final baseFast = List<double>.filled(m, 0.0);
+    final baseLate = List<double>.filled(m, 0.0);
+    final fastFixAbs = List<double>.filled(m, 0.0);
+    final lateFixAbs = List<double>.filled(m, 0.0);
+    final lStart = List<int>.filled(m, 0);
+    final lEnd = List<int>.filled(m, 0);
+    final hasPrev = List<List<bool>>.generate(m, (_) => List<bool>.filled(16, false));
+    final prevCut = List<List<double>>.generate(m, (_) => List<double>.filled(16, double.infinity));
+    final hasNext = List<List<bool>>.generate(m, (_) => List<bool>.filled(16, false));
+    final nextCut = List<List<double>>.generate(m, (_) => List<double>.filled(16, double.infinity));
+
+    double maxBaseFast = 0.0;
+    double maxBaseLate = 0.0;
+    for (int k = 0; k < m; k++) {
+      final n = notes[eligible[k]];
+      final ex = n.type == NoteType.exTap || n.isEx;
+      isEx[k] = ex;
+      baseFast[k] = ex ? config.exTapMs : config.aMs;
+      baseLate[k] = ex ? config.exTapMs : config.mMs;
+      fastFixAbs[k] = ex ? config.exTapMs : config.jcMs;
+      lateFixAbs[k] = ex ? config.exTapMs : config.jcMs;
+      if (baseFast[k] > maxBaseFast) maxBaseFast = baseFast[k];
+      if (baseLate[k] > maxBaseLate) maxBaseLate = baseLate[k];
+      final s = n.lane.clamp(0, 15);
+      final e = (n.lane + n.width - 1).clamp(s, 15);
+      lStart[k] = s;
+      lEnd[k] = e;
+    }
+    final maxPairWindow = maxBaseFast + maxBaseLate;
+
+    // Step 1 (`0x011f0dc2..0x011f0fcd`): Pairwise exact-lane overlap bisection (`CUT = 1`).
+    for (int a = 0; a < m; a++) {
+      final t1 = notes[eligible[a]].timeMs;
+      for (int b = a + 1; b < m; b++) {
+        final dt = notes[eligible[b]].timeMs - t1;
+        if (dt <= 0.5) continue; // Simultaneous chords (`t1 == t2`) are never cut.
+        if (dt >= maxPairWindow) break;
+        if (dt >= baseLate[a] + baseFast[b]) continue;
+
+        final ovStart = math.max(lStart[a], lStart[b]);
+        final ovEnd = math.min(lEnd[a], lEnd[b]);
+        if (ovStart > ovEnd) continue; // Disjoint lanes (`tol = 0`) -> no cut!
+
+        final halfDt = 0.5 * dt;
+        for (int l = ovStart; l <= ovEnd; l++) {
+          hasNext[a][l] = true;
+          if (halfDt < nextCut[a][l]) nextCut[a][l] = halfDt;
+          hasPrev[b][l] = true;
+          if (halfDt < prevCut[b][l]) prevCut[b][l] = halfDt;
+        }
+      }
+    }
+
+    // Step 2 (`0x011f0fd3..0x011f1168`): `MINIMALIZE = 1` full-width propagation (non-Ex only).
+    for (int k = 0; k < m; k++) {
+      if (isEx[k]) continue; // `[EXT.*] MINIMALIZE = 0` skips full-width propagation.
+      final s = lStart[k];
+      final e = lEnd[k];
+
+      bool anyPrev = false;
+      double minPrev = double.infinity;
+      for (int l = s; l <= e; l++) {
+        if (hasPrev[k][l]) {
+          anyPrev = true;
+          if (prevCut[k][l] < minPrev) minPrev = prevCut[k][l];
+        }
+      }
+      if (anyPrev) {
+        final propPrev = math.max(fastFixAbs[k], minPrev);
+        for (int l = 0; l < 16; l++) {
+          hasPrev[k][l] = true;
+          prevCut[k][l] = propPrev;
+        }
+      }
+
+      bool anyNext = false;
+      double minNext = double.infinity;
+      for (int l = s; l <= e; l++) {
+        if (hasNext[k][l]) {
+          anyNext = true;
+          if (nextCut[k][l] < minNext) minNext = nextCut[k][l];
+        }
+      }
+      if (anyNext) {
+        final propNext = math.max(lateFixAbs[k], minNext);
+        for (int l = 0; l < 16; l++) {
+          hasNext[k][l] = true;
+          nextCut[k][l] = propNext;
+        }
+      }
+    }
+
+    // Step 3 (`0x00c3cc69..0x00c3cd56`): Per-lane window clamping with `FAST_FIX`/`LATE_FIX` floor.
+    for (int k = 0; k < m; k++) {
+      final laneFastMis = List<double>.filled(16, -baseFast[k]);
+      final laneLateMis = List<double>.filled(16, baseLate[k]);
+      for (int l = 0; l < 16; l++) {
+        if (hasPrev[k][l]) {
+          final clampFast = math.min(-prevCut[k][l], -fastFixAbs[k]);
+          laneFastMis[l] = math.max(-baseFast[k], clampFast);
+        }
+        if (hasNext[k][l]) {
+          final clampLate = math.max(nextCut[k][l], lateFixAbs[k]);
+          laneLateMis[l] = math.min(baseLate[k], clampLate);
+        }
+      }
+      double maxLate = 0.0;
+      for (int l = lStart[k]; l <= lEnd[k]; l++) {
+        if (laneLateMis[l] > maxLate) maxLate = laneLateMis[l];
+      }
+      result[eligible[k]] = NoteLaneWindows(
+        laneFastMis: laneFastMis,
+        laneLateMis: laneLateMis,
+        maxLateMis: maxLate,
+      );
+    }
+
+    return result;
+  }
+
   final CompiledChart chart;
   final JudgeTimingConfig config;
   final List<_NoteTracker> _trackers;
+  final Map<int, ChartNote> _noteById = <int, ChartNote>{};
 
   late final int _totalUnits;
 
   int _judgedUnits = 0;
-  double _earnedWeight = 0.0;
+  int _earnedWeightX100 = 0;
   int _combo = 0;
   int _maxCombo = 0;
   int _jc = 0;
@@ -268,14 +715,9 @@ class DartJudgeSession implements ChuniJudgeSession {
   double _lastNowMs = 0.0;
   bool _disposed = false;
 
-  /// Authentic CHUNITHM arcade post-hit same/neighbor-lane early-Attack lockout (~4 frames).
-  static const double postHitEarlyAttackLockoutMs = 66.67;
-
   /// Post-Hold/Slide release immunity window against Damage/Mine notes (50ms).
   static const double minePostHoldImmunityMs = 50.0;
 
-  final List<double> _lastJudgedTimeByLane = List<double>.filled(16, -1e9);
-  final List<double> _lastJudgedNoteTimeByLane = List<double>.filled(16, -1e9);
   final List<({double endMs, int exactLaneMask16})> _holdSlideTails =
       <({double endMs, int exactLaneMask16})>[];
 
@@ -351,6 +793,53 @@ class DartJudgeSession implements ChuniJudgeSession {
       mask |= (3 << (i * 2));
     }
     return mask;
+  }
+
+  /// Authentic `chusanApp.exe` / `JudgeTiming.ini` horizontal hit mask for
+  /// sustained ground bodies:
+  /// - `Hold` (`0x00c4de91`): exact `[lane, lane + width)` (`tol = 0`).
+  /// - `Slide` (`[SLIDE.01..03]` `width <= 3`): `±0.45` lane expansion (`+0.9` total).
+  /// - `Slide` (`[SLIDE.04..16]` `width >= 4`): exact `[lane, lane + width)` (`tol = 0`).
+  static int sustainBodyLaneMask16(NoteType type, double lane, double width) {
+    final effWidth = math.max(1.0, width);
+    final isSlide = type == NoteType.slide || type == NoteType.slideCurve;
+    final pad = (isSlide && effWidth <= 3.0 + 1e-6) ? 0.45 : 0.0;
+    final start = (lane - pad + 1e-4).floor().clamp(0, 15);
+    final end = (lane + effWidth + pad - 1e-4).ceil().clamp(1, 16);
+    int mask = 0;
+    for (int i = start; i < end; i++) {
+      mask |= (1 << i);
+    }
+    return mask;
+  }
+
+  /// 32-cell equivalent of [sustainBodyLaneMask16].
+  static int sustainBodyCellMask32(NoteType type, double lane, double width) {
+    final lanes16 = sustainBodyLaneMask16(type, lane, width);
+    int mask = 0;
+    for (int i = 0; i < 16; i++) {
+      if ((lanes16 & (1 << i)) != 0) {
+        mask |= (3 << (i * 2));
+      }
+    }
+    return mask;
+  }
+
+  /// Computes the horizontal touch centroid in lane coordinates (`l + 0.5` for
+  /// each active lane `l in 0..15`), matching `chusanApp.exe` `0x00c44800`
+  /// Flick centroid tracking (`-0.5` / `16.5` outer-edge escape = exact `1.0` lane).
+  static double? computeLaneCentroid16(int laneMask16) {
+    final m = laneMask16 & 0xFFFF;
+    if (m == 0) return null;
+    double sum = 0.0;
+    int count = 0;
+    for (int l = 0; l < 16; l++) {
+      if ((m & (1 << l)) != 0) {
+        sum += l + 0.5;
+        count++;
+      }
+    }
+    return count == 0 ? null : sum / count;
   }
 
   /// Exact 1D Catmull-Rom spline evaluation matching `Highway3DPainter` and Rust `chuni-chart`.
@@ -435,33 +924,27 @@ class DartJudgeSession implements ChuniJudgeSession {
     final airMotionDown = airMotion < 0 && _prevAirMotion >= 0;
     final airChanged = airMask6 != _prevAirMask6 || airMotion != 0;
 
-    int availableLaneRising16 = laneRisingMask16;
     double? airUpConsumedTimeMs;
     double? airDownConsumedTimeMs;
     double? airActionConsumedTimeMs;
     final frameEvents = <JudgeEvent>[];
 
-    final prevAdjLaneMask16 =
-        ((_prevLaneMask16 << 1) | (_prevLaneMask16 >> 1)) & 0xFFFF;
-    int activeHoldNeighborMask16 = 0;
     int mineImmuneLaneMask16 = 0;
     final maxLookaheadMs = math.max(
-          config.airAMs,
-          math.max(config.mMs, config.flickEarlyMs),
+          math.max(config.airAMs, config.airFlickUpLateAMs),
+          math.max(
+            config.airLadderMs,
+            math.max(config.mMs, config.flickEarlyMs),
+          ),
         ) +
         50.0;
 
+    // Authentic `chusanApp.exe` `NotesManager::updateJudge` (`0x00b444d0..0x00b44564`)
+    // Pass 1: Freeze `earliestTargetMsPerLane[0..15]` across all pending `CUT = 1`
+    // ground head notes currently inside their exact-lane (`tol = 0`) clamped windows.
+    final earliestTargetMsPerLane = List<double>.filled(16, double.infinity);
+
     if (!config.autoPlay) {
-      for (final tracker in _trackers) {
-        if (tracker.state != _NoteRunState.active) continue;
-        final note = tracker.note;
-        if (note.type == NoteType.airHold) continue;
-        if (t >= note.timeMs && t <= note.effectiveEndMs) {
-          final (curLane, curWidth) = _sampleLaneWidth(note, t);
-          activeHoldNeighborMask16 |=
-              laneRangeMask16(curLane, curWidth, expand: 1);
-        }
-      }
       for (final tail in _holdSlideTails) {
         if (t >= tail.endMs - 1.0 &&
             t <= tail.endMs + minePostHoldImmunityMs) {
@@ -469,68 +952,28 @@ class DartJudgeSession implements ChuniJudgeSession {
         }
       }
 
-      // Protection 3 — Pass 1 (Exact-Lane Priority, tol = 0):
-      // Match all candidate unjudged ground rising-edge notes whose EXACT lane
-      // span hits `availableLaneRising16` before any ±1 neighbor fallback runs!
-      if (availableLaneRising16 != 0) {
-        for (final tracker in _trackers) {
-          if (tracker.state != _NoteRunState.pending) continue;
-          final note = tracker.note;
-          if (note.timeMs > t + maxLookaheadMs) break;
+      for (final tracker in _trackers) {
+        if (tracker.state != _NoteRunState.pending) continue;
+        final cw = tracker.cutWindows;
+        if (cw == null) continue;
+        final note = tracker.note;
+        if (note.timeMs > t + maxLookaheadMs) break;
 
-          switch (note.type) {
-            case NoteType.tap:
-              _tryHitTap(
-                tracker: tracker,
-                t: t,
-                availableLaneRising16: availableLaneRising16,
-                expand: 0,
-                prevAdjLaneMask16: prevAdjLaneMask16,
-                activeHoldNeighborMask16: activeHoldNeighborMask16,
-                consume: (consumed) {
-                  availableLaneRising16 &= ~consumed;
-                },
-                outEvents: frameEvents,
-              );
-              break;
-
-            case NoteType.exTap:
-              _tryHitExTapRising(
-                tracker: tracker,
-                t: t,
-                availableLaneRising16: availableLaneRising16,
-                expand: 0,
-                consume: (consumed) {
-                  availableLaneRising16 &= ~consumed;
-                },
-                outEvents: frameEvents,
-              );
-              break;
-
-            case NoteType.hold:
-            case NoteType.slide:
-            case NoteType.slideCurve:
-              _tryHitHoldOrSlideHeadRising(
-                tracker: tracker,
-                t: t,
-                availableLaneRising16: availableLaneRising16,
-                expand: 0,
-                consume: (consumed) {
-                  availableLaneRising16 &= ~consumed;
-                },
-                outEvents: frameEvents,
-              );
-              break;
-
-            default:
-              break;
+        final delta = t - note.timeMs;
+        final lStart = note.lane.clamp(0, 15);
+        final lEnd = (note.lane + note.width - 1).clamp(lStart, 15);
+        for (int l = lStart; l <= lEnd; l++) {
+          if (delta >= cw.laneFastMis[l] && delta <= cw.laneLateMis[l]) {
+            if (note.timeMs < earliestTargetMsPerLane[l]) {
+              earliestTargetMsPerLane[l] = note.timeMs;
+            }
           }
-          if (availableLaneRising16 == 0) break;
         }
       }
     }
 
-    // Pass 2 (Neighbor-Tolerance Fallback + Timeouts + Sustain Bodies + Flick + Air + Damage).
+    // Pass 2 (`0x00b44580..0x00b4458d`): Evaluate all notes against the frozen
+    // `earliestTargetMsPerLane[0..15]` arbitration table (zero ±1 neighbor fallback).
     for (final tracker in _trackers) {
       if (tracker.state == _NoteRunState.completed) continue;
       final note = tracker.note;
@@ -551,12 +994,8 @@ class DartJudgeSession implements ChuniJudgeSession {
           _stepTap(
             tracker,
             t,
-            availableLaneRising16,
-            prevAdjLaneMask16,
-            activeHoldNeighborMask16,
-            (consumed) {
-              availableLaneRising16 &= ~consumed;
-            },
+            laneRisingMask16,
+            earliestTargetMsPerLane,
             frameEvents,
           );
           break;
@@ -565,11 +1004,8 @@ class DartJudgeSession implements ChuniJudgeSession {
           _stepExTap(
             tracker,
             t,
-            availableLaneRising16,
-            currentLaneMask16,
-            (consumed) {
-              availableLaneRising16 &= ~consumed;
-            },
+            laneRisingMask16,
+            earliestTargetMsPerLane,
             frameEvents,
           );
           break;
@@ -578,8 +1014,6 @@ class DartJudgeSession implements ChuniJudgeSession {
           _stepFlick(
             tracker,
             t,
-            sliderMask32,
-            cellRisingMask32,
             currentLaneMask16,
             laneRisingMask16,
             frameEvents,
@@ -593,10 +1027,8 @@ class DartJudgeSession implements ChuniJudgeSession {
             tracker,
             t,
             currentLaneMask16,
-            availableLaneRising16,
-            (consumed) {
-              availableLaneRising16 &= ~consumed;
-            },
+            laneRisingMask16,
+            earliestTargetMsPerLane,
             frameEvents,
           );
           break;
@@ -669,6 +1101,45 @@ class DartJudgeSession implements ChuniJudgeSession {
     final note = tracker.note;
     if (note.type == NoteType.damage) {
       if (t > note.timeMs + config.mineAfterMs) {
+        _recordJudge(
+          note: note,
+          kind: JudgeKind.justiceCritical,
+          deltaMs: 0.0,
+          nowMs: t,
+          outEvents: outEvents,
+          recordTiming: false,
+        );
+        _markCompleted(tracker);
+      }
+      return;
+    }
+
+    if (note.isAirCrush) {
+      final ticks = note.tickTimesMs;
+      if (ticks.isEmpty) {
+        // Decorative visual-only ALD (`density == 0`): 0 judge units!
+        if (t >= note.effectiveEndMs) {
+          _markCompleted(tracker);
+        }
+        return;
+      }
+      while (tracker.nextTickIndex < ticks.length &&
+          t >= ticks[tracker.nextTickIndex]) {
+        final tickMs = ticks[tracker.nextTickIndex];
+        tracker.nextTickIndex++;
+        final (tickLane, tickWidth) = _sampleLaneWidth(note, tickMs);
+        _recordJudge(
+          note: note,
+          kind: JudgeKind.justiceCritical,
+          deltaMs: 0.0,
+          nowMs: t,
+          outEvents: outEvents,
+          recordTiming: false,
+          overrideLane: tickLane.round().clamp(0, 15),
+          overrideWidth: tickWidth.round().clamp(1, 16),
+        );
+      }
+      if (tracker.nextTickIndex >= ticks.length && t >= note.effectiveEndMs) {
         _markCompleted(tracker);
       }
       return;
@@ -676,14 +1147,16 @@ class DartJudgeSession implements ChuniJudgeSession {
 
     if (tracker.state == _NoteRunState.pending) {
       if (t >= note.timeMs) {
-        _recordJudge(
-          note: note,
-          kind: JudgeKind.justiceCritical,
-          deltaMs: 0.0,
-          nowMs: t,
-          outEvents: outEvents,
-          recordTiming: true,
-        );
+        if (!note.omitHeadJudge) {
+          _recordJudge(
+            note: note,
+            kind: JudgeKind.justiceCritical,
+            deltaMs: 0.0,
+            nowMs: t,
+            outEvents: outEvents,
+            recordTiming: false,
+          );
+        }
         if (tracker.hasSustainBody) {
           tracker.state = _NoteRunState.active;
           tracker.lastHeldMs = t;
@@ -723,104 +1196,44 @@ class DartJudgeSession implements ChuniJudgeSession {
     }
   }
 
-  int _filterFastAttackProtectedLanes16({
-    required int candidateMask16,
-    required double t,
-    required double noteTimeMs,
-    required int prevAdjLaneMask16,
-    required int activeHoldNeighborMask16,
-  }) {
-    int allowed = 0;
-    for (int lane = 0; lane < 16; lane++) {
-      final bit = 1 << lane;
-      if ((candidateMask16 & bit) == 0) continue;
-      // Layer 2A: Lateral slide-in from previously held adjacent lane OR active Hold/Slide neighbor edge.
-      if ((bit & (prevAdjLaneMask16 | activeHoldNeighborMask16)) != 0) {
-        continue;
-      }
-      // Layer 2B: Post-hit same/neighbor-lane early-Attack lockout (66.67ms / 4 frames)
-      // for non-simultaneous notes (`note.timeMs > lastJudgedNoteTime + 1.0`).
-      final lo = lane > 0 ? lane - 1 : 0;
-      final hi = lane < 15 ? lane + 1 : 15;
-      bool lockedOut = false;
-      for (int adj = lo; adj <= hi; adj++) {
-        final elapsed = t - _lastJudgedTimeByLane[adj];
-        if (elapsed >= 0.0 &&
-            elapsed <= postHitEarlyAttackLockoutMs &&
-            noteTimeMs > _lastJudgedNoteTimeByLane[adj] + 1.0) {
-          lockedOut = true;
-          break;
-        }
-      }
-      if (lockedOut) continue;
-      allowed |= bit;
-    }
-    return allowed;
-  }
-
-  bool _tryHitTap({
+  /// Checks whether any exact covered lane (`tol = 0`) of [tracker] has a
+  /// rising trigger `isLaneTrigger(l)` (`laneRisingMask16`), lies inside that
+  /// lane's `CUT`-clamped `[laneFastMis[l], laneLateMis[l]]`, and matches the
+  /// frame-frozen `earliestTargetMsPerLane[l]` (`0x00c3f18d..0x00c3f1b3`).
+  static bool _matchesAuthenticTapTrigger({
     required _NoteTracker tracker,
-    required double t,
-    required int availableLaneRising16,
-    required int expand,
-    required int prevAdjLaneMask16,
-    required int activeHoldNeighborMask16,
-    required void Function(int consumedMask) consume,
-    required List<JudgeEvent> outEvents,
+    required double delta,
+    required int laneRisingMask16,
+    required List<double> earliestTargetMsPerLane,
   }) {
+    if (laneRisingMask16 == 0) return false;
+    final cw = tracker.cutWindows;
+    if (cw == null) return false;
     final note = tracker.note;
-    final delta = t - note.timeMs;
-
-    // Protection 1: NEVER consume a rising edge earlier than `-aMs` (zero FAST MISS!).
-    // Only late timeout (`delta > mMs`) emits MISS on Tap.
-    if (delta < -config.aMs || delta > config.aMs) {
-      return false;
+    final lStart = note.lane.clamp(0, 15);
+    final lEnd = (note.lane + note.width - 1).clamp(lStart, 15);
+    for (int l = lStart; l <= lEnd; l++) {
+      if ((laneRisingMask16 & (1 << l)) == 0) continue;
+      if (delta < cw.laneFastMis[l] || delta > cw.laneLateMis[l]) continue;
+      if ((note.timeMs - earliestTargetMsPerLane[l]).abs() <= 1.0) {
+        return true;
+      }
     }
-
-    final span = laneSpanMask16(note.lane, note.width, expand: expand);
-    int hitMask = availableLaneRising16 & span;
-    if (hitMask == 0) return false;
-
-    // Protection 2 (Layers 2A + 2B): suppress FAST ATTACK (`delta < -jMs`)
-    // on lateral slide-in, active Hold/Slide neighbor edge, or 66.67ms post-hit bounce.
-    if (delta < -config.jMs) {
-      hitMask = _filterFastAttackProtectedLanes16(
-        candidateMask16: hitMask,
-        t: t,
-        noteTimeMs: note.timeMs,
-        prevAdjLaneMask16: prevAdjLaneMask16,
-        activeHoldNeighborMask16: activeHoldNeighborMask16,
-      );
-      if (hitMask == 0) return false;
-    }
-
-    final kind = _classifyTap(delta.abs());
-    consume(hitMask);
-    _recordJudge(
-      note: note,
-      kind: kind,
-      deltaMs: delta,
-      nowMs: t,
-      outEvents: outEvents,
-      recordTiming: kind != JudgeKind.miss,
-    );
-    _markCompleted(tracker);
-    return true;
+    return false;
   }
 
   void _stepTap(
     _NoteTracker tracker,
     double t,
-    int availableLaneRising16,
-    int prevAdjLaneMask16,
-    int activeHoldNeighborMask16,
-    void Function(int consumedMask) consume,
+    int laneRisingMask16,
+    List<double> earliestTargetMsPerLane,
     List<JudgeEvent> outEvents,
   ) {
     final note = tracker.note;
+    final cw = tracker.cutWindows!;
     final delta = t - note.timeMs;
 
-    if (delta > config.mMs) {
+    if (delta > cw.maxLateMis) {
       _recordJudge(
         note: note,
         kind: JudgeKind.miss,
@@ -833,67 +1246,38 @@ class DartJudgeSession implements ChuniJudgeSession {
       return;
     }
 
-    // Pass 2: ±1 neighbor-tolerance fallback on remaining unclaimed rising bits.
-    _tryHitTap(
+    if (_matchesAuthenticTapTrigger(
       tracker: tracker,
-      t: t,
-      availableLaneRising16: availableLaneRising16,
-      expand: 1,
-      prevAdjLaneMask16: prevAdjLaneMask16,
-      activeHoldNeighborMask16: activeHoldNeighborMask16,
-      consume: consume,
-      outEvents: outEvents,
-    );
-  }
-
-  /// Early contact grace before the judge line (`-1f` ≈ `-16.67ms`) for
-  /// authentic CHUNITHM ExTap ("黄键碰到就 JC") held/slide-over detection.
-  /// Before `-16.67ms`, only a fresh tap or lateral slide-in triggers early JC
-  /// so a resting finger does not prematurely eat an ExTap 100ms ahead.
-  static const double exTapContactEarlyMs = 16.67;
-
-  bool _tryHitExTapRising({
-    required _NoteTracker tracker,
-    required double t,
-    required int availableLaneRising16,
-    required int expand,
-    required void Function(int consumedMask) consume,
-    required List<JudgeEvent> outEvents,
-  }) {
-    final note = tracker.note;
-    final delta = t - note.timeMs;
-    if (delta < -config.exTapMs || delta > config.exTapMs) {
-      return false;
+      delta: delta,
+      laneRisingMask16: laneRisingMask16,
+      earliestTargetMsPerLane: earliestTargetMsPerLane,
+    )) {
+      final kind = _classifyTap(delta.abs());
+      _recordJudge(
+        note: note,
+        kind: kind,
+        deltaMs: delta,
+        nowMs: t,
+        outEvents: outEvents,
+        recordTiming: kind != JudgeKind.miss,
+      );
+      _markCompleted(tracker);
     }
-    final span = laneSpanMask16(note.lane, note.width, expand: expand);
-    final risingHit = availableLaneRising16 & span;
-    if (risingHit == 0) return false;
-    consume(risingHit);
-    _recordJudge(
-      note: note,
-      kind: JudgeKind.justiceCritical,
-      deltaMs: 0.0,
-      nowMs: t,
-      outEvents: outEvents,
-      recordTiming: false,
-    );
-    _markCompleted(tracker);
-    return true;
   }
 
   void _stepExTap(
     _NoteTracker tracker,
     double t,
-    int availableLaneRising16,
-    int currentLaneMask16,
-    void Function(int consumedMask) consume,
+    int laneRisingMask16,
+    List<double> earliestTargetMsPerLane,
     List<JudgeEvent> outEvents,
   ) {
     final note = tracker.note;
+    final cw = tracker.cutWindows!;
     final delta = t - note.timeMs;
 
     // Untouched past +exTapMs -> MISS (the ONLY non-JC verdict for ExTap).
-    if (delta > config.exTapMs) {
+    if (delta > cw.maxLateMis) {
       _recordJudge(
         note: note,
         kind: JudgeKind.miss,
@@ -906,15 +1290,84 @@ class DartJudgeSession implements ChuniJudgeSession {
       return;
     }
 
-    // Authentic CHUNITHM ExTap ("黄键碰到就 JC", ONLY JC or MISS):
-    // - Pass 1 already checked exact rising edges; Pass 2 checks ±1 neighbor
-    //   rising fallback AND held/sliding-over contact at the judge line
-    //   (`[-16.67ms, +exTapMs]`, exact lane only).
-    if (delta >= -config.exTapMs && delta <= config.exTapMs) {
-      final exactSpan = laneSpanMask16(note.lane, note.width);
-      final heldAtJudgeLine = delta >= -exTapContactEarlyMs &&
-          (currentLaneMask16 & exactSpan) != 0;
-      if (heldAtJudgeLine) {
+    // Authentic `CharaTapNote` (`vtable 0x01915310` -> `NotesBase::judgeTap`
+    // `0x00c3f0a0`): strictly requires `isLaneTrigger` rising edge on exact
+    // chart lanes (`tol = 0`, including cross-cell scrub or upper/lower row
+    // split — NEVER motionless held auto-hit!).
+    if (_matchesAuthenticTapTrigger(
+      tracker: tracker,
+      delta: delta,
+      laneRisingMask16: laneRisingMask16,
+      earliestTargetMsPerLane: earliestTargetMsPerLane,
+    )) {
+      _recordJudge(
+        note: note,
+        kind: JudgeKind.justiceCritical,
+        deltaMs: 0.0,
+        nowMs: t,
+        outEvents: outEvents,
+        recordTiming: false,
+      );
+      _markCompleted(tracker);
+    }
+  }
+
+  /// Authentic CHUNITHM arcade Flick (浅蓝键) `[FLICK.SLASH]` classifier:
+  /// - `deltaMs in [-cfg.flickJcMs, +cfg.flickJcMs]` (`±83.333ms`, `±5F@60`):
+  ///   `JudgeKind.justiceCritical` with `deltaMs = 0.0` (`JHV == JCR` -> ZERO FAST & ZERO LATE!).
+  /// - `deltaMs < -cfg.flickJcMs` (early swipe + lift before `-83.333ms`):
+  ///   `JudgeKind.justice` (`FAST JUSTICE`, `deltaMs < 0`).
+  /// - `deltaMs in (+cfg.flickJcMs, +cfg.flickJMs]` (`+83.333..+166.667ms`):
+  ///   `JudgeKind.justice` (`LATE JUSTICE`, `deltaMs > 0`).
+  /// - `deltaMs > cfg.flickJMs` (only if custom config has `flickAMs > flickJMs`):
+  ///   `JudgeKind.attack` (`LATE ATTACK`, `deltaMs > 0`).
+  static ({JudgeKind kind, double deltaMs}) classifyAuthenticFlickSlide(
+    double deltaMs,
+    JudgeTimingConfig cfg,
+  ) {
+    if (deltaMs.abs() <= cfg.flickJcMs) {
+      return (kind: JudgeKind.justiceCritical, deltaMs: 0.0);
+    }
+    if (deltaMs < -cfg.flickJcMs) {
+      return (kind: JudgeKind.justice, deltaMs: deltaMs);
+    }
+    if (deltaMs <= cfg.flickJMs) {
+      return (kind: JudgeKind.justice, deltaMs: deltaMs);
+    }
+    return (kind: JudgeKind.attack, deltaMs: deltaMs);
+  }
+
+  /// Authentic CHUNITHM arcade `[FLICK.TAP]` tap-only timeout classifier:
+  /// If Point 1 (initial contact) latched inside `[-cfg.flickEarlyMs, +cfg.flickAMs]`
+  /// but the player never slid laterally to a 2nd lane before the late window
+  /// closed (`> +166.667ms`), resolves to `LATE ATTACK` (`JudgeKind.attack`,
+  /// `deltaMs >= cfg.flickAMs`, `isLate == true`, `isFast == false`).
+  static ({JudgeKind kind, double deltaMs}) classifyAuthenticFlickTapOnlyTimeout(
+    double deltaMs,
+    JudgeTimingConfig cfg,
+  ) {
+    return (
+      kind: JudgeKind.attack,
+      deltaMs: math.max(cfg.flickAMs, deltaMs),
+    );
+  }
+
+  void _stepFlick(
+    _NoteTracker tracker,
+    double t,
+    int currentLaneMask16,
+    int laneRisingMask16,
+    List<JudgeEvent> outEvents,
+  ) {
+    final note = tracker.note;
+    final delta = t - note.timeMs;
+
+    // Window expired (`dt > flickAMs`, default +166.667ms):
+    // - If early-slashed & held across -> JC (`deltaMs = 0.0`, zero FAST/LATE).
+    // - If Stage 1 touched without >= 1.0 lane cross-frame centroid slide -> `LATE ATTACK`.
+    // - If untouched -> `MISS`.
+    if (delta > config.flickAMs) {
+      if (tracker.flickSlashedEarly) {
         _recordJudge(
           note: note,
           kind: JudgeKind.justiceCritical,
@@ -923,88 +1376,7 @@ class DartJudgeSession implements ChuniJudgeSession {
           outEvents: outEvents,
           recordTiming: false,
         );
-        _markCompleted(tracker);
-        return;
-      }
-      _tryHitExTapRising(
-        tracker: tracker,
-        t: t,
-        availableLaneRising16: availableLaneRising16,
-        expand: 1,
-        consume: consume,
-        outEvents: outEvents,
-      );
-    }
-  }
-
-  /// Authentic CHUNITHM arcade Flick (浅蓝键) lateral-slide classifier:
-  /// - NEVER produces FAST (`deltaMs < 0`): any lateral slide completing at
-  ///   `deltaMs <= cfg.flickJcMs` (including ALL early entries in
-  ///   `[-cfg.flickEarlyMs, 0]`) awards `JudgeKind.justiceCritical` with
-  ///   `deltaMs` clamped to `>= 0.0` (so `isFast == false` & `fastCount == 0`).
-  /// - Late slides strictly past `cfg.flickJcMs` award `LATE JUSTICE`
-  ///   (`<= cfg.flickJMs`) or `LATE ATTACK` (`<= cfg.flickAMs`) with positive
-  ///   `deltaMs`.
-  static ({JudgeKind kind, double deltaMs}) classifyAuthenticFlickSlide(
-    double deltaMs,
-    JudgeTimingConfig cfg,
-  ) {
-    if (deltaMs <= cfg.flickJcMs) {
-      return (
-        kind: JudgeKind.justiceCritical,
-        deltaMs: deltaMs < 0.0 ? 0.0 : deltaMs,
-      );
-    }
-    if (deltaMs <= cfg.flickJMs) {
-      return (kind: JudgeKind.justice, deltaMs: deltaMs);
-    }
-    return (kind: JudgeKind.attack, deltaMs: deltaMs);
-  }
-
-  /// Authentic CHUNITHM arcade Flick tap-only timeout classifier:
-  /// If Point 1 (initial contact) latched inside `[-cfg.flickEarlyMs, +cfg.flickAMs]`
-  /// but the player never slid laterally to a 2nd lane before the late window
-  /// closed, resolves to `LATE ATTACK` (`JudgeKind.attack`, strictly positive
-  /// `deltaMs > 16.67` — NEVER `JUSTICE`, NEVER `FAST`, NEVER `MISS`).
-  static ({JudgeKind kind, double deltaMs}) classifyAuthenticFlickTapOnlyTimeout(
-    double deltaMs,
-    JudgeTimingConfig cfg,
-  ) {
-    return (
-      kind: JudgeKind.attack,
-      deltaMs: math.max(cfg.flickJMs + 1.0, deltaMs),
-    );
-  }
-
-  static int _popCount16(int mask) {
-    int m = mask & 0xFFFF;
-    int count = 0;
-    while (m != 0) {
-      m &= (m - 1);
-      count++;
-    }
-    return count;
-  }
-
-  void _stepFlick(
-    _NoteTracker tracker,
-    double t,
-    int sliderMask32,
-    int cellRisingMask32,
-    int currentLaneMask16,
-    int laneRisingMask16,
-    List<JudgeEvent> outEvents,
-  ) {
-    final note = tracker.note;
-    final delta = t - note.timeMs;
-
-    // Window expired (`dt > flickAMs`):
-    // - If Point 1 (initial contact) was touched (early or on-beat) but player
-    //   NEVER slid laterally to a 2nd lane -> authentic CHUNITHM `LATE ATTACK`
-    //   (positive `deltaMs > 0`, NEVER `JUSTICE`, NEVER `FAST`, NEVER `MISS`).
-    // - If never touched at all -> `MISS`.
-    if (delta > config.flickAMs) {
-      if (tracker.flickTouched) {
+      } else if (tracker.flickTouched) {
         final verdict = classifyAuthenticFlickTapOnlyTimeout(delta, config);
         _recordJudge(
           note: note,
@@ -1028,156 +1400,226 @@ class DartJudgeSession implements ChuniJudgeSession {
       return;
     }
 
-    // Active Flick window: asymmetric `[-flickEarlyMs, +flickAMs]`.
-    // Early contact NEVER emits FAST JUSTICE or FAST ATTACK!
+    // Active `[FLICK.SLASH]` window: `[-flickEarlyMs, +flickAMs]` (`±166.667ms`, `CUT = 0`).
     if (delta >= -config.flickEarlyMs && delta <= config.flickAMs) {
-      final span = laneSpanMask16(note.lane, note.width, expand: 1);
-      final cellSpan = cellSpanMask32(note.lane, note.width, expand: 1);
-      final activeInSpan = currentLaneMask16 & span;
-      final activeCells = sliderMask32 & cellSpan;
+      // Stage 1 uses exact chart lane span (`tol = 0`, `0x00c4465f..0x00c44696`).
+      // Stage 2 tracks touch centroid inside `WIDTH = w + 2` (`expand: 1`, `0x00c44772`).
+      final exactSpan = laneSpanMask16(note.lane, note.width, expand: 0);
+      final stage2Span = laneSpanMask16(note.lane, note.width, expand: 1);
+      final activeInStage2 = currentLaneMask16 & stage2Span;
 
-      // Point 1: Initial touch/contact inside Flick span (with ±1 lane edge forgiveness).
-      if (!tracker.flickTouched && activeInSpan != 0) {
-        tracker.flickTouched = true;
-        tracker.flickInitialLaneMask16 = activeInSpan;
-        tracker.flickInitialMask = activeCells;
-        tracker.flickTouchDeltaMs = delta;
-
-        // Fast single-frame multi-lane swipe (e.g. GroundSliderEngine supercover
-        // crossing >= 2 distinct lanes in one frame) satisfies BOTH Point 1 & Point 2!
-        if (_popCount16(activeInSpan) >= 2 && (laneRisingMask16 & span) != 0) {
-          final verdict = classifyAuthenticFlickSlide(delta, config);
+      // Early slash already completed while `delta < -flickJcMs`:
+      // - If finger stays in `stage2Span` into `[-flickJcMs, +flickJcMs]` -> JC (0 FAST/LATE)!
+      // - If finger lifts off `stage2Span` completely while still `< -flickJcMs` -> FAST JUSTICE!
+      if (tracker.flickSlashedEarly) {
+        if (delta >= -config.flickJcMs) {
           _recordJudge(
             note: note,
-            kind: verdict.kind,
-            deltaMs: verdict.deltaMs,
+            kind: JudgeKind.justiceCritical,
+            deltaMs: 0.0,
+            nowMs: t,
+            outEvents: outEvents,
+            recordTiming: false,
+          );
+          _markCompleted(tracker);
+          return;
+        }
+        if (activeInStage2 == 0) {
+          _recordJudge(
+            note: note,
+            kind: JudgeKind.justice,
+            deltaMs: delta,
             nowMs: t,
             outEvents: outEvents,
             recordTiming: true,
           );
           _markCompleted(tracker);
+          return;
         }
         return;
       }
 
-      // Point 2: After initial contact, lateral slide into any 2nd adjacent lane
-      // (left or right) immediately resolves the Flick using authentic no-FAST timing:
-      // - `dt <= flickJcMs` (including ALL early `dt < 0`) -> JC (`deltaMs >= 0.0`)
-      // - `flickJcMs < dt <= flickJMs` -> LATE JUSTICE (`deltaMs > 0`)
-      // - `flickJMs < dt <= flickAMs` -> LATE ATTACK (`deltaMs > 0`)
-      if (tracker.flickTouched && activeInSpan != 0) {
-        final enteredNewLane =
-            (activeInSpan & ~tracker.flickInitialLaneMask16) != 0;
-        if (enteredNewLane) {
-          final verdict = classifyAuthenticFlickSlide(delta, config);
-          _recordJudge(
-            note: note,
-            kind: verdict.kind,
-            deltaMs: verdict.deltaMs,
-            nowMs: t,
-            outEvents: outEvents,
-            recordTiming: true,
-          );
-          _markCompleted(tracker);
+      void commitSlash(double slashDelta) {
+        if (slashDelta < -config.flickJcMs) {
+          tracker.flickSlashedEarly = true;
+          return;
+        }
+        final verdict = classifyAuthenticFlickSlide(slashDelta, config);
+        _recordJudge(
+          note: note,
+          kind: verdict.kind,
+          deltaMs: verdict.deltaMs,
+          nowMs: t,
+          outEvents: outEvents,
+          recordTiming: verdict.kind != JudgeKind.justiceCritical,
+        );
+        _markCompleted(tracker);
+      }
+
+      // Stage 1 (`0x00c446a9`): Requires `isLaneTrigger` rising edge on exact span `[lane..lane+w-1]`.
+      // Records initial touch centroid and ALWAYS waits for cross-frame displacement (no single-frame shortcut!).
+      if (!tracker.flickTouched) {
+        final triggerInExact = laneRisingMask16 & exactSpan;
+        if (triggerInExact != 0) {
+          final seedMask = activeInStage2 != 0 ? activeInStage2 : triggerInExact;
+          final cx = computeLaneCentroid16(seedMask)!;
+          tracker.flickTouched = true;
+          tracker.flickMinCentroid = cx;
+          tracker.flickMaxCentroid = cx;
+          tracker.flickLastCentroid = cx;
+          tracker.flickLastActiveLanes16 = activeInStage2;
+          tracker.flickTouchDeltaMs = delta;
+        }
+        return;
+      }
+
+      // Stage 2 (`0x00c44800..0x00c44943`): Cross-frame centroid displacement >= 1.0 lane
+      // inside `[lane-1..lane+w]`, including outer-edge escape (`lane 0 -> -0.5`, `lane 15 -> 16.5`).
+      if (activeInStage2 != 0) {
+        final cx = computeLaneCentroid16(activeInStage2)!;
+        if (cx < tracker.flickMinCentroid) tracker.flickMinCentroid = cx;
+        if (cx > tracker.flickMaxCentroid) tracker.flickMaxCentroid = cx;
+        tracker.flickLastCentroid = cx;
+        tracker.flickLastActiveLanes16 = activeInStage2;
+        if (tracker.flickMaxCentroid - tracker.flickMinCentroid >= 1.0 - 1e-6) {
+          commitSlash(delta);
+        }
+      } else if (tracker.flickLastActiveLanes16 != 0) {
+        // Outer-edge release escape: sliding off bezel past lane 0 jumps centroid to -0.5;
+        // sliding off bezel past lane 15 jumps centroid to 16.5 (exact 1.0-lane escape).
+        if (tracker.flickLastActiveLanes16 == (1 << 0)) {
+          if (-0.5 < tracker.flickMinCentroid) tracker.flickMinCentroid = -0.5;
+        } else if (tracker.flickLastActiveLanes16 == (1 << 15)) {
+          if (16.5 > tracker.flickMaxCentroid) tracker.flickMaxCentroid = 16.5;
+        }
+        tracker.flickLastActiveLanes16 = 0;
+        if (tracker.flickMaxCentroid - tracker.flickMinCentroid >= 1.0 - 1e-6) {
+          commitSlash(delta);
         }
       }
     }
   }
 
-  bool _tryHitHoldOrSlideHeadRising({
+  /// Evaluates authentic 4-tier `[KEEP]` / `[AIRHOLD]` sustain ticks with
+  /// `OFFSET = -8.333ms` (`-0.5 F@60`), pre-tick grace, late re-catch, and
+  /// zero `FAST`/`LATE` timing pollution (`recordTiming: false`, `deltaMs: 0.0`).
+  void _evaluateSustainTicks({
     required _NoteTracker tracker,
     required double t,
-    required int availableLaneRising16,
-    required int expand,
-    required void Function(int consumedMask) consume,
+    required double prevLastHeldMs,
+    required bool Function(double tickMs) isTouchingForTick,
+    required double keepOffsetMs,
+    required double keepJcMs,
+    required double keepJMs,
+    required double keepAMs,
     required List<JudgeEvent> outEvents,
   }) {
-    if (tracker.state != _NoteRunState.pending) return false;
     final note = tracker.note;
-    final delta = t - note.timeMs;
-    final headBound = note.isEx ? math.max(config.aMs, config.exTapMs) : config.aMs;
+    final ticks = tracker.sustainTicks;
+    while (tracker.nextTickIndex < ticks.length) {
+      final tickMs = ticks[tracker.nextTickIndex];
+      final effTickMs = tickMs + keepOffsetMs;
+      if (t < effTickMs) break;
 
-    // Protection 1: NEVER consume a rising edge earlier than `-aMs` (zero FAST MISS!).
-    if (delta < -headBound || delta > headBound) {
-      return false;
-    }
+      final touchingNow = isTouchingForTick(tickMs);
+      final lateDt = t - effTickMs;
+      JudgeKind? verdict;
 
-    final span = laneSpanMask16(note.lane, note.width, expand: expand);
-    final risingHit = availableLaneRising16 & span;
-    if (risingHit == 0) return false;
-
-    final JudgeKind kind = (note.isEx && delta.abs() <= config.exTapMs)
-        ? JudgeKind.justiceCritical
-        : _classifyTap(delta.abs());
-    consume(risingHit);
-    _recordJudge(
-      note: note,
-      kind: kind,
-      deltaMs: delta,
-      nowMs: t,
-      outEvents: outEvents,
-      recordTiming: kind != JudgeKind.miss,
-    );
-    tracker.lastHeldMs = t;
-    tracker.isCurrentlyHeld = true;
-    if (tracker.hasSustainBody) {
-      tracker.state = _NoteRunState.active;
-      if (t < note.effectiveEndMs) {
-        _activeNoteIds.add(note.id);
+      if (touchingNow) {
+        if (lateDt <= keepJcMs || prevLastHeldMs >= effTickMs - keepJcMs) {
+          verdict = JudgeKind.justiceCritical;
+        } else if (lateDt <= keepJMs) {
+          verdict = JudgeKind.justice;
+        } else if (lateDt <= keepAMs) {
+          verdict = JudgeKind.attack;
+        } else {
+          verdict = JudgeKind.miss;
+        }
+      } else if (prevLastHeldMs >= effTickMs - keepJcMs) {
+        // Released within `keepJcMs` (50ms ground / 200ms AirHold) before effTickMs -> JC!
+        verdict = JudgeKind.justiceCritical;
+      } else if (t > effTickMs + keepAMs) {
+        // Past late re-catch window: grade by how recently finger was held before effTickMs.
+        if (prevLastHeldMs >= effTickMs - keepJMs) {
+          verdict = JudgeKind.justice;
+        } else if (prevLastHeldMs >= effTickMs - keepAMs) {
+          verdict = JudgeKind.attack;
+        } else {
+          verdict = JudgeKind.miss;
+        }
+      } else {
+        // Still inside `(effTickMs, effTickMs + keepAMs]`: wait for late re-catch or timeout.
+        break;
       }
-    } else {
-      _markCompleted(tracker);
+
+      tracker.nextTickIndex++;
+      final (tickLane, tickWidth) = _sampleLaneWidth(note, tickMs);
+      _recordJudge(
+        note: note,
+        kind: verdict,
+        deltaMs: 0.0,
+        nowMs: t,
+        outEvents: outEvents,
+        recordTiming: false,
+        overrideLane: tickLane.round().clamp(0, 15),
+        overrideWidth: tickWidth.round().clamp(1, 16),
+      );
     }
-    return true;
   }
 
   void _stepHoldOrSlide(
     _NoteTracker tracker,
     double t,
     int currentLaneMask16,
-    int availableLaneRising16,
-    void Function(int consumedMask) consume,
+    int laneRisingMask16,
+    List<double> earliestTargetMsPerLane,
     List<JudgeEvent> outEvents,
   ) {
     final note = tracker.note;
-    final isSlide =
-        note.type == NoteType.slide || note.type == NoteType.slideCurve;
 
     if (tracker.state == _NoteRunState.pending) {
       final delta = t - note.timeMs;
-      final headBound =
-          note.isEx ? math.max(config.aMs, config.exTapMs) : config.aMs;
-      final exactSpan = laneSpanMask16(note.lane, note.width);
-      final forgivenSpan = laneSpanMask16(note.lane, note.width, expand: 1);
-      final risingHit = availableLaneRising16 & forgivenSpan;
 
-      // Slides and Holds allow catching head smoothly when finger is already on
-      // the lane (e.g. chaining from a prior note or sliding onto the lane).
-      final headTouchSpan = isSlide ? forgivenSpan : exactSpan;
-      final heldAtHead = delta >= -(isSlide ? config.jMs : config.jcMs) &&
-          delta <= config.aMs &&
-          (currentLaneMask16 & headTouchSpan) != 0;
-
-      // Protection 1: NEVER consume a rising edge earlier than `-aMs` (zero FAST MISS!).
-      if (delta >= -headBound &&
-          delta <= headBound &&
-          (risingHit != 0 || heldAtHead)) {
-        final JudgeKind kind;
-        if (note.isEx && delta.abs() <= config.exTapMs) {
-          kind = JudgeKind.justiceCritical;
-        } else if (risingHit != 0) {
-          kind = _classifyTap(delta.abs());
-        } else {
-          kind = _classifyTap(math.min(delta.abs(), config.jMs));
+      if (note.omitHeadJudge) {
+        if (delta >= 0.0) {
+          if (tracker.hasSustainBody) {
+            tracker.state = _NoteRunState.active;
+            final (curLane, curWidth) = _sampleLaneWidth(note, t);
+            final span = sustainBodyLaneMask16(note.type, curLane, curWidth);
+            if ((currentLaneMask16 & span) != 0) {
+              tracker.lastHeldMs = t;
+              tracker.isCurrentlyHeld = true;
+              if (t < note.effectiveEndMs) {
+                _activeNoteIds.add(note.id);
+              }
+            }
+          } else {
+            _markCompleted(tracker);
+          }
         }
-        if (risingHit != 0) consume(risingHit);
+        return;
+      }
+
+      // Authentic `HoldNote::updateHead` (`0x00c4e4f2`) & `SlideNote::updateHead`
+      // (`0x00c32c74`) -> `NotesBase::judgeTap` (`0x00c3f0a0`): strictly requires
+      // `isLaneTrigger` rising edge on exact chart lanes (`tol = 0`), obeying
+      // `CUT`/`MINIMALIZE` windows and `earliestTargetMsPerLane[0..15]`.
+      if (_matchesAuthenticTapTrigger(
+        tracker: tracker,
+        delta: delta,
+        laneRisingMask16: laneRisingMask16,
+        earliestTargetMsPerLane: earliestTargetMsPerLane,
+      )) {
+        final bool isExHit = note.isEx && delta.abs() <= config.exTapMs;
+        final JudgeKind kind =
+            isExHit ? JudgeKind.justiceCritical : _classifyTap(delta.abs());
         _recordJudge(
           note: note,
           kind: kind,
-          deltaMs: delta,
+          deltaMs: isExHit ? 0.0 : delta,
           nowMs: t,
           outEvents: outEvents,
-          recordTiming: kind != JudgeKind.miss,
+          recordTiming: !isExHit && kind != JudgeKind.miss,
         );
         tracker.lastHeldMs = t;
         tracker.isCurrentlyHeld = true;
@@ -1192,7 +1634,9 @@ class DartJudgeSession implements ChuniJudgeSession {
         return;
       }
 
-      if (delta > config.mMs) {
+      final missBound = tracker.cutWindows?.maxLateMis ??
+          (note.isEx ? config.exTapMs : config.mMs);
+      if (delta > missBound) {
         // Missed head, but still track body ticks (standard Chunithm allows
         // re-catching mid-hold/slide, and the ribbon dims rather than vanishing).
         _recordJudge(
@@ -1215,16 +1659,15 @@ class DartJudgeSession implements ChuniJudgeSession {
     }
 
     if (tracker.state == _NoteRunState.active) {
+      final prevLastHeldMs = tracker.lastHeldMs;
       final (curLane, curWidth) = _sampleLaneWidth(note, t);
-      // Generous arcade ±1 lane edge forgiveness on both Hold and Slide sustain
-      // so slight finger drift / touchscreen jitter doesn't falsely drop holds.
-      final span = laneRangeMask16(curLane, curWidth, expand: 1);
+      final span = sustainBodyLaneMask16(note.type, curLane, curWidth);
       final isTouchingNow = (currentLaneMask16 & span) != 0;
       if (isTouchingNow) {
         tracker.lastHeldMs = t;
       }
-      final withinGrace = (t - tracker.lastHeldMs) <= config.holdGraceMs;
-      final isHeldNow = isTouchingNow || withinGrace;
+      final withinVisualGrace = (t - tracker.lastHeldMs) <= config.keepJcMs;
+      final isHeldNow = isTouchingNow || withinVisualGrace;
       tracker.isCurrentlyHeld = isHeldNow;
 
       if (isHeldNow && t < note.effectiveEndMs) {
@@ -1233,34 +1676,37 @@ class DartJudgeSession implements ChuniJudgeSession {
         _activeNoteIds.remove(note.id);
       }
 
-      final ticks = tracker.sustainTicks;
-      while (tracker.nextTickIndex < ticks.length &&
-          t >= ticks[tracker.nextTickIndex]) {
-        final tickMs = ticks[tracker.nextTickIndex];
-        tracker.nextTickIndex++;
+      _evaluateSustainTicks(
+        tracker: tracker,
+        t: t,
+        prevLastHeldMs: prevLastHeldMs,
+        isTouchingForTick: (tickMs) {
+          final (tickLane, tickWidth) = _sampleLaneWidth(note, tickMs);
+          final tickSpan = sustainBodyLaneMask16(note.type, tickLane, tickWidth);
+          return (currentLaneMask16 & tickSpan) != 0;
+        },
+        keepOffsetMs: config.keepOffsetMs,
+        keepJcMs: config.keepJcMs,
+        keepJMs: config.keepJMs,
+        keepAMs: config.keepAMs,
+        outEvents: outEvents,
+      );
 
-        final (tickLane, tickWidth) = _sampleLaneWidth(note, tickMs);
-        final tickSpan = laneRangeMask16(tickLane, tickWidth, expand: 1);
-        final heldForTick =
-            (currentLaneMask16 & tickSpan) != 0 ||
-            (t - tracker.lastHeldMs) <= config.holdGraceMs;
-
-        _recordJudge(
-          note: note,
-          kind: heldForTick ? JudgeKind.justiceCritical : JudgeKind.miss,
-          deltaMs: 0.0,
-          nowMs: t,
-          outEvents: outEvents,
-          recordTiming: false,
-          overrideLane: tickLane.round().clamp(0, 15),
-          overrideWidth: tickWidth.round().clamp(1, 16),
-        );
-      }
-
-      if (tracker.nextTickIndex >= ticks.length && t >= note.effectiveEndMs) {
+      if (tracker.nextTickIndex >= tracker.sustainTicks.length &&
+          t >= note.effectiveEndMs) {
         _markCompleted(tracker);
       }
     }
+  }
+
+  bool _isFlickOrSlideParent(ChartNote note) {
+    final pid = note.parentNoteId;
+    if (pid == null) return false;
+    final parent = _noteById[pid];
+    if (parent == null) return false;
+    return parent.type == NoteType.flick ||
+        parent.type == NoteType.slide ||
+        parent.type == NoteType.slideCurve;
   }
 
   void _stepAirImpulse(
@@ -1280,8 +1726,37 @@ class DartJudgeSession implements ChuniJudgeSession {
   ) {
     final note = tracker.note;
     final delta = t - note.timeMs;
+    final isDown = note.type == NoteType.airDown ||
+        note.type == NoteType.airDownLeft ||
+        note.type == NoteType.airDownRight;
+    final flickParent = _isFlickOrSlideParent(note);
 
-    if (delta > config.airAMs) {
+    // `P1-5` Asymmetric `JudgeTiming.ini` Air windows:
+    // - `[AIR.TAPUP]`   / `[AIR.FLICKUP]`
+    // - `[AIR.TAPDOWN]` / `[AIR.FLICKDOWN]`
+    final double fastJcMs;
+    final double fastJMs;
+    final double fastAMs;
+    final double lateJcMs;
+    final double lateJMs;
+    final double lateAMs;
+    if (isDown) {
+      fastJcMs = config.airJcMs;
+      fastJMs = config.airJMs;
+      fastAMs = config.airAMs;
+      lateJcMs = flickParent ? config.airFlickDownLateJcMs : config.airJcMs;
+      lateJMs = flickParent ? config.airFlickDownLateJMs : config.airJMs;
+      lateAMs = flickParent ? config.airFlickDownLateAMs : config.airAMs;
+    } else {
+      fastJcMs = config.airUpFastJcMs;
+      fastJMs = config.airUpFastJMs;
+      fastAMs = config.airUpFastAMs;
+      lateJcMs = flickParent ? config.airFlickUpLateJcMs : config.airUpLateJcMs;
+      lateJMs = flickParent ? config.airFlickUpLateJMs : config.airUpLateJMs;
+      lateAMs = flickParent ? config.airFlickUpLateAMs : config.airUpLateAMs;
+    }
+
+    if (delta > lateAMs) {
       _recordJudge(
         note: note,
         kind: JudgeKind.miss,
@@ -1294,39 +1769,55 @@ class DartJudgeSession implements ChuniJudgeSession {
       return;
     }
 
-    if (delta.abs() <= config.airAMs) {
-      final isDown = note.type == NoteType.airDown ||
-          note.type == NoteType.airDownLeft ||
-          note.type == NoteType.airDownRight;
+    if (delta >= -fastAMs && delta <= lateAMs) {
       final consumedAt = isDown ? airDownConsumedTimeMs : airUpConsumedTimeMs;
       final canUse =
           consumedAt == null || (note.timeMs - consumedAt).abs() <= 1.0;
+
+      // `P0-7`: NEVER auto-hit AirDown on motionless raised hand (`airMask6 != 0 && delta >= 0`)!
+      // For AirUp, allow passive high-beam presence `(airMask6 & 0x30) != 0` only in `[0, lateJcMs]`.
+      final highBeamHeld = !isDown &&
+          airMotion >= 0 &&
+          (airMask6 & 0x30) != 0 &&
+          delta >= 0.0 &&
+          delta <= lateJcMs;
       final bool triggered = isDown
-          ? (airMotionDown || airMotion < 0 || airFalling || (airMask6 != 0 && delta >= 0))
-          : (airMotionUp || airMotion > 0 || airRising || (airMask6 != 0 && delta >= 0));
+          ? (airMotionDown || airMotion < 0 || airFalling)
+          : (airMotionUp || airMotion > 0 || airRising || highBeamHeld);
 
       if (canUse && triggered) {
-        final absD = delta.abs();
         final JudgeKind kind;
-        if (absD <= config.airJcMs) {
-          kind = JudgeKind.justiceCritical;
-        } else if (absD <= config.airJMs) {
-          kind = JudgeKind.justice;
+        if (delta < 0.0) {
+          final absD = -delta;
+          if (absD <= fastJcMs) {
+            kind = JudgeKind.justiceCritical;
+          } else if (absD <= fastJMs) {
+            kind = JudgeKind.justice;
+          } else {
+            kind = JudgeKind.attack;
+          }
         } else {
-          kind = JudgeKind.attack;
+          if (delta <= lateJcMs) {
+            kind = JudgeKind.justiceCritical;
+          } else if (delta <= lateJMs) {
+            kind = JudgeKind.justice;
+          } else {
+            kind = JudgeKind.attack;
+          }
         }
         if (isDown) {
           consumeAirDown(note.timeMs);
         } else {
           consumeAirUp(note.timeMs);
         }
+        final isJc = kind == JudgeKind.justiceCritical;
         _recordJudge(
           note: note,
           kind: kind,
-          deltaMs: delta,
+          deltaMs: isJc ? 0.0 : delta,
           nowMs: t,
           outEvents: outEvents,
-          recordTiming: true,
+          recordTiming: !isJc,
         );
         _markCompleted(tracker);
       }
@@ -1345,14 +1836,46 @@ class DartJudgeSession implements ChuniJudgeSession {
 
     if (tracker.state == _NoteRunState.pending) {
       final delta = t - note.timeMs;
+      if (note.omitHeadJudge) {
+        // Authentic `.c2s` `AHD`/`AHX`/`ASD`/`ASC`: no judge unit at `start_tick`.
+        if (delta >= -config.airAMs) {
+          if (handInAir) {
+            tracker.lastHeldMs = t;
+            tracker.isCurrentlyHeld = true;
+          }
+          if (delta >= 0.0) {
+            if (tracker.hasSustainBody) {
+              tracker.state = _NoteRunState.active;
+              if (handInAir && t < note.effectiveEndMs) {
+                _activeNoteIds.add(note.id);
+              }
+            } else {
+              _markCompleted(tracker);
+            }
+          }
+        }
+        return;
+      }
+
       if (delta.abs() <= config.airAMs && handInAir) {
+        // `P0-7`: Full 3-tier classification (`JC / J / A`) for AirHold head.
+        final absD = delta.abs();
+        final JudgeKind kind;
+        if (absD <= config.airJcMs) {
+          kind = JudgeKind.justiceCritical;
+        } else if (absD <= config.airJMs) {
+          kind = JudgeKind.justice;
+        } else {
+          kind = JudgeKind.attack;
+        }
+        final isJc = kind == JudgeKind.justiceCritical;
         _recordJudge(
           note: note,
-          kind: delta.abs() <= config.airJcMs ? JudgeKind.justiceCritical : JudgeKind.justice,
-          deltaMs: delta,
+          kind: kind,
+          deltaMs: isJc ? 0.0 : delta,
           nowMs: t,
           outEvents: outEvents,
-          recordTiming: true,
+          recordTiming: !isJc,
         );
         tracker.lastHeldMs = t;
         tracker.isCurrentlyHeld = true;
@@ -1387,11 +1910,11 @@ class DartJudgeSession implements ChuniJudgeSession {
     }
 
     if (tracker.state == _NoteRunState.active) {
+      final prevLastHeldMs = tracker.lastHeldMs;
       if (handInAir) {
         tracker.lastHeldMs = t;
       }
-      final airGraceMs = config.holdGraceMs * 1.5;
-      final isHeldNow = handInAir || (t - tracker.lastHeldMs) <= airGraceMs;
+      final isHeldNow = handInAir || (t - tracker.lastHeldMs) <= config.airHoldJcMs;
       tracker.isCurrentlyHeld = isHeldNow;
       if (isHeldNow && t < note.effectiveEndMs) {
         _activeNoteIds.add(note.id);
@@ -1399,23 +1922,86 @@ class DartJudgeSession implements ChuniJudgeSession {
         _activeNoteIds.remove(note.id);
       }
 
-      final ticks = tracker.sustainTicks;
-      while (tracker.nextTickIndex < ticks.length &&
-          t >= ticks[tracker.nextTickIndex]) {
+      // `P0-4`: Authentic 4-tier `[AIRHOLD]` (`OFFSET = -8.333ms`, `200 / 400 / 600 ms`).
+      _evaluateSustainTicks(
+        tracker: tracker,
+        t: t,
+        prevLastHeldMs: prevLastHeldMs,
+        isTouchingForTick: (_) => handInAir,
+        keepOffsetMs: config.airHoldOffsetMs,
+        keepJcMs: config.airHoldJcMs,
+        keepJMs: config.airHoldJMs,
+        keepAMs: config.airHoldAMs,
+        outEvents: outEvents,
+      );
+
+      if (tracker.nextTickIndex >= tracker.sustainTicks.length &&
+          t >= note.effectiveEndMs) {
+        _markCompleted(tracker);
+      }
+    }
+  }
+
+  void _stepAirCrush(
+    _NoteTracker tracker,
+    double t,
+    int airMask6,
+    int airMotion,
+    List<JudgeEvent> outEvents,
+  ) {
+    final note = tracker.note;
+    final ticks = note.tickTimesMs;
+    if (ticks.isEmpty) {
+      // `P0-8`: Decorative `ALD` (`density == 0`) emits 0 judge units!
+      if (t >= note.effectiveEndMs) {
+        _markCompleted(tracker);
+      }
+      return;
+    }
+
+    final airPresent = airMask6 != 0 || airMotion != 0;
+    final ladderWindow = config.airLadderMs;
+    while (tracker.nextTickIndex < ticks.length) {
+      final tickMs = ticks[tracker.nextTickIndex];
+      final delta = t - tickMs;
+      if (delta < -ladderWindow) break;
+
+      if (delta > ladderWindow) {
         tracker.nextTickIndex++;
-        final held = handInAir || (t - tracker.lastHeldMs) <= airGraceMs;
+        final (tickLane, tickWidth) = _sampleLaneWidth(note, tickMs);
         _recordJudge(
           note: note,
-          kind: held ? JudgeKind.justiceCritical : JudgeKind.miss,
+          kind: JudgeKind.miss,
+          deltaMs: delta,
+          nowMs: t,
+          outEvents: outEvents,
+          recordTiming: false,
+          overrideLane: tickLane.round().clamp(0, 15),
+          overrideWidth: tickWidth.round().clamp(1, 16),
+        );
+        continue;
+      }
+
+      if (airPresent) {
+        tracker.nextTickIndex++;
+        final (tickLane, tickWidth) = _sampleLaneWidth(note, tickMs);
+        _recordJudge(
+          note: note,
+          kind: JudgeKind.justiceCritical,
           deltaMs: 0.0,
           nowMs: t,
           outEvents: outEvents,
           recordTiming: false,
+          overrideLane: tickLane.round().clamp(0, 15),
+          overrideWidth: tickWidth.round().clamp(1, 16),
         );
+      } else {
+        break;
       }
-      if (tracker.nextTickIndex >= ticks.length && t >= note.effectiveEndMs) {
-        _markCompleted(tracker);
-      }
+    }
+
+    if (tracker.nextTickIndex >= ticks.length && t >= note.effectiveEndMs) {
+      _markCompleted(tracker);
     }
   }
 
@@ -1430,6 +2016,11 @@ class DartJudgeSession implements ChuniJudgeSession {
     List<JudgeEvent> outEvents,
   ) {
     final note = tracker.note;
+    if (note.isAirCrush) {
+      _stepAirCrush(tracker, t, airMask6, airMotion, outEvents);
+      return;
+    }
+
     final delta = t - note.timeMs;
 
     if (delta > config.airAMs) {
@@ -1448,7 +2039,8 @@ class DartJudgeSession implements ChuniJudgeSession {
     if (delta.abs() <= config.airAMs) {
       final canUse = airActionConsumedTimeMs == null ||
           (note.timeMs - airActionConsumedTimeMs).abs() <= 1.0;
-      final triggered = airMotion != 0 || airChanged || (airMask6 != 0 && delta >= 0);
+      // `P0-7`: NEVER auto-hit AirAction on motionless raised hand (`airMask6 != 0 && delta >= 0`)!
+      final triggered = airMotion != 0 || airChanged;
       if (canUse && triggered) {
         final absD = delta.abs();
         final JudgeKind kind;
@@ -1460,13 +2052,14 @@ class DartJudgeSession implements ChuniJudgeSession {
           kind = JudgeKind.attack;
         }
         consumeAirAction(note.timeMs);
+        final isJc = kind == JudgeKind.justiceCritical;
         _recordJudge(
           note: note,
           kind: kind,
-          deltaMs: delta,
+          deltaMs: isJc ? 0.0 : delta,
           nowMs: t,
           outEvents: outEvents,
-          recordTiming: true,
+          recordTiming: !isJc,
         );
         _markCompleted(tracker);
       }
@@ -1483,32 +2076,37 @@ class DartJudgeSession implements ChuniJudgeSession {
     final note = tracker.note;
     final delta = t - note.timeMs;
 
-    // Past mine window safely without touching -> no damage, no penalty!
+    // `P0-9`: Passed `[MINE]` window safely past `+OUT` (`+16.667ms`) ->
+    // authentic `+1` unit `JUSTICE CRITICAL` (`+1` combo, `101%` score, zero FAST/LATE)!
     if (delta > config.mineAfterMs) {
+      _recordJudge(
+        note: note,
+        kind: JudgeKind.justiceCritical,
+        deltaMs: 0.0,
+        nowMs: t,
+        outEvents: outEvents,
+        recordTiming: false,
+      );
       _markCompleted(tracker);
       return;
     }
 
-    // Protection 4: Tight Damage/Mine window [-16.67ms, +33.33ms] (exact lane only,
-    // tol = 0) plus 50ms post-Hold/Slide release immunity on exact tail lanes!
+    // Authentic `[MINE]` active window `[-35.0ms, +16.667ms]` (`[-2.1F, +1.0F] @ 60Hz`),
+    // exact lane only (`tol = 0`) + 50ms post-Hold/Slide release immunity!
     if (delta >= -config.mineBeforeMs && delta <= config.mineAfterMs) {
       final span = laneSpanMask16(note.lane, note.width);
       final touched = (currentLaneMask16 & span) & ~mineImmuneLaneMask16;
       if (touched != 0) {
-        _combo = 0;
-        _isFullCombo = false;
-        _isAllJustice = false;
-        _m++;
-        _gaugeRatio = (_gaugeRatio - 0.08).clamp(0.0, 1.0);
-        outEvents.add(JudgeEvent(
-          noteId: note.id,
+        _recordJudge(
+          note: note,
           kind: JudgeKind.miss,
           deltaMs: delta,
-          lane: note.lane,
-          width: note.width,
-          isAir: false,
-          timeMs: t,
-        ));
+          nowMs: t,
+          outEvents: outEvents,
+          recordTiming: false,
+        );
+        // Extra damage-mine gauge drain (total -0.08 with _recordJudge's -0.04).
+        _gaugeRatio = (_gaugeRatio - 0.04).clamp(0.0, 1.0);
         _markCompleted(tracker);
       }
     }
@@ -1538,19 +2136,19 @@ class DartJudgeSession implements ChuniJudgeSession {
     switch (kind) {
       case JudgeKind.justiceCritical:
         _jc++;
-        _earnedWeight += 1.01;
+        _earnedWeightX100 += 101;
         _combo++;
         _gaugeRatio = (_gaugeRatio + (1.0 / _totalUnits) * 1.4).clamp(0.0, 1.0);
         break;
       case JudgeKind.justice:
         _j++;
-        _earnedWeight += 1.00;
+        _earnedWeightX100 += 100;
         _combo++;
         _gaugeRatio = (_gaugeRatio + (1.0 / _totalUnits) * 1.2).clamp(0.0, 1.0);
         break;
       case JudgeKind.attack:
         _a++;
-        _earnedWeight += 0.50;
+        _earnedWeightX100 += 50;
         _combo++;
         _isAllJustice = false;
         _gaugeRatio = (_gaugeRatio + (1.0 / _totalUnits) * 0.4).clamp(0.0, 1.0);
@@ -1568,25 +2166,14 @@ class DartJudgeSession implements ChuniJudgeSession {
 
     if (recordTiming && kind != JudgeKind.miss) {
       _deltaHistoryMs.add(deltaMs);
-      if (deltaMs < -16.67) {
+      // `P1-6`: Unified JHV deadband (`±16.666667ms` for Tap/HoldHead/SlideHead JC;
+      // `±1.0ms` for Justice/Attack; JC Flick/Air/ExTap/sustain ticks pass `recordTiming: false`).
+      final deadband =
+          kind == JudgeKind.justiceCritical ? JudgeTimingConfig.jhvTapMs : 1.0;
+      if (deltaMs < -deadband) {
         _fastCount++;
-      } else if (deltaMs > 16.67) {
+      } else if (deltaMs > deadband) {
         _lateCount++;
-      }
-    }
-
-    if (kind != JudgeKind.miss &&
-        !note.isAirNote &&
-        note.type != NoteType.damage) {
-      final hitSpan = laneSpanMask16(
-        overrideLane ?? note.lane,
-        overrideWidth ?? note.width,
-      );
-      for (int lane = 0; lane < 16; lane++) {
-        if ((hitSpan & (1 << lane)) != 0) {
-          _lastJudgedTimeByLane[lane] = nowMs;
-          _lastJudgedNoteTimeByLane[lane] = note.timeMs;
-        }
       }
     }
 
@@ -1607,13 +2194,16 @@ class DartJudgeSession implements ChuniJudgeSession {
     _completedNoteIds.add(tracker.note.id);
   }
 
-  int get _currentScore =>
-      ((_earnedWeight / _totalUnits) * 1000000.0).round().clamp(0, 1010000);
+  /// `P0-10`: Exact authentic CHUNITHM integer-floor 1,010,000 score formula.
+  int get _currentScore => _totalUnits <= 0
+      ? 0
+      : ((_earnedWeightX100 * 10000) ~/ _totalUnits).clamp(0, 1010000);
 
   int get _maxPossibleScore {
+    if (_totalUnits <= 0) return 0;
     final remaining = math.max(0, _totalUnits - _judgedUnits);
-    final maxWeight = _earnedWeight + remaining * 1.01;
-    return ((maxWeight / _totalUnits) * 1000000.0).round().clamp(0, 1010000);
+    final maxWeightX100 = _earnedWeightX100 + remaining * 101;
+    return ((maxWeightX100 * 10000) ~/ _totalUnits).clamp(0, 1010000);
   }
 
   SessionSnapshot _buildSnapshot(double nowMs, List<JudgeEvent> recentEvents) {
@@ -1650,6 +2240,8 @@ class DartJudgeSession implements ChuniJudgeSession {
     final title = song?.title.isNotEmpty == true ? song!.title : chart.title;
     final rank = ChuniRatingMath.rankForScore(score);
     final singleRating = ChuniRatingMath.singleSongRating(constant, score);
+    // `P1-3`: Incomplete/early-aborted sessions NEVER award FC or AJ!
+    final allJudged = _totalUnits > 0 && _judgedUnits >= _totalUnits;
 
     return PlayResult(
       musicId: song?.musicId ?? chart.musicId,
@@ -1667,8 +2259,8 @@ class DartJudgeSession implements ChuniJudgeSession {
       miss: _m,
       fastCount: _fastCount,
       lateCount: _lateCount,
-      isFullCombo: _isFullCombo && _m == 0,
-      isAllJustice: _isAllJustice && _a == 0 && _m == 0,
+      isFullCombo: allJudged && _isFullCombo && _m == 0,
+      isAllJustice: allJudged && _isAllJustice && _a == 0 && _m == 0,
       deltaHistoryMs: List<double>.unmodifiable(_deltaHistoryMs),
       playedAtIso: DateTime.now().toUtc().toIso8601String(),
       syncedOnline: false,

@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:chuniport_mobile/arcade_assets/arcade_assets.dart';
 import 'package:chuniport_mobile/audio/audio.dart';
 import 'package:chuniport_mobile/core_types/core_types.dart';
 import 'package:chuniport_mobile/ui/select/select.dart';
@@ -620,6 +621,241 @@ void main() {
         await tester.pump();
         expect(tester.takeException(), isNull);
         expect(find.text('LOCKED (CAREER)'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'renders pixel-verified non-overlapping BPM bitmap digits and pill bounds for BPM 90, 138, 215, 1024 without clipping or collision',
+      (tester) async {
+        // 1. Verify exact non-overlapping bitmap font glyph crops for digits 0..9
+        final bpmSpec = SongSelectArcadeSprites.musicboxBpmFontSpec;
+        expect(bpmSpec.defaultKerning, greaterThanOrEqualTo(0.0));
+        double prevRight = 0.0;
+        for (int d = 0; d <= 9; d++) {
+          final rect = bpmSpec.glyphs['$d'];
+          expect(rect, isNotNull, reason: 'Missing BPM glyph $d');
+          expect(rect!.y, 470.0);
+          expect(rect.height, 14.0);
+          expect(rect.width, greaterThanOrEqualTo(10.0));
+          expect(
+            rect.x,
+            greaterThanOrEqualTo(prevRight),
+            reason: 'BPM glyph $d overlaps previous glyph',
+          );
+          prevRight = rect.x + rect.width;
+        }
+        // Specifically guard against the old 11px-stride regression where '8'
+        // started at x=92 and sliced '7'+'8' together as '{'.
+        expect(bpmSpec.glyphs['8']!.x, greaterThanOrEqualTo(99.0));
+        expect(
+          bpmSpec.glyphs['9']!.x + bpmSpec.glyphs['9']!.width,
+          greaterThanOrEqualTo(121.0),
+        );
+
+        // Also lock down verified CHU_UI_Common_select_box_00.dds mapping:
+        // diffIdx 4 = ULTIMA (black/crimson at (0, 588)),
+        // diffIdx 5 = WORLD'S END (rainbow at (442, 588)).
+        final ultimaBox = SongSelectArcadeSprites.musicboxBodyForDiff(4);
+        final worldsEndBox = SongSelectArcadeSprites.musicboxBodyForDiff(5);
+        expect(ultimaBox.name, 'box_ultima');
+        expect(ultimaBox.x, 0);
+        expect(ultimaBox.y, 588);
+        expect(worldsEndBox.name, 'box_worlds_end');
+        expect(worldsEndBox.x, 442);
+        expect(worldsEndBox.y, 588);
+        expect(ultimaBox.x, isNot(equals(worldsEndBox.x)));
+
+        // Verify clean positive measured widths for 2-, 3-, 4-digit & decimal BPMs
+        final w90 = ArcadeBitmapNumberPainter.measureWidth(
+          text: '90',
+          fontSpec: bpmSpec,
+          digitHeight: 12.0,
+        );
+        final w138 = ArcadeBitmapNumberPainter.measureWidth(
+          text: '138',
+          fontSpec: bpmSpec,
+          digitHeight: 12.0,
+        );
+        final w215 = ArcadeBitmapNumberPainter.measureWidth(
+          text: '215',
+          fontSpec: bpmSpec,
+          digitHeight: 12.0,
+        );
+        final w1024 = ArcadeBitmapNumberPainter.measureWidth(
+          text: '1024',
+          fontSpec: bpmSpec,
+          digitHeight: 12.0,
+        );
+        final wDecimal = ArcadeBitmapNumberPainter.measureWidth(
+          text: '138.0',
+          fontSpec: bpmSpec,
+          digitHeight: 12.0,
+        );
+        expect(w90, greaterThan(14.0));
+        expect(w138, greaterThan(w90));
+        expect(w215, greaterThan(w90));
+        expect(w1024, greaterThan(w138));
+        expect(wDecimal, greaterThan(w138));
+
+        // 2. Verify live card pill bounds & zero collision on BPM 138, 215, 90, 1024
+        // across both desktop (1920x1080) and compact portrait (412x915) viewports.
+        final bpmSongs = <SongEntry>[
+          SongEntry(
+            musicId: 2001,
+            title: 'Bad Apple!! feat. nomico',
+            sortName: 'BADAPPLE',
+            artist: 'Alstroemeria Records',
+            genre: '東方Project',
+            versionTag: 'v2_50',
+            jacketRelPath: 'data/A000/music/music2001/CHU_UI_Jacket_2001.dds',
+            fumens: <int, ChartFumenMeta>{
+              3: const ChartFumenMeta(
+                diffIdx: 3,
+                enabled: true,
+                c2sRelPath: 'music2001/0000_03.c2s',
+                level: 13,
+                levelDecimal: 20,
+                notesDesigner: 'SEGA',
+                defaultBpm: 138.0,
+              ),
+            },
+          ),
+          SongEntry(
+            musicId: 2002,
+            title: 'Freedom Dive',
+            sortName: 'FREEDOMDIVE',
+            artist: 'xi',
+            genre: 'VARIETY',
+            versionTag: 'v2_50',
+            jacketRelPath: 'data/A000/music/music2002/CHU_UI_Jacket_2002.dds',
+            fumens: <int, ChartFumenMeta>{
+              3: const ChartFumenMeta(
+                diffIdx: 3,
+                enabled: true,
+                c2sRelPath: 'music2002/0000_03.c2s',
+                level: 14,
+                levelDecimal: 90,
+                notesDesigner: 'SEGA',
+                defaultBpm: 215.0,
+              ),
+            },
+          ),
+          SongEntry(
+            musicId: 2003,
+            title: 'Slow Ballad',
+            sortName: 'SLOWBALLAD',
+            artist: 'Composer',
+            genre: 'POPS & ANIME',
+            versionTag: 'v2_50',
+            jacketRelPath: 'data/A000/music/music2003/CHU_UI_Jacket_2003.dds',
+            fumens: <int, ChartFumenMeta>{
+              3: const ChartFumenMeta(
+                diffIdx: 3,
+                enabled: true,
+                c2sRelPath: 'music2003/0000_03.c2s',
+                level: 11,
+                levelDecimal: 0,
+                notesDesigner: 'SEGA',
+                defaultBpm: 90.0,
+              ),
+            },
+          ),
+          SongEntry(
+            musicId: 2004,
+            title: 'Hyper Speed WE',
+            sortName: 'HYPERSPEED',
+            artist: 'WE Team',
+            genre: 'イロドリミドリ',
+            versionTag: 'v2_50',
+            jacketRelPath: 'data/A000/music/music2004/CHU_UI_Jacket_2004.dds',
+            isWorldsEnd: true,
+            fumens: <int, ChartFumenMeta>{
+              5: const ChartFumenMeta(
+                diffIdx: 5,
+                enabled: true,
+                c2sRelPath: 'music2004/0000_05.c2s',
+                level: 14,
+                levelDecimal: 0,
+                notesDesigner: 'WE Staff',
+                defaultBpm: 1024.0,
+              ),
+            },
+          ),
+        ];
+
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        for (final viewport in const <Size>[
+          Size(1920, 1080),
+          Size(412, 915),
+        ]) {
+          tester.view.physicalSize = viewport;
+          tester.view.devicePixelRatio = 1.0;
+
+          for (final entry in <(int, int, String)>[
+            (2001, 3, '138'),
+            (2002, 3, '215'),
+            (2003, 3, '90'),
+            (2004, 5, '1024'),
+          ]) {
+            final (musicId, diffIdx, expectedBpm) = entry;
+            await tester.pumpWidget(
+              _pureWidgetsHost(
+                SongSelectScreen(
+                  key: ValueKey<String>(
+                    'bpm_check_${viewport.width.toInt()}_$musicId',
+                  ),
+                  songs: bpmSongs,
+                  profile: _makeProfile(),
+                  initialMusicId: musicId,
+                  initialDiffIdx: diffIdx,
+                  enableAnimations: false,
+                ),
+                size: viewport,
+              ),
+            );
+            await tester.pump();
+            expect(
+              tester.takeException(),
+              isNull,
+              reason: 'Overflow on viewport=$viewport bpm=$expectedBpm',
+            );
+
+            final cardRect =
+                tester.getRect(find.byKey(const Key('coverflow_center_card')));
+            final diffRect =
+                tester.getRect(find.byKey(const Key('center_card_diff_pill')));
+            final genreRect = tester.getRect(
+              find.byKey(const Key('center_card_genre_label')),
+            );
+            final bpmPillRect =
+                tester.getRect(find.byKey(const Key('center_card_bpm_pill')));
+            final bpmDigitsFinder =
+                find.byKey(const Key('center_card_bpm_digits'));
+            final bpmDigitsWidget =
+                tester.widget<ArcadeBitmapNumberText>(bpmDigitsFinder);
+            final bpmDigitsRect = tester.getRect(bpmDigitsFinder);
+
+            expect(bpmDigitsWidget.value, expectedBpm);
+            // BPM pill stays cleanly inside center card with zero right-edge clipping
+            expect(bpmPillRect.left, greaterThanOrEqualTo(cardRect.left));
+            expect(bpmPillRect.right, lessThanOrEqualTo(cardRect.right + 0.5));
+            // Bitmap digits sit cleanly inside the white BPM pill
+            expect(
+              bpmDigitsRect.left,
+              greaterThanOrEqualTo(bpmPillRect.left - 0.5),
+            );
+            expect(
+              bpmDigitsRect.right,
+              lessThanOrEqualTo(bpmPillRect.right + 0.5),
+            );
+            expect(bpmDigitsRect.width, greaterThan(10.0));
+            // Difficulty & genre on the left never collide with the BPM pill on the right
+            expect(diffRect.right, lessThanOrEqualTo(bpmPillRect.left));
+            expect(genreRect.right, lessThanOrEqualTo(bpmPillRect.left));
+          }
+        }
       },
     );
   });

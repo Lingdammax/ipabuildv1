@@ -744,11 +744,15 @@ void main() {
       expect(find.text('TEST HIGHWAY SYMPHONY'), findsOneWidget);
       expect(find.text('MAS 14.8'), findsOneWidget);
       expect(find.bySemanticsLabel('1,008,250'), findsOneWidget);
+      expect(find.text('MAX 256'), findsOneWidget);
       expect(find.text('SSS+ +650'), findsOneWidget);
       expect(find.text('256'), findsOneWidget);
       expect(find.text('ALL JUSTICE COMBO'), findsOneWidget);
-      expect(find.text('F:4'), findsOneWidget);
-      expect(find.text('L:2'), findsOneWidget);
+      // Fast/Late live exclusively in the left judge stats HUD (zero F:/L: duplication in top HUD)
+      expect(find.text('F:4'), findsNothing);
+      expect(find.text('L:2'), findsNothing);
+      expect(find.text('FAST'), findsOneWidget);
+      expect(find.text('LATE'), findsOneWidget);
       expect(find.text('AUTO'), findsOneWidget);
       expect(find.text('0.75x'), findsOneWidget);
 
@@ -832,6 +836,7 @@ void main() {
                 snapshot: SessionSnapshot.empty,
                 inputState: InputFrameState.empty,
                 settings: const GameplaySettings(
+                  hiddenTouchpadMode: false,
                   autoPlay: true,
                   showFastLate: true,
                   showSssPlusPace: true,
@@ -932,8 +937,11 @@ void main() {
   });
 
   group('specs/highway_3d_sync.md quantitative acceptance invariants', () {
-    test('Invariant 1: Zero-seam Touch Slider alignment at Y=0, Z=zBot', () {
-      final proj = HighwayProjection(viewportSize: const Size(1280, 720));
+    test('Invariant 1: Zero-seam Touch Slider alignment at Y=0, Z=zBot (authentic 15.8° camera)', () {
+      final proj = HighwayProjection(
+        viewportSize: const Size(1280, 720),
+        highwayTiltAngle: ChuniLayoutMath.authenticHighwayTiltAngle,
+      );
       for (int k = 0; k <= 16; k++) {
         final worldX = HighwayProjection.laneToWorldX(k.toDouble());
         final p = proj.projectWorld3D(worldX, 0.0, HighwayProjection.zBot);
@@ -946,23 +954,26 @@ void main() {
       final p0 = HighwayProjection(
         viewportSize: const Size(1280, 720),
         trackCoverRatio: 0.0,
+        highwayTiltAngle: ChuniLayoutMath.authenticHighwayTiltAngle,
       );
       final p35 = HighwayProjection(
         viewportSize: const Size(1280, 720),
         trackCoverRatio: 0.35,
+        highwayTiltAngle: ChuniLayoutMath.authenticHighwayTiltAngle,
       );
       final p65 = HighwayProjection(
         viewportSize: const Size(1280, 720),
         trackCoverRatio: 0.65,
+        highwayTiltAngle: ChuniLayoutMath.authenticHighwayTiltAngle,
       );
 
       expect(p0.zCover, closeTo(12.0, 1e-3));
-      expect(p35.zCover, closeTo(2.6685, 0.02));
-      expect(p65.zCover, closeTo(0.9268, 0.02));
+      expect(p35.zCover, closeTo(3.7062, 0.02));
+      expect(p65.zCover, closeTo(1.3806, 0.02));
 
       // Visible AIR arrow at Z=0.20 < Z_cover(0.65) stays visible & tip rises cleanly above coverBottomY
       expect(p65.isWorldZVisible(0.20), isTrue);
-      expect(p65.isWorldZVisible(1.20), isFalse);
+      expect(p65.isWorldZVisible(1.80), isFalse);
       final airTip = p65.projectWorld3D(0.0, 0.50, 0.20);
       expect(airTip.y.isFinite, isTrue);
       expect(airTip.y, lessThan(p65.coverBottomY));
@@ -1259,7 +1270,8 @@ void main() {
         expect(find.byType(GameplayStageView), findsOneWidget);
         expect(find.bySemanticsLabel('1,008,420'), findsOneWidget);
         expect(find.text('342'), findsOneWidget);
-        expect(find.textContaining('LV '), findsOneWidget);
+        expect(find.byKey(const Key('hud_difficulty_badge')), findsOneWidget);
+        expect(find.textContaining('LV '), findsNothing);
         expect(find.byType(AppBar), findsNothing);
         expect(find.byType(Card), findsNothing);
         expect(find.byType(ElevatedButton), findsNothing);
@@ -1273,30 +1285,43 @@ void main() {
   });
 
   group('1:1 Slider & Upper Highway Alignment + Non-DUMMY Stage Guard', () {
-    test('default GameplaySettings aligns HighwayProjection.laneLeftX(i) 1:1 pixel-exact with GroundSliderWidget lanes 0..16', () {
+    test('classic slider mode aligns HighwayProjection.laneLeftX(i) 1:1 pixel-exact with GroundSliderWidget lanes 0..16', () {
       const defaults = GameplaySettings();
+      expect(defaults.hiddenTouchpadMode, isTrue);
+      expect(defaults.highwayTiltAngle, closeTo(20.5, 1e-9));
       expect(defaults.sliderHeightRatio, closeTo(0.28, 1e-6));
       expect(defaults.sliderWidthRatio, closeTo(1.0, 1e-6));
       expect(defaults.highwayWidthRatio, closeTo(1.0, 1e-6));
       expect(defaults.highwayHeightRatio, closeTo(1.0, 1e-6));
 
+      const classicDefaults = GameplaySettings(hiddenTouchpadMode: false);
+
       for (final size in const <Size>[Size(1920, 1080), Size(1280, 720), Size(800, 480)]) {
         final proj = HighwayProjection.fromSettings(
           viewportSize: size,
-          settings: defaults,
+          settings: classicDefaults,
         );
         final sliderTrack = GroundSliderWidget.computeActiveTrackRect(
           size,
-          sliderHeightRatio: defaults.sliderHeightRatio,
-          sliderWidthRatio: defaults.sliderWidthRatio,
+          sliderHeightRatio: classicDefaults.sliderHeightRatio,
+          sliderWidthRatio: classicDefaults.sliderWidthRatio,
         );
 
         // Judge line sits flush right above GroundSliderWidget's top bezel edge!
         expect(proj.judgeY, lessThan(sliderTrack.top));
         expect(sliderTrack.top - proj.judgeY, inInclusiveRange(4.0, 8.0));
 
-        // Authentic 3D perspective ratio (~0.356 top/bottom width).
-        expect(proj.perspectiveRatio, inInclusiveRange(0.32, 0.38));
+        // Default 20.5° wider taper (> authentic 15.8°'s 0.2406).
+        expect(proj.perspectiveRatio, greaterThan(0.30));
+
+        // Explicit authentic 15.8° arcade tilt retains exact 0.2406 taper.
+        final projArcade = HighwayProjection.fromSettings(
+          viewportSize: size,
+          settings: classicDefaults.copyWith(
+            highwayTiltAngle: ChuniLayoutMath.authenticHighwayTiltPreset,
+          ),
+        );
+        expect(projArcade.perspectiveRatio, closeTo(0.2406, 0.001));
 
         // Every single lane boundary 0..16 matches GroundSliderWidget to < 1e-6 px!
         for (int i = 0; i <= 16; i++) {
@@ -1304,8 +1329,8 @@ void main() {
           final sliderX = GroundSliderWidget.laneDividerX(
             size,
             i,
-            sliderHeightRatio: defaults.sliderHeightRatio,
-            sliderWidthRatio: defaults.sliderWidthRatio,
+            sliderHeightRatio: classicDefaults.sliderHeightRatio,
+            sliderWidthRatio: classicDefaults.sliderWidthRatio,
           );
           expect(
             hwX,
@@ -1321,6 +1346,7 @@ void main() {
 
       // Synced 80% width aligns 1:1 pixel-exact!
       const synced80 = GameplaySettings(
+        hiddenTouchpadMode: false,
         sliderHeightRatio: 0.20,
         sliderWidthRatio: 0.80,
         highwayWidthRatio: 0.80,
@@ -1348,11 +1374,17 @@ void main() {
       // Independent sliderHeightRatio moves judgeY flush above slider across 0.16..0.44.
       final projLowSlider = HighwayProjection.fromSettings(
         viewportSize: size,
-        settings: const GameplaySettings(sliderHeightRatio: 0.16),
+        settings: const GameplaySettings(
+          hiddenTouchpadMode: false,
+          sliderHeightRatio: 0.16,
+        ),
       );
       final projHighSlider = HighwayProjection.fromSettings(
         viewportSize: size,
-        settings: const GameplaySettings(sliderHeightRatio: 0.44),
+        settings: const GameplaySettings(
+          hiddenTouchpadMode: false,
+          sliderHeightRatio: 0.44,
+        ),
       );
       expect(projLowSlider.judgeY, greaterThan(projHighSlider.judgeY));
       expect(projLowSlider.sliderTopY - projLowSlider.judgeY, inInclusiveRange(4.0, 8.0));
@@ -1455,11 +1487,14 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 120)));
       await tester.pump();
 
-      // Open pause menu
+      // Open pause menu (default is hidden immersive touchpad mode -> switch to classic DECK to test slider height/width steppers)
       await tester.tap(find.byKey(const Key('stage_btn_pause')));
       await tester.pump();
 
       expect(find.text('TRACK PAUSED'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('pause_touchpad_mode_deck')));
+      await tester.pump();
+      expect(controller.settings.hiddenTouchpadMode, isFalse);
       expect(find.byKey(const Key('pause_slider_height_inc')), findsOneWidget);
       expect(find.byKey(const Key('pause_slider_width_dec')), findsOneWidget);
       expect(find.byKey(const Key('pause_highway_width_dec')), findsOneWidget);
@@ -1512,6 +1547,21 @@ void main() {
       await tester.tap(find.byKey(const Key('pause_judge_hud_inc')));
       await tester.pump();
       expect(controller.settings.showJudgeStatsHud, isFalse);
+
+      // Live BGM & Hit-SFX Volume steppers inside Pause Console!
+      expect(find.text('BGM 音量'), findsOneWidget);
+      expect(find.text('按键音音量'), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('pause_bgm_vol_dec')));
+      await tester.tap(find.byKey(const Key('pause_bgm_vol_dec')));
+      await tester.pump();
+      expect(controller.settings.bgmVolume, closeTo(0.80, 0.001));
+      expect(controller.audioEngine.bgmVolume, closeTo(0.80, 0.001));
+
+      await tester.ensureVisible(find.byKey(const Key('pause_sfx_vol_inc')));
+      await tester.tap(find.byKey(const Key('pause_sfx_vol_inc')));
+      await tester.pump();
+      expect(controller.settings.sfxVolume, closeTo(0.95, 0.001));
+      expect(controller.audioEngine.sfxVolume, closeTo(0.95, 0.001));
 
       expect(tester.takeException(), isNull);
     });
@@ -1785,7 +1835,7 @@ void main() {
         JudgeEvent(
           noteId: 1,
           kind: JudgeKind.justiceCritical,
-          deltaMs: -5.0,
+          deltaMs: -22.0, // Outside ±16.667ms JHV deadband -> genuine FAST JC
           lane: 0,
           width: 2,
           isAir: false,
@@ -2016,6 +2066,1201 @@ void main() {
         ),
       );
       expect(find.byKey(const Key('gameplay_judge_stats_hud')), findsNothing);
+    });
+
+    test('CHU_UI_playing_00_v11.dds maps ULTIMA (diffIdx 4) to row 6 (1139) and WORLDS END (diffIdx 5) to row 4 (759)', () {
+      final ultLeft = AuthenticStageSpriteSpecs.playingHudLeftWing(Difficulty.ultima);
+      final weLeft = AuthenticStageSpriteSpecs.playingHudLeftWing(Difficulty.worldsEnd);
+      final ultRight = AuthenticStageSpriteSpecs.playingHudRightWing(Difficulty.ultima);
+      final weRight = AuthenticStageSpriteSpecs.playingHudRightWing(Difficulty.worldsEnd);
+
+      expect(ultLeft, isNot(equals(weLeft)));
+      expect(ultRight, isNot(equals(weRight)));
+      expect(ultLeft.top, closeTo(1139.0, 1e-6));
+      expect(ultRight.top, closeTo(1139.0, 1e-6));
+      expect(weLeft.top, closeTo(759.0, 1e-6));
+      expect(weRight.top, closeTo(759.0, 1e-6));
+      expect(AuthenticStageSpriteSpecs.playingHudLeftWing(Difficulty.basic).top, 0.0);
+      expect(AuthenticStageSpriteSpecs.playingHudLeftWing(Difficulty.advanced).top, 189.0);
+      expect(AuthenticStageSpriteSpecs.playingHudLeftWing(Difficulty.expert).top, 379.0);
+      expect(AuthenticStageSpriteSpecs.playingHudLeftWing(Difficulty.master).top, 569.0);
+    });
+
+    testWidgets('Slim unified Top HUD omits A000/frame, keeps 54-62px top-0 height, eliminates duplicate LEVEL/MASTER/F-L & clears judge stats HUD', (tester) async {
+      // 1. Verify compact single-tier height contract across mobile/standard/HD widths
+      expect(GameplayStageView.topHudHeightForWidth(640), inInclusiveRange(54.0, 62.0));
+      expect(GameplayStageView.topHudHeightForWidth(1024), inInclusiveRange(54.0, 62.0));
+      expect(GameplayStageView.topHudHeightForWidth(1280), inInclusiveRange(54.0, 62.0));
+      expect(GameplayStageView.topHudHeightForWidth(1920), inInclusiveRange(54.0, 62.0));
+      expect(GameplayStageView.topHudHeightForWidth(640), 54.0);
+      expect(GameplayStageView.topHudHeightForWidth(1024), 58.0);
+      expect(GameplayStageView.topHudHeightForWidth(1920), 62.0);
+
+      tester.view.physicalSize = const Size(1024, 768);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final frameImg = await tester.runAsync(() => makeSolidImage(764, 140));
+      final hudSheetImg = await tester.runAsync(() => makeSolidImage(2048, 1368));
+      addTearDown(() {
+        frameImg?.dispose();
+        hudSheetImg?.dispose();
+      });
+
+      final atlas = NoteTextureAtlas(
+        decorativeFrame: frameImg,
+        playingHudSheet: hudSheetImg,
+      );
+      addTearDown(atlas.dispose);
+
+      const chart = CompiledChart(
+        musicId: 2048,
+        diffIdx: 3,
+        title: 'Oshama Scramble!',
+        artist: 't+pazolite',
+        constant: 14.0,
+        baseBpm: 190.0,
+        durationMs: 120000.0,
+        totalComboWeight: 1480,
+        bpmEvents: [BpmEvent(measure: 0, tick: 0, timeMs: 0, bpm: 190.0)],
+        speedEvents: [],
+        notes: [],
+      );
+      const snap = SessionSnapshot(
+        nowMs: 39300,
+        score: 147394,
+        maxPossibleScore: 912307, // sssPlusPaceDelta = -96,693
+        combo: 42,
+        maxCombo: 97,
+        justiceCritical: 200,
+        justice: 38,
+        attack: 12,
+        miss: 155,
+        fastCount: 69,
+        lateCount: 94,
+        gaugeRatio: 0.40,
+        isFullCombo: false,
+        isAllJustice: false,
+        recentEvents: [],
+        activeNoteIds: {},
+        completedNoteIds: {},
+      );
+
+      bool pauseTapped = false;
+      for (final topInset in const <double>[0.0, 28.0]) {
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(1024, 768),
+                padding: EdgeInsets.only(top: topInset),
+              ),
+              child: GameplayStageView(
+                chart: chart,
+                snapshot: snap,
+                inputState: InputFrameState.empty,
+                settings: const GameplaySettings(showJudgeStatsHud: true),
+                currentTimeMs: 39300,
+                textureAtlas: atlas,
+                forceCanvasFallback: true,
+                onPausePressed: () => pauseTapped = true,
+              ),
+            ),
+          ),
+        );
+
+        final topHudFinder = find.byKey(const Key('gameplay_top_hud'));
+        final judgeStatsFinder = find.byKey(const Key('gameplay_judge_stats_hud'));
+        expect(topHudFinder, findsOneWidget);
+        expect(judgeStatsFinder, findsOneWidget);
+
+        final topHudRect = tester.getRect(topHudFinder);
+        final judgeStatsRect = tester.getRect(judgeStatsFinder);
+        expect(topHudRect.top, closeTo(topInset, 0.5));
+        expect(topHudRect.height, closeTo(58.0, 0.5));
+        // Judge stats box must sit strictly >= 10px below top HUD bottom progress line!
+        expect(
+          judgeStatsRect.top,
+          greaterThanOrEqualTo(topHudRect.bottom + 10.0),
+          reason:
+              'Judge stats HUD ($judgeStatsRect) must sit >= 10px below top HUD ($topHudRect)',
+        );
+      }
+
+      // Legacy bulky A000/frame header slots & 1/3 TRACK overlay are completely removed
+      expect(find.byKey(const Key('hud_header_max_combo')), findsNothing);
+      expect(find.byKey(const Key('hud_header_score_target')), findsNothing);
+      expect(find.text('1 / 3'), findsNothing);
+
+      // Left zone: unique song identity + single difficulty/constant badge
+      final topHud = find.byKey(const Key('gameplay_top_hud'));
+      expect(find.descendant(of: topHud, matching: find.text('Oshama Scramble!')), findsOneWidget);
+      expect(find.descendant(of: topHud, matching: find.text('t+pazolite')), findsOneWidget);
+      expect(find.descendant(of: topHud, matching: find.text('MAS 14.0')), findsOneWidget);
+
+      // Zero duplicate LEVEL / MASTER / F: / L: inside top HUD
+      expect(find.descendant(of: topHud, matching: find.textContaining('MASTER')), findsNothing);
+      expect(find.descendant(of: topHud, matching: find.textContaining('LEVEL')), findsNothing);
+      expect(find.descendant(of: topHud, matching: find.textContaining('LV ')), findsNothing);
+      expect(find.descendant(of: topHud, matching: find.textContaining('F:')), findsNothing);
+      expect(find.descendant(of: topHud, matching: find.textContaining('L:')), findsNothing);
+
+      // Center zone: compact black score core + bitmap score + rank + status lamp + flush gauge
+      expect(find.byKey(const Key('hud_score_core')), findsOneWidget);
+      expect(find.byKey(const Key('hud_pill_combo')), findsOneWidget);
+      expect(find.byKey(const Key('hud_rank_badge')), findsOneWidget);
+      expect(find.byKey(const Key('hud_status_lamp')), findsOneWidget);
+      expect(find.byKey(const Key('hud_clear_gauge')), findsOneWidget);
+      expect(find.bySemanticsLabel('0,147,394'), findsOneWidget);
+      expect(find.descendant(of: topHud, matching: find.text('D')), findsOneWidget);
+      expect(find.descendant(of: topHud, matching: find.text('PLAY')), findsOneWidget);
+
+      // Right zone: non-duplicate MAX COMBO + SSS+ delta + independent pause trigger
+      expect(find.byKey(const Key('hud_max_combo')), findsOneWidget);
+      expect(find.byKey(const Key('hud_sss_plus_delta')), findsOneWidget);
+      expect(find.text('MAX 97 / 1480'), findsOneWidget);
+      expect(find.text('SSS+ -96,693'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('stage_btn_pause')));
+      await tester.pump();
+      expect(pauseTapped, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Slim Top HUD applies ULTIMA black-crimson & WORLDS END rainbow themes and SSS+ gold achieved badge', (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // Verify all 6 difficulty HUD themes
+      final bas = GameplayStageView.difficultyHudTheme(Difficulty.basic);
+      final adv = GameplayStageView.difficultyHudTheme(Difficulty.advanced);
+      final exp = GameplayStageView.difficultyHudTheme(Difficulty.expert);
+      final mas = GameplayStageView.difficultyHudTheme(Difficulty.master);
+      final ult = GameplayStageView.difficultyHudTheme(Difficulty.ultima);
+      final we = GameplayStageView.difficultyHudTheme(Difficulty.worldsEnd);
+
+      expect(bas.primary, const Color(0xFF2ECC71));
+      expect(adv.primary, const Color(0xFFF39C12));
+      expect(exp.primary, const Color(0xFFE74C3C));
+      expect(mas.primary, const Color(0xFF9B59B6));
+      // ULTIMA: obsidian-black badge with blazing crimson border/accent
+      expect(ult.badgeBg, const Color(0xFF140D16));
+      expect(ult.primary, const Color(0xFFE11D48));
+      expect(ult.badgeBorder, const Color(0xFFFF2A4B));
+      expect(ult.isRainbow, isFalse);
+      // WORLD'S END: multi-stop rainbow gradient
+      expect(we.isRainbow, isTrue);
+      expect(we.gradientColors.length, greaterThanOrEqualTo(5));
+
+      const sssPlusSnap = SessionSnapshot(
+        nowMs: 80000,
+        score: 1009450,
+        maxPossibleScore: 1009900,
+        combo: 1200,
+        maxCombo: 1200,
+        justiceCritical: 1185,
+        justice: 15,
+        attack: 0,
+        miss: 0,
+        fastCount: 7,
+        lateCount: 8,
+        gaugeRatio: 1.0,
+        isFullCombo: true,
+        isAllJustice: true,
+        recentEvents: [],
+        activeNoteIds: {},
+        completedNoteIds: {},
+      );
+
+      // Render ULTIMA 16.0 with SSS+ achieved gold badge
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(size: Size(1280, 720)),
+            child: GameplayStageView(
+              chart: const CompiledChart(
+                musicId: 9001,
+                diffIdx: 4,
+                title: 'ULTIMA BOSS TRACK',
+                artist: 'SEGA Sound Team',
+                constant: 16.0,
+                baseBpm: 220.0,
+                durationMs: 120000.0,
+                totalComboWeight: 1200,
+                bpmEvents: [BpmEvent(measure: 0, tick: 0, timeMs: 0, bpm: 220.0)],
+                speedEvents: [],
+                notes: [],
+              ),
+              snapshot: sssPlusSnap,
+              inputState: InputFrameState.empty,
+              settings: const GameplaySettings(),
+              currentTimeMs: 80000,
+              forceCanvasFallback: true,
+              onPausePressed: () {},
+            ),
+          ),
+        ),
+      );
+      expect(find.text('ULT 16.0'), findsOneWidget);
+      expect(find.text('MAX 1200 / 1200'), findsOneWidget);
+      expect(find.text('SSS+ CLEAR'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // Render WORLD'S END with WE rainbow badge
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(size: Size(1280, 720)),
+            child: GameplayStageView(
+              chart: const CompiledChart(
+                musicId: 9002,
+                diffIdx: 5,
+                title: 'WORLDS END PARADE',
+                artist: 'X-VERSE',
+                constant: 0.0,
+                baseBpm: 200.0,
+                durationMs: 120000.0,
+                totalComboWeight: 1200,
+                bpmEvents: [BpmEvent(measure: 0, tick: 0, timeMs: 0, bpm: 200.0)],
+                speedEvents: [],
+                notes: [],
+              ),
+              snapshot: sssPlusSnap.copyWith(score: 1010000),
+              inputState: InputFrameState.empty,
+              settings: const GameplaySettings(),
+              currentTimeMs: 80000,
+              forceCanvasFallback: true,
+              onPausePressed: () {},
+            ),
+          ),
+        ),
+      );
+      expect(find.text('WE'), findsOneWidget);
+      expect(find.text('SSS+ MAX'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('PracticeHudOverlay docks strictly outside the 3D highway with zero Material widgets', (tester) async {
+      for (final viewport in const <Size>[Size(1024, 768), Size(1280, 720), Size(1920, 1080), Size(640, 360)]) {
+        tester.view.physicalSize = viewport;
+        tester.view.devicePixelRatio = 1.0;
+
+        final controller = ChuniAppController(
+          storage: LocalStorageService(inMemoryOnly: true),
+          bridge: DartFallbackEngine(),
+          autoDetectMateFiles: false,
+          enableHardwareAudio: false,
+        );
+        await tester.runAsync(() => controller.initialize());
+        await tester.runAsync(
+          () => controller.updateSettings(
+            controller.settings.copyWith(autoAir: true, showJudgeStatsHud: true),
+          ),
+        );
+
+        final song = controller.firstPlayableSong!;
+        await tester.pumpWidget(
+          MediaQuery(
+            data: MediaQueryData(size: viewport),
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: GameplayScreen(
+                controller: controller,
+                song: song,
+                diffIdx: 3,
+                forceCanvasFallback: true,
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 120)));
+        await tester.pump();
+
+        final dockFinder = find.byKey(const Key('gameplay_practice_hud_dock'));
+        expect(dockFinder, findsOneWidget);
+        final dockRect = tester.getRect(dockFinder);
+
+        final proj = HighwayProjection.fromSettings(
+          viewportSize: viewport,
+          settings: controller.settings,
+        );
+        final topLeftX = proj.screenXAt(0.0, 1.0);
+        final botLeftX = proj.screenXAt(0.0, 0.0);
+        final topRightX = proj.screenXAt(16.0, 1.0);
+        final botRightX = proj.screenXAt(16.0, 0.0);
+        final spanY = (proj.judgeY - proj.vanishingY).clamp(1.0, double.infinity);
+        final tBot = ((dockRect.bottom - proj.vanishingY) / spanY).clamp(0.0, 1.0);
+        final leftRailAtBot = topLeftX + (botLeftX - topLeftX) * tBot;
+        final rightRailAtBot = topRightX + (botRightX - topRightX) * tBot;
+
+        // Must be strictly to the left of the left rail OR strictly to the right of the right rail!
+        final outsideLeft = dockRect.right <= leftRailAtBot;
+        final outsideRight = dockRect.left >= rightRailAtBot;
+        expect(
+          outsideLeft || outsideRight,
+          isTrue,
+          reason:
+              'PracticeHudOverlay $dockRect must never overlap 3D highway [$leftRailAtBot..$rightRailAtBot] at $viewport',
+        );
+
+        // Pure widgets.dart — zero Material chrome inside PracticeHudOverlay!
+        expect(
+          find.descendant(of: dockFinder, matching: find.byType(Material)),
+          findsNothing,
+        );
+        expect(
+          find.descendant(of: dockFinder, matching: find.byType(Icon)),
+          findsNothing,
+        );
+        expect(tester.takeException(), isNull);
+
+        controller.dispose();
+      }
+      tester.view.reset();
+    });
+  });
+
+  group('Hidden Immersive Touchpad Mode (0px Deck + Adjustable Judge Line & Touch Bounds)', () {
+    test('GameplaySettings supports all hidden touchpad fields with copyWith, JSON round-trip, equality & boundary clamp', () {
+      const defaults = GameplaySettings();
+      expect(defaults.hiddenTouchpadMode, isTrue);
+      expect(defaults.hiddenTouchpadJudgeLineBottomRatio, closeTo(0.12, 1e-9));
+      expect(defaults.hiddenTouchpadHeightRatio, closeTo(0.38, 1e-9));
+      expect(defaults.hiddenTouchpadWidthRatio, closeTo(1.00, 1e-9));
+      expect(defaults.hiddenTouchpadBottomOffsetRatio, closeTo(0.00, 1e-9));
+      expect(defaults.showHiddenTouchpadGuide, isFalse);
+
+      // Backward-compatible legacy JSON without new keys falls back to defaults.
+      final fromLegacy = GameplaySettings.fromJson(const <String, dynamic>{
+        'noteSpeed': 8.0,
+      });
+      expect(fromLegacy.hiddenTouchpadMode, isTrue);
+      expect(fromLegacy.hiddenTouchpadJudgeLineBottomRatio, closeTo(0.12, 1e-9));
+      expect(fromLegacy.hiddenTouchpadHeightRatio, closeTo(0.38, 1e-9));
+      expect(fromLegacy.hiddenTouchpadWidthRatio, closeTo(1.00, 1e-9));
+      expect(fromLegacy.hiddenTouchpadBottomOffsetRatio, closeTo(0.00, 1e-9));
+      expect(fromLegacy.showHiddenTouchpadGuide, isFalse);
+
+      // copyWith + JSON round-trip + value equality & hashCode (including classic false toggle)
+      final custom = defaults.copyWith(
+        hiddenTouchpadMode: false,
+        hiddenTouchpadJudgeLineBottomRatio: 0.24,
+        hiddenTouchpadHeightRatio: 0.55,
+        hiddenTouchpadWidthRatio: 0.80,
+        hiddenTouchpadBottomOffsetRatio: 0.10,
+        showHiddenTouchpadGuide: true,
+      );
+      final roundTrip = GameplaySettings.fromJson(custom.toJson());
+      expect(roundTrip, equals(custom));
+      expect(roundTrip.hashCode, equals(custom.hashCode));
+      expect(roundTrip, isNot(equals(defaults)));
+
+      // Lower & upper boundary clamping via copyWith and fromJson
+      final tooLow = defaults.copyWith(
+        hiddenTouchpadJudgeLineBottomRatio: 0.01,
+        hiddenTouchpadHeightRatio: 0.02,
+        hiddenTouchpadWidthRatio: 0.10,
+        hiddenTouchpadBottomOffsetRatio: -0.20,
+      );
+      expect(tooLow.hiddenTouchpadJudgeLineBottomRatio, closeTo(0.06, 1e-9));
+      expect(tooLow.hiddenTouchpadHeightRatio, closeTo(0.15, 1e-9));
+      expect(tooLow.hiddenTouchpadWidthRatio, closeTo(0.50, 1e-9));
+      expect(tooLow.hiddenTouchpadBottomOffsetRatio, closeTo(0.00, 1e-9));
+
+      final tooHigh = GameplaySettings.fromJson(const <String, dynamic>{
+        'hiddenTouchpadMode': true,
+        'hiddenTouchpadJudgeLineBottomRatio': 0.99,
+        'hiddenTouchpadHeightRatio': 1.50,
+        'hiddenTouchpadWidthRatio': 1.80,
+        'hiddenTouchpadBottomOffsetRatio': 0.90,
+        'showHiddenTouchpadGuide': true,
+      });
+      expect(tooHigh.hiddenTouchpadMode, isTrue);
+      expect(tooHigh.hiddenTouchpadJudgeLineBottomRatio, closeTo(0.35, 1e-9));
+      expect(tooHigh.hiddenTouchpadHeightRatio, closeTo(0.85, 1e-9));
+      expect(tooHigh.hiddenTouchpadWidthRatio, closeTo(1.00, 1e-9));
+      expect(tooHigh.hiddenTouchpadBottomOffsetRatio, closeTo(0.30, 1e-9));
+      expect(tooHigh.showHiddenTouchpadGuide, isTrue);
+    });
+
+    test('HighwayProjection reserves 0px slider height, tracks judgeLineBottomRatio accurately, extends deck to screen bottom, and keeps classic 1:1 alignment', () {
+      const vp = Size(1280, 720);
+
+      // Hidden mode @ 0.08 vs 0.30 bottom ratio
+      final lowLineSettings = const GameplaySettings(
+        hiddenTouchpadMode: true,
+        hiddenTouchpadJudgeLineBottomRatio: 0.08,
+      );
+      final highLineSettings = const GameplaySettings(
+        hiddenTouchpadMode: true,
+        hiddenTouchpadJudgeLineBottomRatio: 0.30,
+      );
+      final pLow = HighwayProjection.fromSettings(
+        viewportSize: vp,
+        settings: lowLineSettings,
+      );
+      final pHigh = HighwayProjection.fromSettings(
+        viewportSize: vp,
+        settings: highLineSettings,
+      );
+
+      expect(pLow.isHiddenTouchpadMode, isTrue);
+      expect(pLow.sliderReservedHeight, 0.0);
+      expect(pLow.sliderTopY, closeTo(vp.height, 1e-6));
+      expect(pLow.judgeY, closeTo(vp.height * (1.0 - 0.08), 1e-6));
+
+      expect(pHigh.isHiddenTouchpadMode, isTrue);
+      expect(pHigh.sliderReservedHeight, 0.0);
+      expect(pHigh.sliderTopY, closeTo(vp.height, 1e-6));
+      expect(pHigh.judgeY, closeTo(vp.height * (1.0 - 0.30), 1e-6));
+      expect(pHigh.judgeY, lessThan(pLow.judgeY));
+
+      // Perspective deck extends past judge line all the way to bottom edge (`y == vp.height`)
+      final deckBotL = pHigh.projectDeckGround(0.0, pHigh.deckBottomZNorm);
+      final deckBotR = pHigh.projectDeckGround(16.0, pHigh.deckBottomZNorm);
+      expect(deckBotL.y.isFinite, isTrue);
+      expect(deckBotR.y.isFinite, isTrue);
+      expect(deckBotL.y, closeTo(vp.height, 0.5));
+      expect(deckBotR.y, closeTo(vp.height, 0.5));
+      expect(deckBotL.x, lessThan(pHigh.laneLeftX(0)));
+      expect(deckBotR.x, greaterThan(pHigh.laneLeftX(16)));
+
+      // Degenerate tiny viewport guard: no NaN, judgeY stays safely below vanishingY
+      final pTiny = HighwayProjection.fromSettings(
+        viewportSize: const Size(320, 120),
+        settings: highLineSettings,
+      );
+      expect(pTiny.judgeY.isFinite, isTrue);
+      expect(pTiny.vanishingY.isFinite, isTrue);
+      expect(pTiny.judgeY, greaterThan(pTiny.vanishingY));
+
+      // Classic mode regression check: 1:1 sub-pixel (<1e-6 px) alignment preserved
+      const classicSettings = GameplaySettings(
+        hiddenTouchpadMode: false,
+        sliderHeightRatio: 0.30,
+        sliderWidthRatio: 0.85,
+        highwayWidthRatio: 0.85,
+      );
+      final pClassic = HighwayProjection.fromSettings(
+        viewportSize: vp,
+        settings: classicSettings,
+      );
+      expect(pClassic.isHiddenTouchpadMode, isFalse);
+      expect(
+        pClassic.sliderReservedHeight,
+        closeTo(ChuniLayoutMath.resolveSliderHeight(vp.height, 0.30), 1e-6),
+      );
+      for (int lane = 0; lane <= 16; lane++) {
+        final sliderX = GroundSliderWidget.laneDividerX(
+          vp,
+          lane,
+          sliderHeightRatio: classicSettings.sliderHeightRatio,
+          sliderWidthRatio: classicSettings.sliderWidthRatio,
+        );
+        expect(pClassic.laneLeftX(lane), closeTo(sliderX, 1e-6));
+      }
+    });
+
+    testWidgets('HiddenImmersiveTouchpad maps 16x2 32 cells accurately under custom bounds and ignores out-of-bounds touches', (tester) async {
+      const vp = Size(1000, 500);
+      await tester.binding.setSurfaceSize(vp);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final coordinator = ChuniInputCoordinator();
+      addTearDown(coordinator.dispose);
+
+      // width=80% -> [100..900] (800px, 50px per lane)
+      // height=40% -> 200px, bottomOffset=10% -> 50px => top=250, bottom=450
+      // row 0 (upper): y in [250..350), row 1 (lower): y in [350..450]
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: MediaQuery(
+            data: const MediaQueryData(size: vp),
+            child: HiddenImmersiveTouchpad(
+              coordinator: coordinator,
+              widthRatio: 0.80,
+              heightRatio: 0.40,
+              bottomOffsetRatio: 0.10,
+              topSafeClearance: 80.0,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final expectedRect = HiddenImmersiveTouchpad.computeTouchRect(
+        vp,
+        widthRatio: 0.80,
+        heightRatio: 0.40,
+        bottomOffsetRatio: 0.10,
+        topSafeClearance: 80.0,
+      );
+      expect(expectedRect.left, closeTo(100.0, 1e-6));
+      expect(expectedRect.top, closeTo(250.0, 1e-6));
+      expect(expectedRect.width, closeTo(800.0, 1e-6));
+      expect(expectedRect.height, closeTo(200.0, 1e-6));
+
+      // Out-of-bounds taps MUST NOT trigger any cell:
+      // 1) Left margin (x=40), 2) Right margin (x=960), 3) Above zone (y=120), 4) Bottom margin (y=480)
+      for (final pos in const <Offset>[
+        Offset(40, 300),
+        Offset(960, 300),
+        Offset(500, 120),
+        Offset(500, 480),
+      ]) {
+        final g = await tester.startGesture(pos);
+        await tester.pump();
+        expect(
+          coordinator.slider.currentSliderMask32(),
+          0,
+          reason: 'Out-of-bounds tap at $pos must not trigger any slider cell',
+        );
+        await g.up();
+        await tester.pump();
+      }
+
+      // Multi-touch hit accuracy across 3 simultaneous fingers:
+      // Finger 1: lane 0, row 0 -> cell 0 (x=125, y=280)
+      // Finger 2: lane 7, row 1 -> cell 15 (x=100 + 7.5*50 = 475, y=400)
+      // Finger 3: lane 15, row 0 -> cell 30 (x=100 + 15.5*50 = 875, y=280)
+      final f1 = await tester.startGesture(const Offset(125, 280), pointer: 11);
+      final f2 = await tester.startGesture(const Offset(475, 400), pointer: 12);
+      final f3 = await tester.startGesture(const Offset(875, 280), pointer: 13);
+      await tester.pump();
+
+      final mask = coordinator.slider.currentSliderMask32();
+      expect(mask & (1 << 0), isNonZero, reason: 'lane 0 row 0 -> cell 0');
+      expect(mask & (1 << 15), isNonZero, reason: 'lane 7 row 1 -> cell 15');
+      expect(mask & (1 << 30), isNonZero, reason: 'lane 15 row 0 -> cell 30');
+
+      await f1.up();
+      await f2.up();
+      await f3.up();
+      await tester.pump();
+    });
+
+    testWidgets('GameplayScreen hides physical GroundSliderWidget in hidden mode and exposes live Pause Console preview & controls', (tester) async {
+      const vp = Size(1280, 720);
+      tester.view.physicalSize = vp;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final controller = ChuniAppController(
+        storage: LocalStorageService(inMemoryOnly: true),
+        bridge: DartFallbackEngine(),
+        autoDetectMateFiles: false,
+        enableHardwareAudio: false,
+      );
+      addTearDown(controller.dispose);
+      await tester.runAsync(() => controller.initialize());
+      await tester.runAsync(
+        () => controller.updateSettings(
+          controller.settings.copyWith(hiddenTouchpadMode: true),
+        ),
+      );
+
+      final song = controller.firstPlayableSong!;
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(size: vp),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: GameplayScreen(
+              controller: controller,
+              song: song,
+              diffIdx: 3,
+              forceCanvasFallback: true,
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 120)));
+      await tester.pump();
+
+      // Physical GroundSliderWidget MUST NOT be mounted; HiddenImmersiveTouchpad MUST be active.
+      expect(find.byType(GroundSliderWidget), findsNothing);
+      expect(find.byType(HiddenImmersiveTouchpad), findsOneWidget);
+      // Guide is off by default during active play.
+      expect(find.byType(HiddenTouchpadPreviewOverlay), findsNothing);
+
+      // Open Pause Console -> preview overlay auto-activates and 5 hidden controls appear!
+      await tester.tap(find.byKey(const Key('practice_hud_toggle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.byKey(const Key('practice_btn_pause')));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.byType(HiddenTouchpadPreviewOverlay), findsOneWidget);
+      expect(find.byKey(const Key('pause_hidden_judge_line_inc')), findsOneWidget);
+      expect(find.byKey(const Key('pause_hidden_touch_height_inc')), findsOneWidget);
+      expect(find.byKey(const Key('pause_hidden_touch_width_dec')), findsOneWidget);
+      expect(find.byKey(const Key('pause_hidden_touch_bottom_inc')), findsOneWidget);
+      expect(find.byKey(const Key('pause_hidden_touch_guide_inc')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('pause_hidden_judge_line_inc')));
+      await tester.pump();
+      expect(
+        controller.settings.hiddenTouchpadJudgeLineBottomRatio,
+        closeTo(0.14, 0.001),
+      );
+
+      // Switching back to classic DECK mode restores GroundSliderWidget
+      await tester.tap(find.byKey(const Key('pause_touchpad_mode_deck')));
+      await tester.pump();
+      expect(controller.settings.hiddenTouchpadMode, isFalse);
+      expect(find.byType(GroundSliderWidget), findsOneWidget);
+      expect(find.byType(HiddenTouchpadPreviewOverlay), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Authentic CHUNITHM 3D Highway Tilt Calibration, Flush Horizon & Adjustable Tilt Angle', () {
+    test('GameplaySettings.highwayTiltAngle defaults to 20.5, round-trips JSON, and clamps boundaries', () {
+      const defaults = GameplaySettings();
+      expect(defaults.highwayTiltAngle, closeTo(20.5, 1e-9));
+
+      // Backward compatibility: legacy JSON missing highwayTiltAngle defaults to 20.5
+      final fromLegacy = GameplaySettings.fromJson(const {'noteSpeed': 8.5});
+      expect(fromLegacy.highwayTiltAngle, closeTo(20.5, 1e-9));
+
+      // Round-trip serialization + equality / hashCode
+      final custom = defaults.copyWith(highwayTiltAngle: 24.5);
+      expect(custom.highwayTiltAngle, closeTo(24.5, 1e-9));
+      expect(custom == defaults, isFalse);
+      final restored = GameplaySettings.fromJson(custom.toJson());
+      expect(restored, equals(custom));
+      expect(restored.hashCode, equals(custom.hashCode));
+
+      // Boundary clamping [13.0, 36.0] + non-finite guard
+      expect(defaults.copyWith(highwayTiltAngle: 5.0).highwayTiltAngle, closeTo(13.0, 1e-9));
+      expect(defaults.copyWith(highwayTiltAngle: 60.0).highwayTiltAngle, closeTo(36.0, 1e-9));
+      expect(
+        GameplaySettings.fromJson(const {'highwayTiltAngle': 2.0}).highwayTiltAngle,
+        closeTo(13.0, 1e-9),
+      );
+      expect(
+        GameplaySettings.fromJson(const {'highwayTiltAngle': 90.0}).highwayTiltAngle,
+        closeTo(36.0, 1e-9),
+      );
+      expect(
+        ChuniLayoutMath.clampHighwayTiltAngle(double.nan),
+        closeTo(20.5, 1e-9),
+      );
+    });
+
+    test('default 20.5° tilt and explicit 15.8° authentic arcade tilt (0.2406 taper, 17.27x accel, 80.6% s=0.50)', () {
+      // 1. Default 20.5° tilt
+      final projDefault = HighwayProjection.fromSettings(
+        viewportSize: const Size(1920, 1080),
+        settings: const GameplaySettings(),
+      );
+      expect(projDefault.highwayTiltAngle, closeTo(20.5, 1e-9));
+      expect(projDefault.effectiveTiltAngleDeg, closeTo(20.5, 1e-9));
+      expect(projDefault.perspectiveRatio, greaterThan(0.30));
+
+      // 2. Explicit 15.8° authentic arcade preset still matches exact nf_gamecamera.afb invariants
+      final projArcade = HighwayProjection.fromSettings(
+        viewportSize: const Size(1920, 1080),
+        settings: const GameplaySettings(
+          highwayTiltAngle: ChuniLayoutMath.authenticHighwayTiltPreset,
+        ),
+      );
+      expect(
+        projArcade.effectiveTiltAngleDeg,
+        closeTo(ChuniLayoutMath.authenticHighwayTiltAngle, 1e-6),
+      );
+
+      final judgeW = projArcade.laneLeftX(16, zNorm: 0.0) - projArcade.laneLeftX(0, zNorm: 0.0);
+      final topW = projArcade.laneLeftX(16, zNorm: 1.0) - projArcade.laneLeftX(0, zNorm: 1.0);
+      final taper = topW / judgeW;
+      expect(taper, closeTo(0.2406, 0.005));
+      expect(projArcade.perspectiveRatio, closeTo(0.2406, 0.0005));
+
+      final gamma = projArcade.depthRatio;
+      final accelRatio = gamma * gamma;
+      expect(accelRatio, closeTo(17.27, 0.10));
+
+      final yMid = projArcade.screenYAtZ(0.50);
+      final midProgress = (projArcade.judgeY - yMid) / (projArcade.judgeY - projArcade.vanishingY);
+      expect(midProgress, closeTo(0.8061, 0.002));
+    });
+
+    test('trackCover == 0 && highwayHeightRatio == 1.0 flushes highway top edge to compact topHudBottom (<= 4.0px) across viewports, insets & modes', () {
+      const viewports = <Size>[
+        Size(1920, 1080),
+        Size(1280, 720),
+        Size(760, 480),
+        Size(1920, 1200),
+        Size(2048, 1536),
+        Size(2400, 1080),
+      ];
+
+      for (final vp in viewports) {
+        final expectedHudBottom = GameplayStageView.topHudHeightForWidth(vp.width);
+        for (final hiddenMode in const <bool>[false, true]) {
+          final proj = HighwayProjection.fromSettings(
+            viewportSize: vp,
+            settings: GameplaySettings(
+              hiddenTouchpadMode: hiddenMode,
+              trackCoverRatio: 0.0,
+              highwayHeightRatio: 1.0,
+            ),
+          );
+          final farPoint = proj.projectGround(8.0, 1.0);
+          expect(proj.topHudBottomY, closeTo(expectedHudBottom, 1e-6));
+          expect(
+            farPoint.y,
+            greaterThanOrEqualTo(expectedHudBottom),
+            reason: 'Horizon must not collide into top HUD at $vp (hidden=$hiddenMode)',
+          );
+          expect(
+            (farPoint.y - expectedHudBottom).abs(),
+            lessThanOrEqualTo(4.0),
+            reason: 'Horizon (${farPoint.y}) must sit flush against topHudBottom ($expectedHudBottom) at $vp (hidden=$hiddenMode)',
+          );
+          expect(proj.coverBottomY, closeTo(farPoint.y, 1e-4));
+
+          // Increasing trackCoverRatio smoothly covers downward from top HUD bottom
+          final projCov25 = HighwayProjection.fromSettings(
+            viewportSize: vp,
+            settings: GameplaySettings(
+              hiddenTouchpadMode: hiddenMode,
+              trackCoverRatio: 0.25,
+              highwayHeightRatio: 1.0,
+            ),
+          );
+          expect(projCov25.vanishingY, closeTo(farPoint.y, 1e-4));
+          expect(projCov25.coverBottomY, greaterThan(farPoint.y + 40.0));
+          expect(projCov25.screenYAtZ(projCov25.maxVisibleZ), closeTo(projCov25.coverBottomY, 1e-4));
+
+          // Reducing highwayHeightRatio < 1.0 proportionally shifts horizon downward
+          final projShorter = HighwayProjection.fromSettings(
+            viewportSize: vp,
+            settings: GameplaySettings(
+              hiddenTouchpadMode: hiddenMode,
+              trackCoverRatio: 0.0,
+              highwayHeightRatio: 0.80,
+            ),
+          );
+          expect(projShorter.vanishingY, greaterThan(farPoint.y + 20.0));
+        }
+      }
+
+      // Explicit topHudHeight including top safe-area inset (e.g., 28px notch)
+      const insetTopHud = 62.0 + 28.0;
+      final projWithInset = HighwayProjection.fromSettings(
+        viewportSize: const Size(1920, 1080),
+        settings: const GameplaySettings(trackCoverRatio: 0.0, highwayHeightRatio: 1.0),
+        topHudHeight: insetTopHud,
+      );
+      final farWithInset = projWithInset.projectGround(8.0, 1.0);
+      expect((farWithInset.y - insetTopHud).abs(), lessThanOrEqualTo(4.0));
+    });
+
+    test('tilt angle monotonically widens top edge from 13.5° (low) < 15.8° (arcade) < 35.0° (steep)', () {
+      const vp = Size(1920, 1080);
+      final angles = <double>[13.0, 13.5, 15.8, 20.5, 26.0, 35.0, 36.0];
+      double prevRatio = 0.0;
+      double prevTopW = 0.0;
+      for (final angle in angles) {
+        final proj = HighwayProjection.fromSettings(
+          viewportSize: vp,
+          settings: GameplaySettings(highwayTiltAngle: angle),
+        );
+        final topW = proj.laneLeftX(16, zNorm: 1.0) - proj.laneLeftX(0, zNorm: 1.0);
+        expect(proj.perspectiveRatio, greaterThan(prevRatio));
+        expect(topW, greaterThan(prevTopW));
+        prevRatio = proj.perspectiveRatio;
+        prevTopW = topW;
+      }
+    });
+
+    test('all tilt angles (13°..36°) x 4 aspect ratios x both modes preserve <1e-6px alignment, zero NaN, TrackCover & AIR safety', () {
+      const angles = <double>[13.0, 13.5, 15.8, 20.5, 26.0, 35.0, 36.0];
+      const viewports = <Size>[
+        Size(1920, 1080), // 16:9
+        Size(1920, 1200), // 16:10
+        Size(2048, 1536), // 4:3
+        Size(2400, 1080), // 20:9
+      ];
+
+      for (final angle in angles) {
+        for (final vp in viewports) {
+          // 1. Classic docked slider mode
+          final classicSettings = GameplaySettings(
+            highwayTiltAngle: angle,
+            trackCoverRatio: 0.40,
+            hiddenTouchpadMode: false,
+          );
+          final pClassic = HighwayProjection.fromSettings(
+            viewportSize: vp,
+            settings: classicSettings,
+          );
+          for (int lane = 0; lane <= 16; lane++) {
+            final sliderX = GroundSliderWidget.laneDividerX(
+              vp,
+              lane,
+              sliderHeightRatio: classicSettings.sliderHeightRatio,
+              sliderWidthRatio: classicSettings.sliderWidthRatio,
+            );
+            expect(
+              pClassic.laneLeftX(lane, zNorm: 0.0),
+              closeTo(sliderX, 1e-6),
+              reason: 'Classic alignment failed at tilt=$angle, vp=$vp, lane=$lane',
+            );
+          }
+          expect(pClassic.zFromScreenY(pClassic.screenYAtZ(0.35)), closeTo(0.35, 1e-5));
+          expect(pClassic.screenYAtZ(pClassic.maxVisibleZ), closeTo(pClassic.coverBottomY, 1e-4));
+
+          final airFarClassic = pClassic.projectAir(8.0, 1.0, heightUnits: 1.0);
+          expect(airFarClassic.x.isFinite && airFarClassic.y.isFinite, isTrue);
+          expect(airFarClassic.cameraZ, greaterThan(HighwayProjection.zNearCamera));
+          expect(airFarClassic.y, lessThan(pClassic.vanishingY));
+          expect(airFarClassic.v, greaterThan(-0.15));
+
+          // 2. Hidden immersive touchpad mode (including extreme judgeLineBottomRatio = 0.35)
+          final hiddenSettings = GameplaySettings(
+            highwayTiltAngle: angle,
+            trackCoverRatio: 0.50,
+            hiddenTouchpadMode: true,
+            hiddenTouchpadJudgeLineBottomRatio: 0.35,
+          );
+          final pHidden = HighwayProjection.fromSettings(
+            viewportSize: vp,
+            settings: hiddenSettings,
+          );
+          expect(pHidden.deckBottomZNorm.isFinite, isTrue);
+          final deckBotL = pHidden.projectDeckGround(0.0, pHidden.deckBottomZNorm);
+          final deckBotR = pHidden.projectDeckGround(16.0, pHidden.deckBottomZNorm);
+          expect(deckBotL.x.isFinite && deckBotL.y.isFinite, isTrue);
+          expect(deckBotR.x.isFinite && deckBotR.y.isFinite, isTrue);
+          expect(deckBotL.cameraZ, greaterThanOrEqualTo(2.0));
+          expect(deckBotR.cameraZ, greaterThanOrEqualTo(2.0));
+          expect(pHidden.zFromScreenY(pHidden.screenYAtZ(0.60)), closeTo(0.60, 1e-5));
+          expect(pHidden.screenYAtZ(pHidden.maxVisibleZ), closeTo(pHidden.coverBottomY, 1e-4));
+
+          final airFarHidden = pHidden.projectAir(8.0, 1.0, heightUnits: 1.0);
+          expect(airFarHidden.x.isFinite && airFarHidden.y.isFinite, isTrue);
+          expect(airFarHidden.cameraZ, greaterThan(HighwayProjection.zNearCamera));
+          expect(airFarHidden.y, lessThan(pHidden.vanishingY));
+          expect(airFarHidden.v, greaterThan(-0.15));
+        }
+      }
+    });
+
+    testWidgets('GameplayScreen Pause Console adjusts highwayTiltAngle live with 0.5° step, 15.8° arcade & 20.5° default reset', (tester) async {
+      const vp = Size(1280, 720);
+      tester.view.physicalSize = vp;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final controller = ChuniAppController(
+        storage: LocalStorageService(inMemoryOnly: true),
+        bridge: DartFallbackEngine(),
+        autoDetectMateFiles: false,
+        enableHardwareAudio: false,
+      );
+      addTearDown(controller.dispose);
+      await tester.runAsync(() => controller.initialize());
+
+      final song = controller.firstPlayableSong!;
+      await tester.pumpWidget(
+        MediaQuery(
+          data: const MediaQueryData(size: vp),
+          child: Directionality(
+            textDirection: TextDirection.ltr,
+            child: GameplayScreen(
+              controller: controller,
+              song: song,
+              diffIdx: 3,
+              forceCanvasFallback: true,
+            ),
+          ),
+        ),
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 120)));
+      await tester.pump();
+
+      // Open Pause Console
+      await tester.tap(find.byKey(const Key('practice_hud_toggle')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      await tester.tap(find.byKey(const Key('practice_btn_pause')));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(controller.settings.highwayTiltAngle, closeTo(20.5, 0.001));
+      await tester.ensureVisible(find.byKey(const Key('pause_highway_tilt_inc')));
+      await tester.tap(find.byKey(const Key('pause_highway_tilt_inc')));
+      await tester.pump();
+      expect(controller.settings.highwayTiltAngle, closeTo(21.0, 0.001));
+
+      await tester.ensureVisible(find.byKey(const Key('pause_highway_tilt_preset_steep')));
+      await tester.tap(find.byKey(const Key('pause_highway_tilt_preset_steep')));
+      await tester.pump();
+      expect(controller.settings.highwayTiltAngle, closeTo(26.0, 0.001));
+
+      await tester.ensureVisible(find.byKey(const Key('pause_highway_tilt_reset_arcade')));
+      await tester.tap(find.byKey(const Key('pause_highway_tilt_reset_arcade')));
+      await tester.pump();
+      expect(controller.settings.highwayTiltAngle, closeTo(15.8, 0.001));
+
+      await tester.ensureVisible(find.byKey(const Key('pause_highway_tilt_reset_default')));
+      await tester.tap(find.byKey(const Key('pause_highway_tilt_reset_default')));
+      await tester.pump();
+      expect(controller.settings.highwayTiltAngle, closeTo(20.5, 0.001));
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Hold & Slide strobe-free note-anchored ribbon rendering', () {
+    test('computeNoteAnchoredRibbonV is time-locked, bounded, and seam-free', () {
+      const texH = 128.0;
+
+      // 1. Short/medium Hold (600ms): monotonic from head (violet/gold) to tail (coral/gold)
+      final vHead = Highway3DPainter.computeNoteAnchoredRibbonV(
+        sampleTimeMs: 1000.0,
+        noteStartMs: 1000.0,
+        noteEndMs: 1600.0,
+        texHeight: texH,
+        vHeadRatio: 0.91,
+        vTailRatio: 0.12,
+      );
+      final vMid = Highway3DPainter.computeNoteAnchoredRibbonV(
+        sampleTimeMs: 1300.0,
+        noteStartMs: 1000.0,
+        noteEndMs: 1600.0,
+        texHeight: texH,
+        vHeadRatio: 0.91,
+        vTailRatio: 0.12,
+      );
+      final vTail = Highway3DPainter.computeNoteAnchoredRibbonV(
+        sampleTimeMs: 1600.0,
+        noteStartMs: 1000.0,
+        noteEndMs: 1600.0,
+        texHeight: texH,
+        vHeadRatio: 0.91,
+        vTailRatio: 0.12,
+      );
+      expect(vHead, greaterThan(vMid));
+      expect(vMid, greaterThan(vTail));
+      expect(vHead, lessThanOrEqualTo(texH - 0.5));
+      expect(vTail, greaterThanOrEqualTo(0.5));
+      // Center of note maps cleanly near golden/cyan center (~64px)
+      expect(vMid, closeTo(65.9, 3.0));
+
+      // 2. Ultra-long Hold (5000ms): C0 continuous ping-pong, NEVER exceeds [0.5, texH - 0.5]
+      //    and never jumps discontinuously across 1600ms/3200ms cycle boundaries.
+      double? prevV;
+      for (double t = 1000.0; t <= 6000.0; t += 20.0) {
+        final v = Highway3DPainter.computeNoteAnchoredRibbonV(
+          sampleTimeMs: t,
+          noteStartMs: 1000.0,
+          noteEndMs: 6000.0,
+          texHeight: texH,
+          vHeadRatio: 0.85,
+          vTailRatio: 0.18,
+        );
+        expect(v, inInclusiveRange(0.5, texH - 0.5));
+        if (prevV != null) {
+          // Maximum step per 20ms is ~1.1 px (zero wrap-seam jump!)
+          expect((v - prevV).abs(), lessThan(2.5));
+        }
+        prevV = v;
+      }
+    });
+
+    test('smoothRibbonEnergy prevents 1-frame touch-jitter strobe while staying deterministic on seeks', () {
+      final scratch = HighwayRenderScratch();
+
+      // First frame snaps deterministically to approaching (0.5)
+      scratch.beginRibbonEnergyFrame(1000.0);
+      expect(
+        scratch.smoothRibbonEnergy(7, isActive: false, isDimmed: false),
+        closeTo(0.5, 1e-6),
+      );
+
+      // Held across 6 frames @ 120fps (8.33ms/frame): smoothly blooms toward 1.0
+      double e = 0.5;
+      for (int f = 1; f <= 8; f++) {
+        scratch.beginRibbonEnergyFrame(1000.0 + f * 8.33);
+        e = scratch.smoothRibbonEnergy(7, isActive: true, isDimmed: false);
+      }
+      expect(e, greaterThan(0.85));
+
+      // Single-frame transient drop (8.33ms jitter): energy stays > 0.78 (no flash!)
+      scratch.beginRibbonEnergyFrame(1000.0 + 9 * 8.33);
+      final dipped = scratch.smoothRibbonEnergy(7, isActive: false, isDimmed: true);
+      expect(dipped, greaterThan(0.78));
+
+      // Seek jump (> 180ms): snaps immediately to dimmed (0.0)
+      scratch.beginRibbonEnergyFrame(2000.0);
+      expect(
+        scratch.smoothRibbonEnergy(7, isActive: false, isDimmed: true),
+        closeTo(0.0, 1e-6),
+      );
+    });
+
+    test('Textured Hold & Curved/Zigzag Slide maintain stable center-body color across consecutive frames (0 Hz strobe)', () async {
+      final hasMate = Directory('E:/Game/mate/data/svo').existsSync();
+      if (!hasMate) return;
+
+      final arcadeAtlas = ArcadeTextureAtlas(
+        mateRoot: 'E:/Game/mate',
+        autoDetectDefaultDirs: false,
+      );
+      final realAtlas = NoteTextureAtlas();
+      await realAtlas.loadAuthenticArcadeAssets(
+        arcadeAtlas: arcadeAtlas,
+        includeHighResReactionFlipbooks: false,
+      );
+
+      const chart = CompiledChart(
+        musicId: 9001,
+        diffIdx: 4,
+        title: 'MELODINIQ STROBE REGRESSION',
+        artist: 'Tester',
+        constant: 15.6,
+        baseBpm: 180.0,
+        durationMs: 10000.0,
+        totalComboWeight: 20,
+        bpmEvents: [BpmEvent(measure: 0, tick: 0, timeMs: 0, bpm: 180.0)],
+        speedEvents: [],
+        notes: [
+          ChartNote(
+            id: 501,
+            type: NoteType.hold,
+            lane: 2,
+            width: 4,
+            timeMs: 1000,
+            endTimeMs: 1800,
+          ),
+          ChartNote(
+            id: 502,
+            type: NoteType.slideCurve,
+            lane: 10,
+            width: 4,
+            timeMs: 1000,
+            endTimeMs: 1800,
+            slidePoints: [
+              SlideControlPoint(timeMs: 1000, lane: 10, width: 4, isCurve: true),
+              SlideControlPoint(timeMs: 1400, lane: 7, width: 4, isCurve: true),
+              SlideControlPoint(timeMs: 1800, lane: 11, width: 4, isCurve: true),
+            ],
+          ),
+        ],
+      );
+
+      final scratch = HighwayRenderScratch();
+      const settings = GameplaySettings(noteSpeed: 8.0);
+      const vp = Size(960, 540);
+      final proj = HighwayProjection.fromSettings(
+        viewportSize: vp,
+        settings: settings,
+      );
+
+      // Sample the EXACT SAME physical midpoint of the Hold (t=1400ms) and Slide (t=1400ms)
+      // across 5 consecutive frames (16.67ms apart) at 8.0x speed.
+      // Previously (12x normToWorldZ repeat), color violently strobed pink<->gold/cyan<->violet
+      // every frame (~21.3 Hz strobe!). Now each physical point keeps its smooth color!
+      final holdMidSamples = <(int r, int g, int b)>[];
+      final slideMidSamples = <(int r, int g, int b)>[];
+      for (int f = 0; f < 5; f++) {
+        final nowMs = 950.0 + f * 16.67;
+        final painter = Highway3DPainter(
+          chart: chart,
+          snapshot: SessionSnapshot(
+            nowMs: nowMs,
+            score: 500000,
+            maxPossibleScore: 1010000,
+            combo: 50,
+            maxCombo: 50,
+            justiceCritical: 50,
+            justice: 0,
+            attack: 0,
+            miss: 0,
+            fastCount: 0,
+            lateCount: 0,
+            gaugeRatio: 0.7,
+            isFullCombo: true,
+            isAllJustice: true,
+            recentEvents: const [],
+            activeNoteIds: nowMs >= 1000.0 ? const {501, 502} : const {},
+            completedNoteIds: const {},
+          ),
+          inputState: InputFrameState.empty,
+          settings: settings,
+          currentTimeMs: nowMs,
+          wallTimeSec: nowMs * 0.001,
+          textureAtlas: realAtlas,
+          scratch: scratch,
+        );
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        painter.paint(canvas, vp);
+        final pic = recorder.endRecording();
+        final img = await pic.toImage(vp.width.toInt(), vp.height.toInt());
+        final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+        pic.dispose();
+        img.dispose();
+
+        expect(scratch.lastRenderedRibbonNoteIds, containsAll(const [501, 502]));
+
+        final zMid = proj.visualMsToZ(1400.0 - nowMs);
+        final holdPt = proj.projectGround(4.0, zMid); // center of Hold lanes 2..6
+        final hPx = holdPt.x.round().clamp(0, vp.width.toInt() - 1);
+        final hPy = holdPt.y.round().clamp(0, vp.height.toInt() - 1);
+        final hOff = (hPy * vp.width.toInt() + hPx) * 4;
+        holdMidSamples.add((
+          bd!.getUint8(hOff),
+          bd.getUint8(hOff + 1),
+          bd.getUint8(hOff + 2),
+        ));
+
+        // Sample slightly off the center spine of the Slide (lanes 7..11 -> lane 8.0)
+        final slidePt = proj.projectGround(8.0, zMid);
+        final sPx = slidePt.x.round().clamp(0, vp.width.toInt() - 1);
+        final sPy = slidePt.y.round().clamp(0, vp.height.toInt() - 1);
+        final sOff = (sPy * vp.width.toInt() + sPx) * 4;
+        slideMidSamples.add((
+          bd.getUint8(sOff),
+          bd.getUint8(sOff + 1),
+          bd.getUint8(sOff + 2),
+        ));
+      }
+
+      // Across all 5 moving frames, Hold midpoint stays richly golden (R > G > B)
+      // and Slide midpoint stays smoothly cyan-blue (B > R) with tiny frame-to-frame drift.
+      for (int i = 0; i < holdMidSamples.length; i++) {
+        final (r, g, b) = holdMidSamples[i];
+        expect(r, greaterThan(140), reason: 'Hold midpoint frame $i should be warm gold');
+        expect(g, greaterThan(95), reason: 'Hold midpoint frame $i should be warm gold');
+        expect(r, greaterThan(b + 50), reason: 'Hold midpoint frame $i must NOT flash purple/blue');
+        if (i > 0) {
+          final (pr, pg, pb) = holdMidSamples[i - 1];
+          expect((r - pr).abs(), lessThan(45));
+          expect((g - pg).abs(), lessThan(45));
+          expect((b - pb).abs(), lessThan(45));
+        }
+
+        final (sr, sg, sb) = slideMidSamples[i];
+        expect(sb, greaterThan(130), reason: 'Slide midpoint frame $i should be luminous cyan');
+        expect(sg, greaterThan(120), reason: 'Slide midpoint frame $i should be luminous cyan');
+        expect(sb, greaterThan(sr + 30), reason: 'Slide midpoint frame $i must NOT flash magenta');
+        if (i > 0) {
+          final (psr, psg, psb) = slideMidSamples[i - 1];
+          expect((sr - psr).abs(), lessThan(45));
+          expect((sg - psg).abs(), lessThan(45));
+          expect((sb - psb).abs(), lessThan(45));
+        }
+      }
+
+      realAtlas.dispose();
+      arcadeAtlas.dispose();
     });
   });
 }

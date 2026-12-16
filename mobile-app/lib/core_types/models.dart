@@ -122,13 +122,25 @@ enum FastLateDisplayMode {
   final String labelZh;
   final String labelEn;
 
+  /// Authentic CHUNITHM `[TAP.*]` center JHV deadband (`±1.0 F@60 = ±16.666667 ms`).
+  static const double jhvTapDeadbandMs = 1000.0 / 60.0;
+
   /// Returns `true` when [kind] with timing error [deltaMs] should show a
-  /// `FAST` (blue, `deltaMs < -1.0`) or `LATE` (red, `deltaMs > 1.0`) sprite.
+  /// `FAST` (blue) or `LATE` (red) sprite.
+  ///
+  /// Matches `JudgeTiming.ini` `FAST_JHV / LATE_JHV`:
+  /// - `JUSTICE CRITICAL`: only outside `±16.666667 ms` (`±1.0 F@60`)
+  /// - `JUSTICE` / `ATTACK`: only when signed timing error `|deltaMs| > 1.0 ms`
+  ///   (sustain ticks emit `deltaMs == 0.0` so they never flash FAST/LATE).
   bool shouldDisplayFor(JudgeKind kind, double deltaMs) {
     if (this == FastLateDisplayMode.off || kind == JudgeKind.miss) {
       return false;
     }
-    if (deltaMs.abs() <= 1.0) return false;
+    if (kind == JudgeKind.justiceCritical) {
+      if (deltaMs.abs() <= jhvTapDeadbandMs) return false;
+    } else if (deltaMs.abs() <= 1.0) {
+      return false;
+    }
     switch (this) {
       case FastLateDisplayMode.off:
         return false;
@@ -192,11 +204,11 @@ class ChartFumenMeta {
 
   Difficulty get difficulty => Difficulty.fromIndex(diffIdx);
 
-  /// Exact decimal constant, e.g., level=14, levelDecimal=80 => 14.8, or 14.85
+  /// Exact decimal constant, e.g., level=14, levelDecimal=80 => 14.80, levelDecimal=5 => 14.05.
+  /// In SEGA `Music.xml`, `<levelDecimal>` is always in hundredths (`0..99`).
   double get constant {
     if (level <= 0 && levelDecimal <= 0) return 0.0;
-    final dec = levelDecimal >= 10 ? levelDecimal / 100.0 : levelDecimal / 10.0;
-    return level + dec;
+    return level + (levelDecimal / 100.0);
   }
 
   String get constantLabel => constant.toStringAsFixed(1);
@@ -536,6 +548,8 @@ class ChartNote {
     this.endTimeMs,
     this.isEx = false,
     this.isFlick = false,
+    this.isAirCrush = false,
+    this.omitHeadJudge = false,
     this.airDirection = AirDirection.none,
     this.parentNoteId,
     this.slidePoints = const [],
@@ -551,6 +565,12 @@ class ChartNote {
   final double? endTimeMs;
   final bool isEx;
   final bool isFlick;
+  /// `true` for `ALD`/`ACR` (Air-Crush) notes. When `tickTimesMs.isEmpty`
+  /// (`density <= 0`), the note is purely decorative and contributes 0 judge units.
+  final bool isAirCrush;
+  /// `true` for authentic `.c2s` `AHD`/`AHX`/`ASD`/`ASC` AirHolds where
+  /// `start_tick` has no judge unit (only interior `[AIRHOLD]` ticks + tail `AAC`).
+  final bool omitHeadJudge;
   final AirDirection airDirection;
   final int? parentNoteId;
   final List<SlideControlPoint> slidePoints;
@@ -558,6 +578,8 @@ class ChartNote {
   final int hiSpeedGroup;
 
   double get effectiveEndMs => endTimeMs ?? timeMs;
+
+  bool get isDecorativeAirCrush => isAirCrush && tickTimesMs.isEmpty;
 
   bool get isAirNote =>
       type == NoteType.airUp ||
@@ -578,6 +600,8 @@ class ChartNote {
         'endTimeMs': endTimeMs,
         'isEx': isEx,
         'isFlick': isFlick,
+        'isAirCrush': isAirCrush,
+        'omitHeadJudge': omitHeadJudge,
         'airDirection': airDirection.name,
         'parentNoteId': parentNoteId,
         'slidePoints': slidePoints.map((e) => e.toJson()).toList(),
@@ -609,6 +633,8 @@ class ChartNote {
           : null,
       isEx: (j['isEx'] ?? j['is_ex'] ?? false) as bool,
       isFlick: (j['isFlick'] ?? j['is_flick'] ?? false) as bool,
+      isAirCrush: (j['isAirCrush'] ?? j['is_air_crush'] ?? false) as bool,
+      omitHeadJudge: (j['omitHeadJudge'] ?? j['omit_head_judge'] ?? false) as bool,
       airDirection: airDir,
       parentNoteId: (j['parentNoteId'] ?? j['parent_note_id']) as int?,
       slidePoints: pts.whereType<Map<String, dynamic>>().map(SlideControlPoint.fromJson).toList(),
@@ -710,8 +736,18 @@ class JudgeEvent {
   final bool isAir;
   final double timeMs;
 
-  bool get isFast => deltaMs < -16.67;
-  bool get isLate => deltaMs > 16.67;
+  static const double jhvDeadbandMs = 1000.0 / 60.0;
+
+  bool get isFast =>
+      kind != JudgeKind.miss &&
+      (kind == JudgeKind.justiceCritical
+          ? deltaMs < -jhvDeadbandMs
+          : deltaMs < -1.0);
+  bool get isLate =>
+      kind != JudgeKind.miss &&
+      (kind == JudgeKind.justiceCritical
+          ? deltaMs > jhvDeadbandMs
+          : deltaMs > 1.0);
   bool get isFastTiming => deltaMs < -1.0;
   bool get isLateTiming => deltaMs > 1.0;
 
@@ -1133,6 +1169,135 @@ class ChuniLayoutMath {
   static const double minHighwayHeightRatio = 0.65;
   static const double maxHighwayHeightRatio = 1.15;
 
+  /// Default 3D orbital camera pitch angle in degrees (`20.5°` comfortable
+  /// wide-view default; authentic SEGA `nf_gamecamera.afb` `15.8°` is
+  /// preserved via [authenticHighwayTiltAngle] = `15.826154°`).
+  static const double defaultHighwayTiltAngle = 20.5;
+  static const double authenticHighwayTiltAngle = 15.826154;
+  static const double authenticHighwayTiltPreset = 15.8;
+  static const double minHighwayTiltAngle = 13.0;
+  static const double maxHighwayTiltAngle = 36.0;
+  static const double highwayTiltAngleStep = 0.5;
+
+  /// Hairline gap (px) between the compact Top HUD bottom border and the 3D
+  /// highway far horizon (`z = 1.0`) when `highwayHeightRatio == 1.0` and
+  /// `trackCoverRatio == 0.0`.
+  static const double horizonTopHudGapPx = 2.0;
+
+  /// Responsive compact single-tier top arcade HUD height (`54–62px`) shared by
+  /// `GameplayStageView`, `GameplayScreen`, and `HighwayProjection`.
+  static double resolveTopHudHeight(double viewportWidth) {
+    if (viewportWidth < 780) return 54.0;
+    if (viewportWidth >= 1600) return 62.0;
+    return 58.0;
+  }
+
+  static const double defaultHiddenTouchpadJudgeLineBottomRatio = 0.12;
+  static const double minHiddenTouchpadJudgeLineBottomRatio = 0.06;
+  static const double maxHiddenTouchpadJudgeLineBottomRatio = 0.35;
+
+  static const double defaultHiddenTouchpadHeightRatio = 0.38;
+  static const double minHiddenTouchpadHeightRatio = 0.15;
+  static const double maxHiddenTouchpadHeightRatio = 0.85;
+
+  static const double defaultHiddenTouchpadWidthRatio = 1.00;
+  static const double minHiddenTouchpadWidthRatio = 0.50;
+  static const double maxHiddenTouchpadWidthRatio = 1.00;
+
+  static const double defaultHiddenTouchpadBottomOffsetRatio = 0.00;
+  static const double minHiddenTouchpadBottomOffsetRatio = 0.00;
+  static const double maxHiddenTouchpadBottomOffsetRatio = 0.30;
+
+  static double clampHighwayTiltAngle(double angle) {
+    if (!angle.isFinite) return defaultHighwayTiltAngle;
+    return angle.clamp(minHighwayTiltAngle, maxHighwayTiltAngle).toDouble();
+  }
+
+  static double clampHiddenTouchpadJudgeLineBottomRatio(double ratio) => ratio
+      .clamp(
+        minHiddenTouchpadJudgeLineBottomRatio,
+        maxHiddenTouchpadJudgeLineBottomRatio,
+      )
+      .toDouble();
+
+  static double clampHiddenTouchpadHeightRatio(double ratio) => ratio
+      .clamp(
+        minHiddenTouchpadHeightRatio,
+        maxHiddenTouchpadHeightRatio,
+      )
+      .toDouble();
+
+  static double clampHiddenTouchpadWidthRatio(double ratio) => ratio
+      .clamp(
+        minHiddenTouchpadWidthRatio,
+        maxHiddenTouchpadWidthRatio,
+      )
+      .toDouble();
+
+  static double clampHiddenTouchpadBottomOffsetRatio(double ratio) => ratio
+      .clamp(
+        minHiddenTouchpadBottomOffsetRatio,
+        maxHiddenTouchpadBottomOffsetRatio,
+      )
+      .toDouble();
+
+  /// Reserved vertical space (px) at the bottom of the viewport occupied by
+  /// the physical Ground Slider deck. Always `0.0` in hidden touchpad mode.
+  static double resolveSliderReservedHeight(
+    double viewportHeight,
+    GameplaySettings settings,
+  ) {
+    if (settings.hiddenTouchpadMode) return 0.0;
+    return resolveSliderHeight(viewportHeight, settings.sliderHeightRatio);
+  }
+
+  /// Resolves the exact transparent multi-touch sensing box for
+  /// `HiddenImmersiveTouchpad` in viewport coordinates, clipping cleanly below
+  /// [topSafeClearance] so top arcade HUD / Pause controls are never blocked.
+  static ({
+    double left,
+    double top,
+    double width,
+    double height,
+    double bottomOffset,
+  }) resolveHiddenTouchpadBounds({
+    required double viewportWidth,
+    required double viewportHeight,
+    required double widthRatio,
+    required double heightRatio,
+    required double bottomOffsetRatio,
+    double topSafeClearance = 0.0,
+    double originX = 0.0,
+    double originY = 0.0,
+  }) {
+    final safeW = math.max(16.0, viewportWidth);
+    final safeH = math.max(16.0, viewportHeight);
+    final wRatio = clampHiddenTouchpadWidthRatio(widthRatio);
+    final hRatio = clampHiddenTouchpadHeightRatio(heightRatio);
+    final bRatio = clampHiddenTouchpadBottomOffsetRatio(bottomOffsetRatio);
+
+    final touchW = math.max(16.0, safeW * wRatio);
+    final left = originX + (safeW - touchW) * 0.5;
+    final clampedTopClearance =
+        topSafeClearance.clamp(0.0, math.max(0.0, safeH - 16.0)).toDouble();
+    final minTop = originY + clampedTopClearance;
+    final maxBottomOffset = math.max(0.0, safeH - clampedTopClearance - 16.0);
+    final bottomOffset =
+        (safeH * bRatio).clamp(0.0, maxBottomOffset).toDouble();
+    final bottomY = originY + safeH - bottomOffset;
+    final rawHeight = safeH * hRatio;
+    final top = math.max(minTop, bottomY - rawHeight);
+    final height = math.max(1.0, bottomY - top);
+
+    return (
+      left: left,
+      top: top,
+      width: touchW,
+      height: height,
+      bottomOffset: bottomOffset,
+    );
+  }
+
   /// Width (px) of each side Air IR sensor bezel on `GroundSliderWidget`.
   /// Subtracted identically from both slider and highway horizontal spans so
   /// all 16 lanes (`0..16`) align 1:1 pixel-for-pixel when
@@ -1200,6 +1365,17 @@ class GameplaySettings {
     this.sliderWidthRatio = ChuniLayoutMath.defaultSliderWidthRatio,
     this.highwayWidthRatio = ChuniLayoutMath.defaultHighwayWidthRatio,
     this.highwayHeightRatio = ChuniLayoutMath.defaultHighwayHeightRatio,
+    this.highwayTiltAngle = ChuniLayoutMath.defaultHighwayTiltAngle,
+    this.hiddenTouchpadMode = true,
+    this.hiddenTouchpadJudgeLineBottomRatio =
+        ChuniLayoutMath.defaultHiddenTouchpadJudgeLineBottomRatio,
+    this.hiddenTouchpadHeightRatio =
+        ChuniLayoutMath.defaultHiddenTouchpadHeightRatio,
+    this.hiddenTouchpadWidthRatio =
+        ChuniLayoutMath.defaultHiddenTouchpadWidthRatio,
+    this.hiddenTouchpadBottomOffsetRatio =
+        ChuniLayoutMath.defaultHiddenTouchpadBottomOffsetRatio,
+    this.showHiddenTouchpadGuide = false,
     this.airInputMode = AirInputMode.sliderSwipeUp,
     this.showFastLate = true,
     this.judgePosition = JudgePosition.center,
@@ -1231,6 +1407,13 @@ class GameplaySettings {
   final double sliderWidthRatio;
   final double highwayWidthRatio;
   final double highwayHeightRatio;
+  final double highwayTiltAngle;
+  final bool hiddenTouchpadMode;
+  final double hiddenTouchpadJudgeLineBottomRatio;
+  final double hiddenTouchpadHeightRatio;
+  final double hiddenTouchpadWidthRatio;
+  final double hiddenTouchpadBottomOffsetRatio;
+  final bool showHiddenTouchpadGuide;
   final AirInputMode airInputMode;
   final bool showFastLate;
   final JudgePosition judgePosition;
@@ -1266,6 +1449,13 @@ class GameplaySettings {
     double? sliderWidthRatio,
     double? highwayWidthRatio,
     double? highwayHeightRatio,
+    double? highwayTiltAngle,
+    bool? hiddenTouchpadMode,
+    double? hiddenTouchpadJudgeLineBottomRatio,
+    double? hiddenTouchpadHeightRatio,
+    double? hiddenTouchpadWidthRatio,
+    double? hiddenTouchpadBottomOffsetRatio,
+    bool? showHiddenTouchpadGuide,
     AirInputMode? airInputMode,
     bool? showFastLate,
     JudgePosition? judgePosition,
@@ -1332,6 +1522,28 @@ class GameplaySettings {
         ChuniLayoutMath.minHighwayHeightRatio,
         ChuniLayoutMath.maxHighwayHeightRatio,
       ),
+      highwayTiltAngle: ChuniLayoutMath.clampHighwayTiltAngle(
+        highwayTiltAngle ?? this.highwayTiltAngle,
+      ),
+      hiddenTouchpadMode: hiddenTouchpadMode ?? this.hiddenTouchpadMode,
+      hiddenTouchpadJudgeLineBottomRatio:
+          ChuniLayoutMath.clampHiddenTouchpadJudgeLineBottomRatio(
+        hiddenTouchpadJudgeLineBottomRatio ??
+            this.hiddenTouchpadJudgeLineBottomRatio,
+      ),
+      hiddenTouchpadHeightRatio:
+          ChuniLayoutMath.clampHiddenTouchpadHeightRatio(
+        hiddenTouchpadHeightRatio ?? this.hiddenTouchpadHeightRatio,
+      ),
+      hiddenTouchpadWidthRatio: ChuniLayoutMath.clampHiddenTouchpadWidthRatio(
+        hiddenTouchpadWidthRatio ?? this.hiddenTouchpadWidthRatio,
+      ),
+      hiddenTouchpadBottomOffsetRatio:
+          ChuniLayoutMath.clampHiddenTouchpadBottomOffsetRatio(
+        hiddenTouchpadBottomOffsetRatio ?? this.hiddenTouchpadBottomOffsetRatio,
+      ),
+      showHiddenTouchpadGuide:
+          showHiddenTouchpadGuide ?? this.showHiddenTouchpadGuide,
       airInputMode: airInputMode ?? this.airInputMode,
       showFastLate: resolvedShowFastLate,
       judgePosition: judgePosition ?? this.judgePosition,
@@ -1366,6 +1578,14 @@ class GameplaySettings {
         'sliderWidthRatio': sliderWidthRatio,
         'highwayWidthRatio': highwayWidthRatio,
         'highwayHeightRatio': highwayHeightRatio,
+        'highwayTiltAngle': highwayTiltAngle,
+        'hiddenTouchpadMode': hiddenTouchpadMode,
+        'hiddenTouchpadJudgeLineBottomRatio':
+            hiddenTouchpadJudgeLineBottomRatio,
+        'hiddenTouchpadHeightRatio': hiddenTouchpadHeightRatio,
+        'hiddenTouchpadWidthRatio': hiddenTouchpadWidthRatio,
+        'hiddenTouchpadBottomOffsetRatio': hiddenTouchpadBottomOffsetRatio,
+        'showHiddenTouchpadGuide': showHiddenTouchpadGuide,
         'airInputMode': airInputMode.name,
         'showFastLate': effectiveFastLateDisplayMode != FastLateDisplayMode.off,
         'judgePosition': judgePosition.name,
@@ -1449,6 +1669,38 @@ class GameplaySettings {
             ChuniLayoutMath.minHighwayHeightRatio,
             ChuniLayoutMath.maxHighwayHeightRatio,
           ),
+      highwayTiltAngle: ChuniLayoutMath.clampHighwayTiltAngle(
+        ((j['highwayTiltAngle'] ?? ChuniLayoutMath.defaultHighwayTiltAngle)
+                as num)
+            .toDouble(),
+      ),
+      hiddenTouchpadMode: (j['hiddenTouchpadMode'] ?? true) as bool,
+      hiddenTouchpadJudgeLineBottomRatio:
+          ChuniLayoutMath.clampHiddenTouchpadJudgeLineBottomRatio(
+        ((j['hiddenTouchpadJudgeLineBottomRatio'] ??
+                ChuniLayoutMath.defaultHiddenTouchpadJudgeLineBottomRatio)
+            as num)
+            .toDouble(),
+      ),
+      hiddenTouchpadHeightRatio:
+          ChuniLayoutMath.clampHiddenTouchpadHeightRatio(
+        ((j['hiddenTouchpadHeightRatio'] ??
+                ChuniLayoutMath.defaultHiddenTouchpadHeightRatio) as num)
+            .toDouble(),
+      ),
+      hiddenTouchpadWidthRatio: ChuniLayoutMath.clampHiddenTouchpadWidthRatio(
+        ((j['hiddenTouchpadWidthRatio'] ??
+                ChuniLayoutMath.defaultHiddenTouchpadWidthRatio) as num)
+            .toDouble(),
+      ),
+      hiddenTouchpadBottomOffsetRatio:
+          ChuniLayoutMath.clampHiddenTouchpadBottomOffsetRatio(
+        ((j['hiddenTouchpadBottomOffsetRatio'] ??
+                ChuniLayoutMath.defaultHiddenTouchpadBottomOffsetRatio) as num)
+            .toDouble(),
+      ),
+      showHiddenTouchpadGuide:
+          (j['showHiddenTouchpadGuide'] ?? false) as bool,
       airInputMode: AirInputMode.values.firstWhere(
         (e) => e.name == j['airInputMode'],
         orElse: () => AirInputMode.sliderSwipeUp,
@@ -1484,6 +1736,90 @@ class GameplaySettings {
       targetFps: (j['targetFps'] ?? 120) as int,
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is GameplaySettings &&
+        other.noteSpeed == noteSpeed &&
+        other.trackCoverRatio == trackCoverRatio &&
+        other.mirrorChart == mirrorChart &&
+        other.audioOffsetMs == audioOffsetMs &&
+        other.judgeOffsetMs == judgeOffsetMs &&
+        other.sliderHeightRatio == sliderHeightRatio &&
+        other.sliderWidthRatio == sliderWidthRatio &&
+        other.highwayWidthRatio == highwayWidthRatio &&
+        other.highwayHeightRatio == highwayHeightRatio &&
+        other.highwayTiltAngle == highwayTiltAngle &&
+        other.hiddenTouchpadMode == hiddenTouchpadMode &&
+        other.hiddenTouchpadJudgeLineBottomRatio ==
+            hiddenTouchpadJudgeLineBottomRatio &&
+        other.hiddenTouchpadHeightRatio == hiddenTouchpadHeightRatio &&
+        other.hiddenTouchpadWidthRatio == hiddenTouchpadWidthRatio &&
+        other.hiddenTouchpadBottomOffsetRatio ==
+            hiddenTouchpadBottomOffsetRatio &&
+        other.showHiddenTouchpadGuide == showHiddenTouchpadGuide &&
+        other.airInputMode == airInputMode &&
+        other.showFastLate == showFastLate &&
+        other.judgePosition == judgePosition &&
+        other.judgeDisplayMode == judgeDisplayMode &&
+        other.fastLateDisplayMode == fastLateDisplayMode &&
+        other.fieldInfoDisplayMode == fieldInfoDisplayMode &&
+        other.showJudgeStatsHud == showJudgeStatsHud &&
+        other.showDecimalConstant == showDecimalConstant &&
+        other.showSssPlusPace == showSssPlusPace &&
+        other.autoPlay == autoPlay &&
+        other.autoAir == autoAir &&
+        other.windowsExclusiveFullscreen == windowsExclusiveFullscreen &&
+        other.playbackRate == playbackRate &&
+        other.abLoopEnabled == abLoopEnabled &&
+        other.abStartMs == abStartMs &&
+        other.abEndMs == abEndMs &&
+        other.bgmVolume == bgmVolume &&
+        other.sfxVolume == sfxVolume &&
+        other.languageCode == languageCode &&
+        other.targetFps == targetFps;
+  }
+
+  @override
+  int get hashCode => Object.hashAll(<Object?>[
+        noteSpeed,
+        trackCoverRatio,
+        mirrorChart,
+        audioOffsetMs,
+        judgeOffsetMs,
+        sliderHeightRatio,
+        sliderWidthRatio,
+        highwayWidthRatio,
+        highwayHeightRatio,
+        highwayTiltAngle,
+        hiddenTouchpadMode,
+        hiddenTouchpadJudgeLineBottomRatio,
+        hiddenTouchpadHeightRatio,
+        hiddenTouchpadWidthRatio,
+        hiddenTouchpadBottomOffsetRatio,
+        showHiddenTouchpadGuide,
+        airInputMode,
+        showFastLate,
+        judgePosition,
+        judgeDisplayMode,
+        fastLateDisplayMode,
+        fieldInfoDisplayMode,
+        showJudgeStatsHud,
+        showDecimalConstant,
+        showSssPlusPace,
+        autoPlay,
+        autoAir,
+        windowsExclusiveFullscreen,
+        playbackRate,
+        abLoopEnabled,
+        abStartMs,
+        abEndMs,
+        bgmVolume,
+        sfxVolume,
+        languageCode,
+        targetFps,
+      ]);
 }
 
 class SegatoolsConfig {
@@ -1603,8 +1939,15 @@ class SegatoolsConfig {
 }
 
 class ChuniRatingMath {
+  /// 2-decimal floor truncation operator (`trunc2`), adding `+1e-9` before floor
+  /// to prevent IEEE-754 underflow (e.g. `14.90 + 2.15 = 17.049999999999997 -> 17.05`).
+  static double trunc2(double x) {
+    if (!x.isFinite || x <= 0.0) return 0.0;
+    return (x * 100.0 + 1e-9).floorToDouble() / 100.0;
+  }
+
   static double singleSongRating(double constant, int score) {
-    if (constant <= 0 || score <= 0) return 0.0;
+    if (!constant.isFinite || constant <= 0.0 || score < 500000) return 0.0;
     double raw;
     if (score >= 1009000) {
       raw = constant + 2.15;
@@ -1617,15 +1960,19 @@ class ChuniRatingMath {
     } else if (score >= 975000) {
       raw = constant + (score - 975000) / 25000.0;
     } else if (score >= 925000) {
-      raw = constant - 3.0 + (score - 925000) / 50000.0 * 3.0;
+      raw = constant - 3.0 + (score - 925000) * 3.0 / 50000.0;
     } else if (score >= 900000) {
-      raw = constant - 5.0 + (score - 900000) / 25000.0 * 2.0;
+      raw = constant - 5.0 + (score - 900000) * 2.0 / 25000.0;
     } else if (score >= 800000) {
-      raw = (constant - 5.0) * 0.5 + ((score - 800000) / 100000.0) * ((constant - 5.0) * 0.5);
+      final aRating = math.max(0.0, constant - 5.0);
+      final bbbRating = aRating * 0.5;
+      raw = bbbRating + (aRating - bbbRating) * ((score - 800000) / 100000.0);
     } else {
-      raw = 0.0;
+      // 500,000 .. 799,999 (C .. BB): linear from 0.0 to (constant - 5.0) * 0.5
+      final bbbRating = math.max(0.0, constant - 5.0) * 0.5;
+      raw = bbbRating * ((score - 500000) / 300000.0);
     }
-    return math.max(0.0, (raw * 100).floor() / 100.0);
+    return trunc2(raw);
   }
 
   static double calculateTotalRating(List<RatingRecord> best30, List<RatingRecord> new20) {
@@ -1634,15 +1981,21 @@ class ChuniRatingMath {
     double sum = 0.0;
     int count = 0;
     for (final r in b30.take(30)) {
-      sum += r.rating;
-      count++;
+      final v = trunc2(r.rating);
+      if (v > 0.0) {
+        sum += v;
+        count++;
+      }
     }
     for (final r in n20.take(20)) {
-      sum += r.rating;
-      count++;
+      final v = trunc2(r.rating);
+      if (v > 0.0) {
+        sum += v;
+        count++;
+      }
     }
     if (count == 0) return 0.0;
-    return ((sum / 50.0) * 100).floor() / 100.0;
+    return trunc2(sum / 50.0);
   }
 
   static String rankForScore(int score) {

@@ -992,12 +992,14 @@ class ChuniAppController extends ChangeNotifier {
   /// Persists updated gameplay settings and propagates them to live subsystems.
   Future<void> updateSettings(GameplaySettings next) async {
     final prevFullscreen = storage.settings.windowsExclusiveFullscreen;
-    await storage.updateSettings(next);
+    // Apply live audio volumes & offset synchronously before async disk flush
+    // so UserBox/Pause Menu preview chimes immediately reflect the new volume.
     audioEngine.applySettings(next);
     inputCoordinator.air.mode = next.airInputMode;
     if (translation.languageCode != next.languageCode) {
       translation.languageCode = next.languageCode;
     }
+    await storage.updateSettings(next);
     if (enableWindowsDisplayControl &&
         (prevFullscreen != next.windowsExclusiveFullscreen ||
             windowsDisplay.isExclusiveFullscreen !=

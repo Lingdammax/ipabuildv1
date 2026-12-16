@@ -31,6 +31,7 @@ DEFAULT_SOURCE_PACK = Path(r"E:/ChuniPort/RELEASE/ChuniMate-Authentic-40Songs.ch
 DEFAULT_OUTPUT_PACK = Path(r"E:/ChuniPort/RELEASE/ChuniMate-Starter-6Songs.chupack")
 DEFAULT_PACKER_EXE = Path(r"E:/ChuniPort/RELEASE/chuni-packer.exe")
 DEFAULT_MATE_A000_DIR = Path(r"E:/Game/mate/data/A000")
+DEFAULT_AUDIO_KIT_DIR = Path(r"E:/ChuniPort/dist/extracted_audio_kit")
 
 MAX_ALLOWED_BYTES = 65 * 1024 * 1024  # 65 MB hard ceiling
 
@@ -174,6 +175,8 @@ REQUIRED_AUDIO_KIT_SFX_OGGS: Tuple[str, ...] = (
     "se_extap",
     "se_flick",
     "se_air",
+    "se_air_down",
+    "se_air_action",
     "se_slide",
     "se_hold",
     "se_click",
@@ -553,6 +556,7 @@ def build_starter_pack(
     source_pack: Path,
     output_pack: Path,
     mate_a000_dir: Optional[Path] = DEFAULT_MATE_A000_DIR,
+    audio_kit_dir: Optional[Path] = DEFAULT_AUDIO_KIT_DIR,
     packer_exe: Optional[Path] = DEFAULT_PACKER_EXE,
     run_verify: bool = True,
 ) -> Dict[str, object]:
@@ -635,6 +639,30 @@ def build_starter_pack(
                     staged[pack_rel] = (src_fs.read_bytes(), "DATA")
                     extra_svos_added.append(pack_rel)
 
+    # Refresh extracted_audio_kit (manifest + OGGs) from E:/ChuniPort/dist/extracted_audio_kit
+    # so starter packs always carry the latest authentic SEGA chu.acb SFX extractions
+    # (e.g. se_extap = CRI_CHU_SE_TOUCH_CHARA_LASER cue 46, se_tap = Default cue 54,
+    # se_air_down cue 306, se_air_action cue 88, se_damage cue 303).
+    audio_kit_refreshed: List[str] = []
+    if audio_kit_dir and audio_kit_dir.is_dir():
+        kit_manifest_fs = audio_kit_dir / "audio_kit_manifest.json"
+        if kit_manifest_fs.is_file():
+            manifest_bytes = kit_manifest_fs.read_bytes()
+            staged["extracted_audio_kit/audio_kit_manifest.json"] = (manifest_bytes, "AUDIO_KIT")
+            audio_kit_refreshed.append("extracted_audio_kit/audio_kit_manifest.json")
+            kit_index_fs = audio_kit_dir / "chu_h_941_index.json"
+            if kit_index_fs.is_file():
+                staged["extracted_audio_kit/chu_h_941_index.json"] = (
+                    kit_index_fs.read_bytes(),
+                    "AUDIO_KIT",
+                )
+        kit_ogg_dir = audio_kit_dir / "ogg"
+        if kit_ogg_dir.is_dir():
+            for ogg_fs in sorted(kit_ogg_dir.glob("*.ogg")):
+                rel = f"extracted_audio_kit/ogg/{ogg_fs.name}"
+                staged[rel] = (ogg_fs.read_bytes(), "AUDIO_KIT")
+                audio_kit_refreshed.append(rel)
+
     # Hard authenticity sanity assertions before writing archive
     stage11_rel = "stage/stage000011/CHU_UI_Stage_00011.dds"
     if stage11_rel not in staged:
@@ -668,6 +696,22 @@ def build_starter_pack(
         rel = f"extracted_audio_kit/ogg/{bgm_stem}.ogg"
         if rel not in staged:
             raise RuntimeError(f"Missing required authentic BGM audio slot: {rel}")
+
+    # Verify se_extap & se_tap in manifest are authentic SEGA chu.acb waves (never maimai/woodblock).
+    kit_manifest_json = json.loads(
+        staged["extracted_audio_kit/audio_kit_manifest.json"][0].decode("utf-8")
+    )
+    kit_slots_by_name = {s.get("slot"): s for s in kit_manifest_json.get("slots", [])}
+    extap_slot = kit_slots_by_name.get("se_extap") or {}
+    if extap_slot.get("cue_id") != 46 or extap_slot.get("subsong_index") != 277:
+        raise RuntimeError(
+            f"Refusing to pack stale/wrong se_extap manifest entry: {extap_slot}"
+        )
+    tap_slot = kit_slots_by_name.get("se_tap") or {}
+    if tap_slot.get("cue_id") != 54 or tap_slot.get("subsong_index") != 287:
+        raise RuntimeError(
+            f"Refusing to pack stale/wrong se_tap manifest entry: {tap_slot}"
+        )
 
     # Build manifest file entries & write ZIP atomically
     manifest_files: Dict[str, Dict[str, object]] = {}
@@ -786,6 +830,7 @@ def build_starter_pack(
         "extra_stages_added": extra_stages_added,
         "extra_data_files_added": extra_data_files_added,
         "extra_svos_added_count": len(extra_svos_added),
+        "audio_kit_refreshed_count": len(audio_kit_refreshed),
         "songs": song_summaries,
         "verify_report": verify_report,
     }
@@ -814,6 +859,12 @@ def main() -> int:
         help=f"Optional read-only A000 dir for stage000011/stage000001 (default: {DEFAULT_MATE_A000_DIR})",
     )
     parser.add_argument(
+        "--audio-kit-dir",
+        type=Path,
+        default=DEFAULT_AUDIO_KIT_DIR,
+        help=f"Fresh extracted_audio_kit dir to overlay OGG SFX/BGM & manifest (default: {DEFAULT_AUDIO_KIT_DIR})",
+    )
+    parser.add_argument(
         "--packer",
         type=Path,
         default=DEFAULT_PACKER_EXE,
@@ -830,6 +881,7 @@ def main() -> int:
         source_pack=args.source,
         output_pack=args.output,
         mate_a000_dir=args.mate_a000,
+        audio_kit_dir=args.audio_kit_dir,
         packer_exe=args.packer,
         run_verify=not args.no_verify,
     )

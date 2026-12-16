@@ -396,22 +396,108 @@ class SongSelectArcadeSprites {
     defaultKerning: -0.14,
   );
 
-  /// Musicbox BPM bitmap font (`12x14` digits at `y=470`).
+  /// Musicbox BPM bitmap font (`y=470..483`, 14px tall) in
+  /// `CHU_UI_Select_musicbox_00.dds` (`512x1024`).
+  ///
+  /// Pixel-verified per-digit non-overlapping rects (each glyph includes a
+  /// clean >=1px transparent horizontal gutter on both sides; the sheet pitch
+  /// is ~11.8–12px rather than 11px, so a fixed `4 + d * 11` formula clipped
+  /// `3`..`9` and sliced `7`/`8` together into `{`).
   static final ArcadeBitmapFontSpec musicboxBpmFontSpec = ArcadeBitmapFontSpec(
-    glyphs: <String, ArcadeSpriteRect>{
-      for (int d = 0; d <= 9; d++)
-        '$d': ArcadeSpriteRect(
-          x: 4.0 + d * 11.0,
-          y: 470.0,
-          width: 12.0,
-          height: 14.0,
-          textureWidth: 512,
-          textureHeight: 1024,
-          name: 'mb_bpm_$d',
-        ),
+    glyphs: const <String, ArcadeSpriteRect>{
+      '0': ArcadeSpriteRect(
+        x: 4.0,
+        y: 470.0,
+        width: 12.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_0',
+      ),
+      '1': ArcadeSpriteRect(
+        x: 16.0,
+        y: 470.0,
+        width: 10.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_1',
+      ),
+      '2': ArcadeSpriteRect(
+        x: 28.0,
+        y: 470.0,
+        width: 11.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_2',
+      ),
+      '3': ArcadeSpriteRect(
+        x: 39.0,
+        y: 470.0,
+        width: 12.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_3',
+      ),
+      '4': ArcadeSpriteRect(
+        x: 51.0,
+        y: 470.0,
+        width: 12.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_4',
+      ),
+      '5': ArcadeSpriteRect(
+        x: 63.0,
+        y: 470.0,
+        width: 12.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_5',
+      ),
+      '6': ArcadeSpriteRect(
+        x: 75.0,
+        y: 470.0,
+        width: 12.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_6',
+      ),
+      '7': ArcadeSpriteRect(
+        x: 87.0,
+        y: 470.0,
+        width: 11.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_7',
+      ),
+      '8': ArcadeSpriteRect(
+        x: 99.0,
+        y: 470.0,
+        width: 11.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_8',
+      ),
+      '9': ArcadeSpriteRect(
+        x: 110.0,
+        y: 470.0,
+        width: 12.0,
+        height: 14.0,
+        textureWidth: 512,
+        textureHeight: 1024,
+        name: 'mb_bpm_9',
+      ),
     },
     defaultAspectRatio: 12.0 / 14.0,
-    defaultKerning: -0.06,
+    defaultKerning: 0.0,
   );
 
   // --- Rank Stamp Crops (`CHU_UI_Result_Rank_00.dds`, 1024x1024) ---

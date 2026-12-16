@@ -5,8 +5,9 @@ class SceneDelegate: FlutterSceneDelegate {
   override func sceneDidBecomeActive(_ scene: UIScene) {
     super.sceneDidBecomeActive(scene)
     UIApplication.shared.isIdleTimerDisabled = true
+    window?.rootViewController?.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
     if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
-      appDelegate.startProMotionHintIfSupported()
+      appDelegate.handleSceneDidBecomeActive()
     }
   }
 

@@ -138,9 +138,10 @@ void main() {
         await _pumpThroughShutter(tester);
         await tester.pump(const Duration(milliseconds: 200));
 
-        // 5. GameplayScreen running with GroundSliderWidget & PracticeHudOverlay
+        // 5. GameplayScreen running with default HiddenImmersiveTouchpad & PracticeHudOverlay
         expect(find.byType(GameplayScreen), findsOneWidget);
-        expect(find.byType(GroundSliderWidget), findsOneWidget);
+        expect(find.byType(HiddenImmersiveTouchpad), findsOneWidget);
+        expect(find.byType(GroundSliderWidget), findsNothing);
         expect(find.byType(PracticeHudOverlay), findsOneWidget);
 
         // Expand practice overlay -> Pause -> Finish Now -> Shutter -> ArcadeResultScreen
@@ -154,6 +155,9 @@ void main() {
         expect(
           find.byKey(const Key('gameplay_pause_finish_now')),
           findsOneWidget,
+        );
+        await tester.ensureVisible(
+          find.byKey(const Key('gameplay_pause_finish_now')),
         );
         await tester.tap(find.byKey(const Key('gameplay_pause_finish_now')));
         await _pumpThroughShutter(tester);
