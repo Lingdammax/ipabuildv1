@@ -227,20 +227,21 @@ fn scan_zip_layer(archive_path: &Path, id: String, source_kind: &str) -> ChuniRe
         ))
     })?;
 
+    // Enumerate Central Directory metadata in RAM (zero local-header disk seeks;
+    // critical for 7+ GB ZIP64 archives with 45k+ entries on mobile flash).
     let mut raw_entries: Vec<(String, String)> = Vec::with_capacity(zip.len());
     for i in 0..zip.len() {
-        let Ok(entry) = zip.by_index(i) else {
+        let Some(raw_name) = zip.name_for_index(i) else {
             continue;
         };
-        if entry.is_dir() {
+        if raw_name.ends_with('/') || raw_name.ends_with('\\') {
             continue;
         }
-        let raw_name = entry.name().to_string();
-        let norm = normalize_rel_path(&raw_name);
+        let norm = normalize_rel_path(raw_name);
         if norm.is_empty() || is_hygiene_excluded(&norm) {
             continue;
         }
-        raw_entries.push((norm, raw_name));
+        raw_entries.push((norm, raw_name.to_string()));
     }
 
     // Detect if all entries sit under a single wrapper directory containing data.conf / music / cueFile / asset folders

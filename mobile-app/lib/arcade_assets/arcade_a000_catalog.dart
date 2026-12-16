@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../features/chupack_zip_reader.dart';
+
 /// Rarity tiers matching CHUNITHM `Trophy.xml` `<rareType>` values.
 enum ArcadeTrophyRarity {
   normal(0, 'NORMAL', 0xFFCBD5E1),
@@ -177,11 +179,13 @@ class ArcadeA000Catalog {
     String? mateRoot,
     String? a000Root,
     List<String> extraA000Dirs = const <String>[],
+    List<ChupackZipReader> archiveReaders = const <ChupackZipReader>[],
     bool autoDetectDefaultDirs = true,
   })  : _mateRoot = mateRoot ??
             (autoDetectDefaultDirs ? _detectDefaultMateRoot() : null),
         _a000Root = (a000Root != null && a000Root.isNotEmpty) ? a000Root : null,
-        _extraA000Dirs = List<String>.from(extraA000Dirs);
+        _extraA000Dirs = List<String>.from(extraA000Dirs),
+        _archiveReaders = List<ChupackZipReader>.from(archiveReaders);
 
   static ArcadeA000Catalog? _instance;
   static ArcadeA000Catalog get instance => _instance ??= ArcadeA000Catalog();
@@ -191,6 +195,8 @@ class ArcadeA000Catalog {
   String? _mateRoot;
   String? _a000Root;
   final List<String> _extraA000Dirs;
+  final List<ChupackZipReader> _archiveReaders;
+  final Map<int, String> _charaNameCache = <int, String>{};
 
   List<ArcadeNamePlateEntry>? _namePlates;
   List<ArcadeCharacterPortraitEntry>? _characters;
@@ -215,6 +221,7 @@ class ArcadeA000Catalog {
     String? mateRoot,
     String? a000Root,
     List<String>? extraA000Dirs,
+    List<ChupackZipReader>? archiveReaders,
     bool clearCache = true,
   }) {
     if (mateRoot != null) _mateRoot = mateRoot;
@@ -223,6 +230,12 @@ class ArcadeA000Catalog {
       _extraA000Dirs
         ..clear()
         ..addAll(extraA000Dirs);
+    }
+    if (archiveReaders != null) {
+      _archiveReaders
+        ..clear()
+        ..addAll(archiveReaders);
+      _charaNameCache.clear();
     }
     if (clearCache) {
       clear();
@@ -236,6 +249,52 @@ class ArcadeA000Catalog {
     _avatarAccessories = null;
     _stages = null;
     _frames = null;
+    _charaNameCache.clear();
+  }
+
+  /// Resolves a character's display name from `chara/charaXXXXXX/Chara.xml`
+  /// inside any mounted zero-copy `.chupack` archive reader.
+  Future<String?> lookupCharacterNameFromArchives(int charaId) async {
+    final cached = _charaNameCache[charaId];
+    if (cached != null) return cached;
+    final padded = charaId.toString().padLeft(6, '0');
+    final rel = 'chara/chara$padded/Chara.xml';
+    for (int i = _archiveReaders.length - 1; i >= 0; i--) {
+      final reader = _archiveReaders[i];
+      if (reader.isClosed) continue;
+      final xml = await reader.readEntryText(rel);
+      if (xml != null) {
+        final name = _extractNameStr(xml);
+        if (name != null && name.isNotEmpty) {
+          _charaNameCache[charaId] = name;
+          return name;
+        }
+      }
+    }
+    return null;
+  }
+
+  List<({String folder, ChupackZipEntry entry})> _listArchiveXmlEntries(
+    ChupackZipReader reader,
+    String categoryPrefix,
+    String xmlFileName, {
+    int? maxItems,
+  }) {
+    if (reader.isClosed) return const [];
+    final suffix = '/${xmlFileName.toLowerCase()}';
+    final matched = reader.listEntriesWithPrefix(categoryPrefix, suffix: suffix);
+    final items = <({String folder, ChupackZipEntry entry})>[];
+    for (final e in matched) {
+      final parts = e.relPath.split('/');
+      if (parts.length < 3) continue;
+      final folder = parts[parts.length - 2];
+      items.add((folder: folder, entry: e));
+    }
+    items.sort((a, b) => a.folder.compareTo(b.folder));
+    if (maxItems != null && maxItems > 0 && items.length > maxItems) {
+      return items.sublist(0, maxItems);
+    }
+    return items;
   }
 
   static String? _detectDefaultMateRoot() {
@@ -364,6 +423,51 @@ class ArcadeA000Catalog {
       });
     }
 
+    for (final reader in _archiveReaders) {
+      if (reader.isClosed) continue;
+      final items = _listArchiveXmlEntries(
+        reader,
+        'namePlate',
+        'NamePlate.xml',
+        maxItems: maxItems,
+      );
+      if (items.isEmpty) continue;
+      await reader.withOpenSession(() async {
+        for (final item in items) {
+          final folder = item.folder;
+          final fallbackId = _extractTrailingInt(folder) ?? 0;
+          String name = folder;
+          String explain = '';
+          String imageFile =
+              'CHU_UI_NamePlate_${fallbackId.toString().padLeft(8, '0')}.dds';
+          bool defaultHave = false;
+          int id = fallbackId;
+
+          if (parseXmlMetadata) {
+            final xml = await reader.readEntryText(item.entry.relPath);
+            if (xml != null) {
+              id = _extractNameId(xml) ?? fallbackId;
+              name = _extractNameStr(xml) ?? folder;
+              explain = _extractSimpleTag(xml, 'explainText') ?? '';
+              defaultHave = _extractSimpleTag(xml, 'defaultHave') == 'true';
+              final pathTag = _extractNestedPath(xml, 'image');
+              if (pathTag != null && pathTag.isNotEmpty) {
+                imageFile = pathTag;
+              }
+            }
+          }
+          byId[id] = ArcadeNamePlateEntry(
+            id: id,
+            folderName: folder,
+            name: name,
+            ddsRelPath: 'data/A000/namePlate/$folder/$imageFile',
+            explainText: explain,
+            defaultHave: defaultHave,
+          );
+        }
+      });
+    }
+
     var list = byId.values.toList()..sort((a, b) => a.id.compareTo(b.id));
     if (maxItems != null && maxItems > 0 && list.length > maxItems) {
       list = list.sublist(0, maxItems);
@@ -437,6 +541,57 @@ class ArcadeA000Catalog {
       });
     }
 
+    for (final reader in _archiveReaders) {
+      if (reader.isClosed) continue;
+      final items = _listArchiveXmlEntries(
+        reader,
+        'ddsImage',
+        'DDSImage.xml',
+        maxItems: maxItems,
+      );
+      if (items.isEmpty) continue;
+      await reader.withOpenSession(() async {
+        for (final item in items) {
+          final folder = item.folder;
+          final fallbackId = _extractTrailingInt(folder) ?? 0;
+          int id = fallbackId;
+          String name = folder;
+          String? f0;
+          String? f1;
+          String? f2;
+
+          if (parseXmlMetadata) {
+            final xml = await reader.readEntryText(item.entry.relPath);
+            if (xml != null) {
+              id = _extractNameId(xml) ?? fallbackId;
+              name = _extractNameStr(xml) ?? folder;
+              f0 = _extractNestedPath(xml, 'ddsFile0');
+              f1 = _extractNestedPath(xml, 'ddsFile1');
+              f2 = _extractNestedPath(xml, 'ddsFile2');
+            }
+          }
+          if (f0 == null || f0.isEmpty) {
+            final charNum = (fallbackId ~/ 10).toString().padLeft(4, '0');
+            final varNum = (fallbackId % 10).toString().padLeft(2, '0');
+            f0 = 'CHU_UI_Character_${charNum}_${varNum}_00.dds';
+            f1 ??= 'CHU_UI_Character_${charNum}_${varNum}_01.dds';
+            f2 ??= 'CHU_UI_Character_${charNum}_${varNum}_02.dds';
+          }
+          final prefix = 'data/A000/ddsImage/$folder';
+          byId[id] = ArcadeCharacterPortraitEntry(
+            id: id,
+            folderName: folder,
+            name: name,
+            fullDdsRelPath: '$prefix/$f0',
+            bustDdsRelPath:
+                (f1 != null && f1.isNotEmpty) ? '$prefix/$f1' : null,
+            iconDdsRelPath:
+                (f2 != null && f2.isNotEmpty) ? '$prefix/$f2' : null,
+          );
+        }
+      });
+    }
+
     var list = byId.values.toList()..sort((a, b) => a.id.compareTo(b.id));
     if (maxItems != null && maxItems > 0 && list.length > maxItems) {
       list = list.sublist(0, maxItems);
@@ -501,6 +656,48 @@ class ArcadeA000Catalog {
           explainText: explain,
           defaultHave: defaultHave,
         );
+      });
+    }
+
+    for (final reader in _archiveReaders) {
+      if (reader.isClosed) continue;
+      final items = _listArchiveXmlEntries(
+        reader,
+        'trophy',
+        'Trophy.xml',
+        maxItems: maxItems,
+      );
+      if (items.isEmpty) continue;
+      await reader.withOpenSession(() async {
+        for (final item in items) {
+          final folder = item.folder;
+          final fallbackId = _extractTrailingInt(folder) ?? 0;
+          int id = fallbackId;
+          String name = folder;
+          int rareType = 0;
+          String explain = '';
+          bool defaultHave = false;
+
+          if (parseXmlMetadata) {
+            final xml = await reader.readEntryText(item.entry.relPath);
+            if (xml != null) {
+              id = _extractNameId(xml) ?? fallbackId;
+              name = _extractNameStr(xml) ?? folder;
+              rareType =
+                  int.tryParse(_extractSimpleTag(xml, 'rareType') ?? '') ?? 0;
+              explain = _extractSimpleTag(xml, 'explainText') ?? '';
+              defaultHave = _extractSimpleTag(xml, 'defaultHave') == 'true';
+            }
+          }
+          byId[id] = ArcadeTrophyEntry(
+            id: id,
+            folderName: folder,
+            name: name,
+            rareType: rareType,
+            explainText: explain,
+            defaultHave: defaultHave,
+          );
+        }
       });
     }
 
@@ -573,6 +770,57 @@ class ArcadeA000Catalog {
           textureDdsRelPath: '$prefix/$texFile',
           defaultHave: defaultHave,
         );
+      });
+    }
+
+    for (final reader in _archiveReaders) {
+      if (reader.isClosed) continue;
+      final items = _listArchiveXmlEntries(
+        reader,
+        'avatarAccessory',
+        'AvatarAccessory.xml',
+        maxItems: maxItems,
+      );
+      if (items.isEmpty) continue;
+      await reader.withOpenSession(() async {
+        for (final item in items) {
+          final folder = item.folder;
+          final fallbackId = _extractTrailingInt(folder) ?? 0;
+          int id = fallbackId;
+          String name = folder;
+          int categoryId = (fallbackId ~/ 100000) % 10;
+          String iconFile =
+              'CHU_UI_Avatar_Icon_${fallbackId.toString().padLeft(8, '0')}.dds';
+          String texFile =
+              'CHU_UI_Avatar_Tex_${fallbackId.toString().padLeft(8, '0')}.dds';
+          bool defaultHave = false;
+
+          if (parseXmlMetadata) {
+            final xml = await reader.readEntryText(item.entry.relPath);
+            if (xml != null) {
+              id = _extractNameId(xml) ?? fallbackId;
+              name = _extractNameStr(xml) ?? folder;
+              categoryId =
+                  int.tryParse(_extractSimpleTag(xml, 'category') ?? '') ??
+                      categoryId;
+              defaultHave = _extractSimpleTag(xml, 'defaultHave') == 'true';
+              final iconTag = _extractNestedPath(xml, 'image');
+              final texTag = _extractNestedPath(xml, 'texture');
+              if (iconTag != null && iconTag.isNotEmpty) iconFile = iconTag;
+              if (texTag != null && texTag.isNotEmpty) texFile = texTag;
+            }
+          }
+          final prefix = 'data/A000/avatarAccessory/$folder';
+          byId[id] = ArcadeAvatarAccessoryEntry(
+            id: id,
+            folderName: folder,
+            name: name,
+            categoryId: categoryId,
+            iconDdsRelPath: '$prefix/$iconFile',
+            textureDdsRelPath: '$prefix/$texFile',
+            defaultHave: defaultHave,
+          );
+        }
       });
     }
 
@@ -653,6 +901,53 @@ class ArcadeA000Catalog {
       });
     }
 
+    for (final reader in _archiveReaders) {
+      final items = _listArchiveXmlEntries(
+        reader,
+        'stage',
+        'Stage.xml',
+        maxItems: maxItems,
+      );
+      for (final item in items) {
+        final folder = item.folder;
+        final fallbackId = _extractTrailingInt(folder) ?? 0;
+        int id = fallbackId;
+        String name = folder;
+        String imageFile =
+            'CHU_UI_Stage_${fallbackId.toString().padLeft(5, '0')}.dds';
+        String? nfFile;
+        String? baseFile;
+        String lineColor = 'Orange';
+
+        if (parseXmlMetadata) {
+          final xml = await reader.readEntryText(item.entry.relPath);
+          if (xml != null) {
+            id = _extractNameId(xml) ?? fallbackId;
+            name = _extractNameStr(xml) ?? folder;
+            final imgTag = _extractNestedPath(xml, 'image');
+            if (imgTag != null && imgTag.isNotEmpty) imageFile = imgTag;
+            nfFile = _extractNestedPath(xml, 'notesFieldFile');
+            baseFile = _extractNestedPath(xml, 'baseFile');
+            final lc = _extractNestedStr(xml, 'notesFieldLine');
+            if (lc != null && lc.isNotEmpty) lineColor = lc;
+          }
+        }
+        final prefix = 'data/A000/stage/$folder';
+        byId[id] = ArcadeStageEntry(
+          id: id,
+          folderName: folder,
+          name: name,
+          imageDdsRelPath: '$prefix/$imageFile',
+          notesFieldAfbRelPath:
+              (nfFile != null && nfFile.isNotEmpty) ? '$prefix/$nfFile' : null,
+          baseAfbRelPath: (baseFile != null && baseFile.isNotEmpty)
+              ? '$prefix/$baseFile'
+              : null,
+          notesFieldLineColor: lineColor,
+        );
+      }
+    }
+
     var list = byId.values.toList()..sort((a, b) => a.id.compareTo(b.id));
     if (maxItems != null && maxItems > 0 && list.length > maxItems) {
       list = list.sublist(0, maxItems);
@@ -712,6 +1007,42 @@ class ArcadeA000Catalog {
           defaultHave: defaultHave,
         );
       });
+    }
+
+    for (final reader in _archiveReaders) {
+      final items = _listArchiveXmlEntries(
+        reader,
+        'frame',
+        'Frame.xml',
+        maxItems: maxItems,
+      );
+      for (final item in items) {
+        final folder = item.folder;
+        final fallbackId = _extractTrailingInt(folder) ?? 0;
+        int id = fallbackId;
+        String name = folder;
+        String imageFile =
+            'CHU_UI_Frame_${fallbackId.toString().padLeft(8, '0')}.dds';
+        bool defaultHave = false;
+
+        if (parseXmlMetadata) {
+          final xml = await reader.readEntryText(item.entry.relPath);
+          if (xml != null) {
+            id = _extractNameId(xml) ?? fallbackId;
+            name = _extractNameStr(xml) ?? folder;
+            final imgTag = _extractNestedPath(xml, 'image');
+            if (imgTag != null && imgTag.isNotEmpty) imageFile = imgTag;
+            defaultHave = _extractSimpleTag(xml, 'defaultHave') == 'true';
+          }
+        }
+        byId[id] = ArcadeFrameEntry(
+          id: id,
+          folderName: folder,
+          name: name,
+          imageDdsRelPath: 'data/A000/frame/$folder/$imageFile',
+          defaultHave: defaultHave,
+        );
+      }
     }
 
     var list = byId.values.toList()..sort((a, b) => a.id.compareTo(b.id));

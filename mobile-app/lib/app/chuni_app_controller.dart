@@ -39,9 +39,13 @@ class ChuniAppController extends ChangeNotifier {
     this.enableWindowsDisplayControl = true,
     this.enableBundledStarterPack = true,
     this.initStepTimeout = const Duration(seconds: 8),
+    this.mountStepTimeout,
     this.starterPackTimeout = const Duration(seconds: 60),
     this.bundledStarterPackExistsChecker,
     this.bundledStarterPackLoader,
+    this.isIosOverride,
+    this.iosBundledPackDirOverride,
+    this.iosDocumentsDirOverride,
   })  : storage = storage ?? LocalStorageService(),
         translation = translation ?? ChuniTranslationLoader(),
         bridge = bridge ?? HybridChuniEngineBridge(),
@@ -122,9 +126,25 @@ class ChuniAppController extends ChangeNotifier {
   final bool enableWindowsDisplayControl;
   final bool enableBundledStarterPack;
   final Duration initStepTimeout;
+  final Duration? mountStepTimeout;
   final Duration starterPackTimeout;
+
+  Duration get _effectiveMountStepTimeout =>
+      mountStepTimeout ??
+      (initStepTimeout < const Duration(seconds: 2)
+          ? initStepTimeout
+          : const Duration(seconds: 45));
   final Future<bool> Function(String assetPath)? bundledStarterPackExistsChecker;
   final Future<ByteData> Function(String assetPath)? bundledStarterPackLoader;
+  final bool? isIosOverride;
+  final String? iosBundledPackDirOverride;
+  final String? iosDocumentsDirOverride;
+
+  final List<ChupackZipReader> _mountedArchiveReaders = <ChupackZipReader>[];
+
+  bool get _isIosRuntime => isIosOverride ?? (!kIsWeb && Platform.isIOS);
+  List<ChupackZipReader> get mountedArchiveReaders =>
+      List<ChupackZipReader>.unmodifiable(_mountedArchiveReaders);
 
   bool _isReady = false;
   bool _isInitializing = false;
@@ -140,7 +160,8 @@ class ChuniAppController extends ChangeNotifier {
   SongEntry? _showcaseSong;
   int _showcaseDiffIdx = 3;
 
-  static bool get _isWindowsRuntime => !kIsWeb && Platform.isWindows;
+  bool get _isWindowsRuntime =>
+      !_isIosRuntime && !kIsWeb && Platform.isWindows;
 
   bool get isReady => _isReady;
   bool get isInitializing => _isInitializing;
@@ -274,8 +295,10 @@ class ChuniAppController extends ChangeNotifier {
           Directory(p.join(dirPath, 'surfboard')).existsSync() ||
           Directory(p.join(dirPath, 'dds')).existsSync() ||
           Directory(p.join(dirPath, 'stage')).existsSync() ||
+          Directory(p.join(dirPath, 'frame')).existsSync() ||
           Directory(p.join(dirPath, 'namePlate')).existsSync() ||
-          Directory(p.join(dirPath, 'ddsImage')).existsSync();
+          Directory(p.join(dirPath, 'ddsImage')).existsSync() ||
+          File(p.join(dirPath, 'data.conf')).existsSync();
     }
 
     for (final cand in candidates) {
@@ -375,7 +398,7 @@ class ChuniAppController extends ChangeNotifier {
       // 4. Mount layered VFS (read-only E:/Game/mate, packs, or demo fallback).
       _setInitStatus('MOUNTING CLEAN-ROOM ENGINE & VFS CATALOG...');
       try {
-        await packManager.mountCurrent().timeout(initStepTimeout);
+        await packManager.mountCurrent().timeout(_effectiveMountStepTimeout);
       } catch (_) {
         // Fallback mount with no mateRoot guarantees built-in demo songs load cleanly.
         try {
@@ -387,18 +410,24 @@ class ChuniAppController extends ChangeNotifier {
                     : null,
                 extraLayers: const [],
               )
-              .timeout(initStepTimeout);
+              .timeout(_effectiveMountStepTimeout);
         } catch (_) {}
       }
 
-      // 4b. iOS auto-discovery for Files App (Documents) & Runner.app/BundledPack/*.chupack.
-      if (enableBundledStarterPack && !storage.inMemoryOnly && !kIsWeb && Platform.isIOS) {
+      // 4b. iOS auto-discovery & zero-copy mount for Files App (Documents) &
+      //     Runner.app/BundledPack/*.chupack (includes iOS UUID rotation healing).
+      if (enableBundledStarterPack && !storage.inMemoryOnly && _isIosRuntime) {
         try {
           await packManager
-              .maybeInstallIosExternalPacks(onStatus: _setInitStatus)
+              .maybeInstallIosExternalPacks(
+                bundledPackDirOverride: iosBundledPackDirOverride,
+                documentsDirOverride: iosDocumentsDirOverride,
+                isIosOverride: _isIosRuntime,
+                onStatus: _setInitStatus,
+              )
               .timeout(starterPackTimeout);
         } catch (e) {
-          debugPrint('[ChuniMate] iOS external pack auto-install skipped: $e');
+          debugPrint('[ChuniMate] iOS external pack auto-mount skipped: $e');
         }
       }
 
@@ -421,10 +450,13 @@ class ChuniAppController extends ChangeNotifier {
 
       _setInitStatus('LOADING SONG CATALOG...');
       try {
-        await reloadCatalog(clearCaches: false).timeout(initStepTimeout);
+        await reloadCatalog(clearCaches: false)
+            .timeout(_effectiveMountStepTimeout);
       } catch (_) {}
 
-      // 5. Configure GPU Texture Atlas, A000 Catalog, and pack translations.
+      // 5. Configure GPU Texture Atlas, A000 Catalog, zero-copy ZIP64 readers,
+      //    and pack translations.
+      await _syncMountedArchiveReaders();
       final effectiveMateRoot = _resolveEffectiveMateRoot();
       final packAssetRoot = _resolvePackAssetRoot();
       final effectiveAssetRoot = effectiveMateRoot ?? packAssetRoot;
@@ -448,15 +480,20 @@ class ChuniAppController extends ChangeNotifier {
         mateRoot: effectiveAssetRoot,
         extractedUiKitDir: effectiveUiKitDir,
         bridge: bridge,
+        vfsByteReader: _mountedArchiveReaders.isNotEmpty
+            ? _readFromMountedArchives
+            : null,
       );
       if (effectiveMateRoot != null) {
         a000Catalog.configure(
           mateRoot: effectiveMateRoot,
+          archiveReaders: _mountedArchiveReaders,
           clearCache: false,
         );
-      } else if (packAssetRoot != null) {
+      } else if (packAssetRoot != null || _mountedArchiveReaders.isNotEmpty) {
         a000Catalog.configure(
           a000Root: packAssetRoot,
+          archiveReaders: _mountedArchiveReaders,
           clearCache: false,
         );
       }
@@ -475,7 +512,7 @@ class ChuniAppController extends ChangeNotifier {
         final sfxCacheDir = (!storage.inMemoryOnly && storage.isInitialized)
             ? p.join(storage.rootDirectory.path, 'sfx_cache')
             : null;
-        final needsIosOggTranscode = !kIsWeb && Platform.isIOS;
+        final needsIosOggTranscode = _isIosRuntime;
         try {
           _audioKitReport = await audioEngine
               .discoverAudioKit(
@@ -483,6 +520,7 @@ class ChuniAppController extends ChangeNotifier {
                 mateRoot: effectiveMateRoot,
                 bridge: needsIosOggTranscode ? bridge : null,
                 cacheDir: sfxCacheDir,
+                transcodeOggToWav: needsIosOggTranscode,
               )
               .timeout(
                 needsIosOggTranscode
@@ -511,15 +549,28 @@ class ChuniAppController extends ChangeNotifier {
       }
 
       // 7. Kick off non-blocking A000 scan & core UI texture warm-up on real installs or packs.
-      if (effectiveAssetRoot != null &&
-          (autoDetectMateFiles || packAssetRoot != null)) {
+      if ((effectiveAssetRoot != null || _mountedArchiveReaders.isNotEmpty) &&
+          (autoDetectMateFiles ||
+              packAssetRoot != null ||
+              _mountedArchiveReaders.isNotEmpty)) {
         // ignore: unawaited_futures
         a000Catalog
             .scanAll(parseXmlMetadata: true, maxTrophies: 240)
-            .then((_) {
+            .then((_) async {
               if (!_disposed) {
                 _hydrateAuthenticLoadoutDefaults();
-                notifyListeners();
+                final resolvedName = await a000Catalog
+                    .lookupCharacterNameFromArchives(_loadout.characterId);
+                if (!_disposed &&
+                    resolvedName != null &&
+                    resolvedName.isNotEmpty &&
+                    RegExp(r'^(chara|ddsImage)\d+', caseSensitive: false)
+                        .hasMatch(_loadout.characterName)) {
+                  _loadout = _loadout.copyWith(characterName: resolvedName);
+                }
+                if (!_disposed) {
+                  notifyListeners();
+                }
               }
             })
             .catchError((_) {});
@@ -971,6 +1022,57 @@ class ChuniAppController extends ChangeNotifier {
     return 3;
   }
 
+  /// Synchronizes streaming ZIP64 [ChupackZipReader] handles with all
+  /// currently mounted `.chupack` archives so `ArcadeTextureAtlas` and
+  /// `ArcadeA000Catalog` read portraits, nameplates, and surfboard textures
+  /// zero-copy on demand without extracting gigabytes to flash.
+  Future<void> _syncMountedArchiveReaders() async {
+    final desiredPaths = packManager.activeMountedChupackPaths;
+    final desiredKeys = desiredPaths
+        .map((e) => p.normalize(e).toLowerCase())
+        .toSet();
+
+    final existingByKey = <String, ChupackZipReader>{};
+    for (final reader in _mountedArchiveReaders) {
+      final key = p.normalize(reader.archivePath).toLowerCase();
+      if (desiredKeys.contains(key) && !reader.isClosed) {
+        existingByKey[key] = reader;
+      } else {
+        await reader.close();
+      }
+    }
+
+    final nextReaders = <ChupackZipReader>[];
+    for (final path in desiredPaths) {
+      final key = p.normalize(path).toLowerCase();
+      final reused = existingByKey[key];
+      if (reused != null) {
+        nextReaders.add(reused);
+        continue;
+      }
+      try {
+        nextReaders.add(await ChupackZipReader.open(path));
+      } catch (_) {}
+    }
+
+    _mountedArchiveReaders
+      ..clear()
+      ..addAll(nextReaders);
+  }
+
+  /// Zero-copy VFS byte reader callback wired into [ArcadeTextureAtlas] to
+  /// stream DDS/SVO/AFB bytes on demand from mounted `.chupack` archives
+  /// (highest-priority archive first).
+  Future<Uint8List?> _readFromMountedArchives(String relPath) async {
+    for (int i = _mountedArchiveReaders.length - 1; i >= 0; i--) {
+      final reader = _mountedArchiveReaders[i];
+      if (reader.isClosed) continue;
+      final bytes = await reader.readEntryBytes(relPath);
+      if (bytes != null) return bytes;
+    }
+    return null;
+  }
+
   /// Queries the latest song catalog from the mounted VFS and optionally
   /// clears decoded texture caches after a VFS pack upgrade.
   Future<void> reloadCatalog({bool clearCaches = true}) async {
@@ -983,6 +1085,19 @@ class ChuniAppController extends ChangeNotifier {
       _catalog = songs;
     } catch (_) {
       _catalog = const [];
+    }
+    if (clearCaches) {
+      await _syncMountedArchiveReaders();
+      if (_mountedArchiveReaders.isNotEmpty) {
+        textureAtlas.configure(
+          vfsByteReader: _readFromMountedArchives,
+          clearCache: false,
+        );
+        a000Catalog.configure(
+          archiveReaders: _mountedArchiveReaders,
+          clearCache: false,
+        );
+      }
     }
     if (!_disposed) {
       notifyListeners();
@@ -1032,7 +1147,7 @@ class ChuniAppController extends ChangeNotifier {
     bool? isWindowsOverride,
   }) {
     final isAndroid = isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
-    final isWindows = isWindowsOverride ?? _isWindowsRuntime;
+    final isWindows = isWindowsOverride ?? (!kIsWeb && Platform.isWindows);
     if (isAndroid) {
       return const <String>['ogg', 'flac', 'mp3', 'wav'];
     }
@@ -1048,7 +1163,7 @@ class ChuniAppController extends ChangeNotifier {
     SongEntry song, {
     List<String>? allowedExtensions,
   }) async {
-    if (song.cueId <= 0) return null;
+    if (song.cueId < 0) return null;
     final exts = allowedExtensions ?? directPlayableBgmExtensions();
     if (exts.isEmpty) return null;
 
@@ -1098,7 +1213,7 @@ class ChuniAppController extends ChangeNotifier {
   /// On Android, directly returns already-extracted `.ogg` song tracks from
   /// `.chupack` layers in <1 ms instead of blocking entry to decode a 35 MB WAV.
   Future<String?> prepareBgmWavForSong(SongEntry song) async {
-    if (song.cueId <= 0) return null;
+    if (song.cueId < 0) return null;
     try {
       final directPath = await resolveDirectOpenAudioForSong(song);
       if (directPath != null && directPath.isNotEmpty) {
@@ -1325,6 +1440,10 @@ class ChuniAppController extends ChangeNotifier {
     if (_ownsTextureAtlas) {
       textureAtlas.dispose();
     }
+    for (final reader in _mountedArchiveReaders) {
+      unawaited(reader.close());
+    }
+    _mountedArchiveReaders.clear();
     packManager.dispose();
     networkManager.dispose();
     audioEngine.dispose();

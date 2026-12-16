@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:http/http.dart' as http;
@@ -9,6 +11,7 @@ import 'package:xml/xml.dart';
 
 import '../core_types/interfaces.dart';
 import '../core_types/models.dart';
+import '../features/chupack_zip_reader.dart';
 import 'c2s_parser.dart';
 import 'dds_decoder.dart';
 import 'judge_session_dart.dart';
@@ -21,6 +24,7 @@ class _MountedLayer {
     required this.verMinor,
     required this.verRelease,
     required this.gameName,
+    this.zipReader,
   });
 
   final VfsLayerInfo info;
@@ -29,6 +33,7 @@ class _MountedLayer {
   final int verMinor;
   final int verRelease;
   final String gameName;
+  final ChupackZipReader? zipReader;
 }
 
 /// Pure Dart clean-room engine fallback implementing [ChuniEngineBridge].
@@ -330,13 +335,17 @@ class DartFallbackEngine implements ChuniEngineBridge {
     String? packDir,
     List<String>? extraLayers,
   }) async {
+    for (final prev in _layers) {
+      await prev.zipReader?.close();
+    }
     _layers.clear();
     _songsById.clear();
     _usingDemoCatalog = false;
     _baseJudgeTiming = const JudgeTimingConfig();
     _mountedMateRoot = mateRoot;
 
-    final candidateLayers = <({String id, String dir, String kind, int priority})>[];
+    final candidateLayers =
+        <({String id, String dir, String kind, int priority, bool isZip})>[];
 
     // 1. Base A000 & option/A* under mateRoot
     final effectiveMateRoot = mateRoot;
@@ -348,6 +357,7 @@ class DartFallbackEngine implements ChuniEngineBridge {
           dir: a000Dir.path,
           kind: 'baseA000',
           priority: 0,
+          isZip: false,
         ));
       } else {
         // Also support pointing mateRoot directly to an A000-like folder.
@@ -358,6 +368,7 @@ class DartFallbackEngine implements ChuniEngineBridge {
             dir: effectiveMateRoot,
             kind: 'baseA000',
             priority: 0,
+            isZip: false,
           ));
         }
       }
@@ -381,6 +392,7 @@ class DartFallbackEngine implements ChuniEngineBridge {
             dir: optionDirs[i].path,
             kind: 'optionLayer',
             priority: 10 + i,
+            isZip: false,
           ));
         }
       }
@@ -397,7 +409,7 @@ class DartFallbackEngine implements ChuniEngineBridge {
       }
     }
 
-    // 2. Pack directory (supports nested A* / pack subdirs or direct music/ folder)
+    // 2. Pack directory (supports nested A* / pack subdirs, direct music/ folder, or .chupack files)
     if (packDir != null && packDir.isNotEmpty) {
       final pd = Directory(packDir);
       if (await pd.exists()) {
@@ -409,9 +421,11 @@ class DartFallbackEngine implements ChuniEngineBridge {
             dir: pd.path,
             kind: 'packLayer',
             priority: 100,
+            isZip: false,
           ));
         }
         final subDirs = <Directory>[];
+        final zipFiles = <File>[];
         await for (final entity in pd.list(followLinks: false)) {
           if (entity is Directory) {
             final name = p.basename(entity.path);
@@ -421,6 +435,9 @@ class DartFallbackEngine implements ChuniEngineBridge {
             if (hasMusic || hasConf) {
               subDirs.add(entity);
             }
+          } else if (entity is File &&
+              entity.path.toLowerCase().endsWith('.chupack')) {
+            zipFiles.add(entity);
           }
         }
         subDirs.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
@@ -430,22 +447,46 @@ class DartFallbackEngine implements ChuniEngineBridge {
             dir: subDirs[i].path,
             kind: 'packLayer',
             priority: 101 + i,
+            isZip: false,
+          ));
+        }
+        zipFiles.sort((a, b) => p.basename(a.path).compareTo(p.basename(b.path)));
+        for (int i = 0; i < zipFiles.length; i++) {
+          candidateLayers.add((
+            id: p.basename(zipFiles[i].path),
+            dir: zipFiles[i].path,
+            kind: 'chupack',
+            priority: 150 + i,
+            isZip: true,
           ));
         }
       }
     }
 
-    // 3. Explicit extraLayers in ascending priority order
+    // 3. Explicit extraLayers in ascending priority order (directories or `.chupack` archives)
     if (extraLayers != null) {
       for (int i = 0; i < extraLayers.length; i++) {
-        final layerDir = Directory(extraLayers[i]);
-        if (await layerDir.exists()) {
+        final raw = extraLayers[i].trim();
+        if (raw.isEmpty) continue;
+        if (raw.toLowerCase().endsWith('.chupack') && await File(raw).exists()) {
           candidateLayers.add((
-            id: p.basename(layerDir.path),
-            dir: layerDir.path,
-            kind: 'extraLayer',
+            id: p.basename(raw),
+            dir: raw,
+            kind: 'chupack',
             priority: 200 + i,
+            isZip: true,
           ));
+        } else {
+          final layerDir = Directory(raw);
+          if (await layerDir.exists()) {
+            candidateLayers.add((
+              id: p.basename(layerDir.path),
+              dir: layerDir.path,
+              kind: 'extraLayer',
+              priority: 200 + i,
+              isZip: false,
+            ));
+          }
         }
       }
     }
@@ -462,57 +503,121 @@ class DartFallbackEngine implements ChuniEngineBridge {
       int lMajor = 2;
       int lMinor = 50;
       int lRelease = 0;
-
-      final confFile = File(p.join(cand.dir, 'data.conf'));
-      if (await confFile.exists()) {
-        try {
-          final parsed = parseDataConf(await confFile.readAsString());
-          layerName = parsed.name;
-          lMajor = parsed.major;
-          lMinor = parsed.minor;
-          lRelease = parsed.release;
-          if (!hasVersion || _isNewerVersion(lMajor, lMinor, lRelease, bestMajor, bestMinor, bestRelease)) {
-            hasVersion = true;
-            bestName = layerName;
-            bestMajor = lMajor;
-            bestMinor = lMinor;
-            bestRelease = lRelease;
-          }
-        } catch (_) {}
-      }
-
       int layerSongs = 0;
-      final musicRoot = Directory(p.join(cand.dir, 'music'));
-      if (await musicRoot.exists()) {
-        final musicDirs = <Directory>[];
-        await for (final entity in musicRoot.list(followLinks: false)) {
-          if (entity is Directory) {
-            musicDirs.add(entity);
-          }
+      ChupackZipReader? zipReader;
+
+      if (cand.isZip) {
+        try {
+          zipReader = await ChupackZipReader.open(cand.dir);
+        } catch (_) {
+          continue;
         }
-        // Parse Music.xml files in bounded parallel batches for fast 1,700+ loading.
-        const batchSize = 64;
-        for (int i = 0; i < musicDirs.length; i += batchSize) {
-          final end = (i + batchSize < musicDirs.length) ? i + batchSize : musicDirs.length;
-          final batch = musicDirs.sublist(i, end);
-          final entries = await Future.wait(batch.map((dir) async {
-            final xmlFile = File(p.join(dir.path, 'Music.xml'));
-            if (!await xmlFile.exists()) return null;
-            try {
-              final text = await xmlFile.readAsString();
-              return parseMusicXml(
-                text,
-                folderName: p.basename(dir.path),
-                layerId: cand.id,
-              );
-            } catch (_) {
-              return null;
+        await zipReader.withOpenSession(() async {
+          final confText = await zipReader!.readEntryText('data.conf');
+          if (confText != null) {
+            final parsed = parseDataConf(confText);
+            layerName = parsed.name;
+            lMajor = parsed.major;
+            lMinor = parsed.minor;
+            lRelease = parsed.release;
+            if (!hasVersion ||
+                _isNewerVersion(
+                  lMajor,
+                  lMinor,
+                  lRelease,
+                  bestMajor,
+                  bestMinor,
+                  bestRelease,
+                )) {
+              hasVersion = true;
+              bestName = layerName;
+              bestMajor = lMajor;
+              bestMinor = lMinor;
+              bestRelease = lRelease;
             }
-          }));
-          for (final entry in entries) {
-            if (entry != null) {
-              _songsById[entry.musicId] = entry;
+          }
+          final xmlEntries = zipReader.listEntriesWithPrefix(
+            'music',
+            suffix: '/music.xml',
+          );
+          for (final xmlEntry in xmlEntries) {
+            final parts = xmlEntry.relPath.split('/');
+            if (parts.length < 3) continue;
+            final folderName = parts[parts.length - 2];
+            final text = await zipReader.readEntryText(xmlEntry.relPath);
+            if (text == null) continue;
+            final parsedSong = parseMusicXml(
+              text,
+              folderName: folderName,
+              layerId: cand.id,
+            );
+            if (parsedSong != null) {
+              _songsById[parsedSong.musicId] = parsedSong;
               layerSongs++;
+            }
+          }
+        });
+      } else {
+        final confFile = File(p.join(cand.dir, 'data.conf'));
+        if (await confFile.exists()) {
+          try {
+            final parsed = parseDataConf(await confFile.readAsString());
+            layerName = parsed.name;
+            lMajor = parsed.major;
+            lMinor = parsed.minor;
+            lRelease = parsed.release;
+            if (!hasVersion ||
+                _isNewerVersion(
+                  lMajor,
+                  lMinor,
+                  lRelease,
+                  bestMajor,
+                  bestMinor,
+                  bestRelease,
+                )) {
+              hasVersion = true;
+              bestName = layerName;
+              bestMajor = lMajor;
+              bestMinor = lMinor;
+              bestRelease = lRelease;
+            }
+          } catch (_) {}
+        }
+
+        final musicRoot = Directory(p.join(cand.dir, 'music'));
+        if (await musicRoot.exists()) {
+          final musicDirs = <Directory>[];
+          await for (final entity in musicRoot.list(followLinks: false)) {
+            if (entity is Directory) {
+              musicDirs.add(entity);
+            }
+          }
+          // Parse Music.xml files in bounded parallel batches for fast 1,700+ loading.
+          const batchSize = 64;
+          for (int i = 0; i < musicDirs.length; i += batchSize) {
+            final end = (i + batchSize < musicDirs.length)
+                ? i + batchSize
+                : musicDirs.length;
+            final batch = musicDirs.sublist(i, end);
+            final entries = await Future.wait(batch.map((dir) async {
+              final xmlFile = File(p.join(dir.path, 'Music.xml'));
+              if (!await xmlFile.exists()) return null;
+              try {
+                final text = await xmlFile.readAsString();
+                return parseMusicXml(
+                  text,
+                  folderName: p.basename(dir.path),
+                  layerId: cand.id,
+                );
+              } catch (_) {
+                return null;
+              }
+            }));
+            for (final entry in entries) {
+              if (entry != null) {
+                _songsById[entry.musicId] = entry;
+                layerSongs++;
+              }
             }
           }
         }
@@ -533,6 +638,7 @@ class DartFallbackEngine implements ChuniEngineBridge {
         verMinor: lMinor,
         verRelease: lRelease,
         gameName: layerName,
+        zipReader: zipReader,
       ));
     }
 
@@ -613,6 +719,7 @@ class DartFallbackEngine implements ChuniEngineBridge {
     }
 
     for (int i = _layers.length - 1; i >= 0; i--) {
+      if (_layers[i].zipReader != null) continue;
       final layerDir = _layers[i].dirPath;
       if (layerDir.startsWith('builtin://')) continue;
       final candidate = File(p.joinAll([layerDir, ...segments]));
@@ -639,6 +746,42 @@ class DartFallbackEngine implements ChuniEngineBridge {
       if (await fromMateData.exists()) {
         return fromMateData;
       }
+    }
+    return null;
+  }
+
+  /// Resolves raw bytes for [vfsRelPath] across both physical directory layers
+  /// and zero-copy `.chupack` ZIP layers (highest priority first).
+  Future<Uint8List?> resolveVfsBytes(String vfsRelPath) async {
+    if (vfsRelPath.isEmpty) return null;
+    for (int i = _layers.length - 1; i >= 0; i--) {
+      final reader = _layers[i].zipReader;
+      if (reader != null && !reader.isClosed) {
+        final bytes = await reader.readEntryBytes(vfsRelPath);
+        if (bytes != null) return bytes;
+      } else {
+        final layerDir = _layers[i].dirPath;
+        if (layerDir.startsWith('builtin://')) continue;
+        final normalized =
+            vfsRelPath.replaceAll('\\', '/').replaceFirst(RegExp(r'^/+'), '');
+        final segments = normalized.split('/');
+        final cand = File(p.joinAll([layerDir, ...segments]));
+        if (await cand.exists()) {
+          return cand.readAsBytes();
+        }
+        if (segments.length >= 3 &&
+            segments[0].toLowerCase() == 'data' &&
+            (segments[1].startsWith('A') || segments[1].startsWith('a'))) {
+          final stripped = File(p.joinAll([layerDir, ...segments.sublist(2)]));
+          if (await stripped.exists()) {
+            return stripped.readAsBytes();
+          }
+        }
+      }
+    }
+    final file = await resolveVfsFile(vfsRelPath);
+    if (file != null) {
+      return file.readAsBytes();
     }
     return null;
   }
@@ -726,9 +869,9 @@ class DartFallbackEngine implements ChuniEngineBridge {
         );
       }
 
-      final file = await resolveVfsFile(fumen.c2sRelPath);
-      if (file != null) {
-        final text = await file.readAsString();
+      final bytes = await resolveVfsBytes(fumen.c2sRelPath);
+      if (bytes != null) {
+        final text = utf8.decode(bytes, allowMalformed: true);
         return C2sParser.parse(
           text,
           musicId: song.musicId,
@@ -780,10 +923,9 @@ class DartFallbackEngine implements ChuniEngineBridge {
       return DdsDecoder.generateDemoCover(seed);
     }
 
-    final file = await resolveVfsFile(vfsRelPath);
-    if (file == null) return null;
+    final bytes = await resolveVfsBytes(vfsRelPath);
+    if (bytes == null) return null;
     try {
-      final bytes = await file.readAsBytes();
       return DdsDecoder.decodeBytes(bytes);
     } catch (_) {
       return null;
@@ -1052,6 +1194,12 @@ class DartFallbackEngine implements ChuniEngineBridge {
 
   @override
   void dispose() {
+    for (final layer in _layers) {
+      final reader = layer.zipReader;
+      if (reader != null) {
+        unawaited(reader.close());
+      }
+    }
     _layers.clear();
     _songsById.clear();
     _versionInfo = null;

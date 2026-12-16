@@ -189,8 +189,58 @@ impl LayeredVfs {
             }
         }
 
-        // Parse XMLs in parallel using rayon. Never panics on malformed/unknown XMLs.
-        let mut parsed_results: Vec<(i32, String, ParsedXmlItem)> = xml_tasks
+        let parse_xml_bytes = |task_prio: i32,
+                               task_layer_id: &str,
+                               task_kind: XmlKind,
+                               task_rel_path: String,
+                               bytes: &[u8]|
+         -> Option<(i32, String, ParsedXmlItem)> {
+            let item = match task_kind {
+                XmlKind::Music => parse_music_xml(bytes, &task_rel_path, task_layer_id)
+                    .map(ParsedXmlItem::Music)?,
+                XmlKind::CueFile => parse_cue_file_xml(bytes, &task_rel_path, task_layer_id)
+                    .map(ParsedXmlItem::CueFile)?,
+                XmlKind::DdsImage => parse_dds_image_xml(bytes, &task_rel_path, task_layer_id)
+                    .map(ParsedXmlItem::DdsImage)?,
+                XmlKind::Chara => parse_chara_xml(bytes, &task_rel_path, task_layer_id)
+                    .map(ParsedXmlItem::Chara)?,
+                XmlKind::NamePlate => parse_nameplate_xml(bytes, &task_rel_path, task_layer_id)
+                    .map(ParsedXmlItem::NamePlate)?,
+                XmlKind::Frame => parse_frame_xml(bytes, &task_rel_path, task_layer_id)
+                    .map(ParsedXmlItem::Frame)?,
+                XmlKind::Trophy => parse_trophy_xml(bytes, &task_rel_path, task_layer_id)
+                    .map(ParsedXmlItem::Trophy)?,
+                XmlKind::AvatarAccessory => {
+                    parse_avatar_accessory_xml(bytes, &task_rel_path, task_layer_id)
+                        .map(ParsedXmlItem::AvatarAccessory)?
+                }
+                XmlKind::Stage => parse_stage_xml(bytes, &task_rel_path, task_layer_id)
+                    .map(ParsedXmlItem::Stage)?,
+                other => parse_named_asset_xml(
+                    bytes,
+                    other.asset_kind_name(),
+                    &task_rel_path,
+                    task_layer_id,
+                )
+                .map(|a| ParsedXmlItem::Asset(other, a))?,
+            };
+            Some((task_prio, task_rel_path, item))
+        };
+
+        // Partition physical vs zip-backed XML tasks:
+        // - Physical files are read & parsed in parallel across OS threads.
+        // - ZIP entries are read sequentially in archive order (zero mutex thrashing,
+        //   strictly forward I/O on flash storage), then parsed in parallel via rayon.
+        let mut physical_tasks: Vec<XmlParseTask> = Vec::new();
+        let mut zip_tasks: Vec<XmlParseTask> = Vec::new();
+        for task in xml_tasks {
+            match task.source {
+                FileSource::Physical(_) => physical_tasks.push(task),
+                FileSource::Zip { .. } => zip_tasks.push(task),
+            }
+        }
+
+        let mut parsed_results: Vec<(i32, String, ParsedXmlItem)> = physical_tasks
             .into_par_iter()
             .filter_map(|task| {
                 let loc = FileLocation {
@@ -200,54 +250,45 @@ impl LayeredVfs {
                     source: task.source,
                 };
                 let bytes = loc.read_bytes().ok()?;
-                let item = match task.kind {
-                    XmlKind::Music => {
-                        parse_music_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::Music)?
-                    }
-                    XmlKind::CueFile => {
-                        parse_cue_file_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::CueFile)?
-                    }
-                    XmlKind::DdsImage => {
-                        parse_dds_image_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::DdsImage)?
-                    }
-                    XmlKind::Chara => {
-                        parse_chara_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::Chara)?
-                    }
-                    XmlKind::NamePlate => {
-                        parse_nameplate_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::NamePlate)?
-                    }
-                    XmlKind::Frame => {
-                        parse_frame_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::Frame)?
-                    }
-                    XmlKind::Trophy => {
-                        parse_trophy_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::Trophy)?
-                    }
-                    XmlKind::AvatarAccessory => {
-                        parse_avatar_accessory_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::AvatarAccessory)?
-                    }
-                    XmlKind::Stage => {
-                        parse_stage_xml(&bytes, &task.rel_path, &task.layer_id)
-                            .map(ParsedXmlItem::Stage)?
-                    }
-                    other => parse_named_asset_xml(
-                        &bytes,
-                        other.asset_kind_name(),
-                        &task.rel_path,
-                        &task.layer_id,
-                    )
-                    .map(|a| ParsedXmlItem::Asset(other, a))?,
-                };
-                Some((task.layer_priority, task.rel_path, item))
+                parse_xml_bytes(
+                    task.layer_priority,
+                    &task.layer_id,
+                    task.kind,
+                    task.rel_path,
+                    &bytes,
+                )
             })
             .collect();
+
+        if !zip_tasks.is_empty() {
+            let zip_buffers: Vec<(i32, String, XmlKind, String, Vec<u8>)> = zip_tasks
+                .into_iter()
+                .filter_map(|task| {
+                    let loc = FileLocation {
+                        layer_id: task.layer_id.clone(),
+                        priority: task.layer_priority,
+                        rel_path: task.rel_path.clone(),
+                        source: task.source,
+                    };
+                    let bytes = loc.read_bytes().ok()?;
+                    Some((
+                        task.layer_priority,
+                        task.layer_id,
+                        task.kind,
+                        task.rel_path,
+                        bytes,
+                    ))
+                })
+                .collect();
+
+            let zip_parsed: Vec<(i32, String, ParsedXmlItem)> = zip_buffers
+                .into_par_iter()
+                .filter_map(|(prio, layer_id, kind, rel_path, bytes)| {
+                    parse_xml_bytes(prio, &layer_id, kind, rel_path, &bytes)
+                })
+                .collect();
+            parsed_results.extend(zip_parsed);
+        }
 
         // Sort deterministically by (layer_priority asc, rel_path asc) before merging.
         parsed_results.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));

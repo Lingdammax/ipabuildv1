@@ -97,8 +97,24 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
   }) async {
     String? baseDataDir;
     String? optionDir;
-    final resolvedExtras = <String>[...?extraLayers];
+    final resolvedExtras = <String>[];
     final resolvedPacks = <String>[];
+    final seenExtras = <String>{};
+    final seenPacks = <String>{};
+
+    void addExtraDir(String dirPath) {
+      final key = p.normalize(dirPath).toLowerCase();
+      if (seenExtras.add(key)) {
+        resolvedExtras.add(dirPath);
+      }
+    }
+
+    void addPackFile(String filePath) {
+      final key = p.normalize(filePath).toLowerCase();
+      if (seenPacks.add(key)) {
+        resolvedPacks.add(filePath);
+      }
+    }
 
     if (mateRoot != null && mateRoot.isNotEmpty) {
       final a000 = Directory(p.join(mateRoot, 'data', 'A000'));
@@ -113,24 +129,55 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
       }
     }
 
+    // Add packDir light-asset / previously extracted layers BEFORE explicit
+    // extraLayers / `.chupack` archives so directly mounted `.chupack` archives
+    // always take higher priority than stale or partial leftovers in packDir.
     if (packDir != null && packDir.isNotEmpty) {
       final pd = Directory(packDir);
       if (await pd.exists()) {
         if (await Directory(p.join(pd.path, 'music')).exists() ||
-            await File(p.join(pd.path, 'data.conf')).exists()) {
-          resolvedExtras.add(pd.path);
+            await File(p.join(pd.path, 'data.conf')).exists() ||
+            await Directory(p.join(pd.path, 'extracted_audio_kit')).exists() ||
+            await Directory(p.join(pd.path, 'extracted_ui_kit')).exists()) {
+          addExtraDir(pd.path);
         }
         await for (final entity in pd.list(followLinks: false)) {
           if (entity is Directory) {
             final name = p.basename(entity.path);
-            if (name == 'music' || name == 'cueFile') continue;
+            if (name == 'music' ||
+                name == 'cueFile' ||
+                name == '.vfs_cache' ||
+                name.startsWith('.')) {
+              continue;
+            }
             if (await Directory(p.join(entity.path, 'music')).exists() ||
                 await File(p.join(entity.path, 'data.conf')).exists()) {
-              resolvedExtras.add(entity.path);
+              addExtraDir(entity.path);
             }
-          } else if (entity is File && entity.path.toLowerCase().endsWith('.chupack')) {
-            resolvedPacks.add(entity.path);
+          } else if (entity is File &&
+              entity.path.toLowerCase().endsWith('.chupack')) {
+            addPackFile(entity.path);
           }
+        }
+      }
+    }
+
+    // Explicit extraLayers: route `.chupack` files to `pack_paths` (Band 3)
+    // and directories to `extra_layers` (Band 2), silently skipping stale/
+    // missing paths (e.g. rotated iOS container UUIDs) so mount never fails.
+    if (extraLayers != null) {
+      for (final raw in extraLayers) {
+        final trimmed = raw.trim();
+        if (trimmed.isEmpty) continue;
+        final lower = trimmed.toLowerCase();
+        if (lower.endsWith('.chupack')) {
+          if (await File(trimmed).exists()) {
+            addPackFile(trimmed);
+          }
+        } else if (await Directory(trimmed).exists()) {
+          addExtraDir(trimmed);
+        } else if (await File(trimmed).exists()) {
+          addExtraDir(trimmed);
         }
       }
     }
@@ -187,7 +234,25 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
           packDir: packDir,
           extraLayers: extraLayers,
         );
-        final handle = _native.vfsMount(cfg);
+        final libPath = _native.loadedLibraryPath;
+        final int handle;
+        if (_native.runtimeType == NativeFfiLoader &&
+            libPath != null &&
+            libPath.isNotEmpty) {
+          final isolateOverride =
+              libPath == 'DynamicLibrary.process()' ? null : libPath;
+          // Execute multi-GB ZIP64 Central Directory & XML indexing on a
+          // worker isolate so the Flutter UI thread / splash progress bar
+          // stays 100% responsive on iOS/Android.
+          handle = await Isolate.run<int>(() {
+            final workerLoader = NativeFfiLoader(
+              overrideLibraryPath: isolateOverride,
+            );
+            return workerLoader.vfsMount(cfg);
+          });
+        } else {
+          handle = _native.vfsMount(cfg);
+        }
         if (handle > 0) {
           _nativeVfsHandle = handle;
           if (_native.hasVfsVersionInfo) {
@@ -528,11 +593,15 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
         if (_native.runtimeType == NativeFfiLoader &&
             libPath != null &&
             libPath.isNotEmpty) {
+          final isolateOverride =
+              libPath == 'DynamicLibrary.process()' ? null : libPath;
           // Execute Symphonia/vgmstream transcoding on a worker isolate so
           // multi-megabyte audio decodes never stall the Flutter UI thread or
           // trigger Android ANRs on song entry.
           rc = await Isolate.run<int>(() {
-            final workerLoader = NativeFfiLoader(overrideLibraryPath: libPath);
+            final workerLoader = NativeFfiLoader(
+              overrideLibraryPath: isolateOverride,
+            );
             return workerLoader.mediaTranscodeAudioToPath(
               handle,
               cueId,
@@ -653,10 +722,14 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
         if (_native.runtimeType == NativeFfiLoader &&
             libPath != null &&
             libPath.isNotEmpty) {
+          final isolateOverride =
+              libPath == 'DynamicLibrary.process()' ? null : libPath;
           // Run heavy ZIP SHA-256 verification & extraction on a worker isolate
           // so the UI thread stays responsive and never triggers Android ANR.
           raw = await Isolate.run<String?>(() {
-            final workerLoader = NativeFfiLoader(overrideLibraryPath: libPath);
+            final workerLoader = NativeFfiLoader(
+              overrideLibraryPath: isolateOverride,
+            );
             return workerLoader.packImportOrUpgradeJson(
               srcPath,
               dstPackDir,

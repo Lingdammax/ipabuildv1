@@ -289,7 +289,13 @@ class LocalStorageService extends ChangeNotifier {
 
     final vfsJson = await _readJsonMap('vfs_mount_config.json');
     if (vfsJson != null) {
-      _vfsMountConfig = VfsMountConfig.fromJson(vfsJson);
+      var loaded = VfsMountConfig.fromJson(vfsJson);
+      // Heal stale sandbox `packDir` after iOS IPA reinstall/resign UUID rotation.
+      if (loaded.packDir.trim().isNotEmpty &&
+          !Directory(loaded.packDir.trim()).existsSync()) {
+        loaded = loaded.copyWith(packDir: defaultPacksDirectoryPath);
+      }
+      _vfsMountConfig = loaded;
     } else {
       final hasDefaultWindowsMate =
           !kIsWeb && Platform.isWindows && Directory('E:/Game/mate').existsSync();

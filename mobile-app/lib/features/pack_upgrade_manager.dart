@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 
 import '../core_types/core_types.dart';
+import 'chupack_zip_reader.dart';
 import 'local_storage_service.dart';
 
 /// Parsed metadata from a plaintext `data.conf` file (`[Version]`).
@@ -210,6 +211,34 @@ class PackUpgradeManager extends ChangeNotifier {
       '.starter_pack_installed.json';
   static const String _externalPackMarkerFileName =
       '.auto_imported_packs.json';
+  static const String _lightMountStateFileName =
+      '.light_mount_state.json';
+
+  /// Returns all existing `.chupack` file paths currently registered in
+  /// [mountConfig.extraLayers] or mounted in [versionInfo.layers], ordered
+  /// from lowest to highest priority.
+  List<String> get activeMountedChupackPaths {
+    final out = <String>[];
+    final seen = <String>{};
+
+    void addIfExists(String rawPath) {
+      final trimmed = rawPath.trim();
+      if (trimmed.isEmpty || !trimmed.toLowerCase().endsWith('.chupack')) return;
+      final norm = p.normalize(trimmed);
+      if (!seen.add(norm.toLowerCase())) return;
+      if (File(trimmed).existsSync()) {
+        out.add(trimmed);
+      }
+    }
+
+    for (final extra in mountConfig.extraLayers) {
+      addIfExists(extra);
+    }
+    for (final layer in versionInfo?.layers ?? const <VfsLayerInfo>[]) {
+      addIfExists(layer.path);
+    }
+    return out;
+  }
 
   /// Default directory inside an iOS `.app` bundle where a user or build script
   /// can inject `.chupack` archives (`Payload/Runner.app/BundledPack/*.chupack`).
@@ -268,16 +297,248 @@ class PackUpgradeManager extends ChangeNotifier {
     return found;
   }
 
-  /// On iOS, automatically discovers and imports `.chupack` archives from:
-  ///   (a) iOS Documents root (`On My iPhone -> ChuniMate`, exposed via Files App
-  ///       / Finder / iTunes File Sharing when `UIFileSharingEnabled = true`) —
-  ///       supports both first-boot installation AND seamless later upgrades
-  ///       (e.g., dropping `ChuniMate-Authentic-FullLibrary.chupack` later).
-  ///   (b) App bundle `Payload/Runner.app/BundledPack/*.chupack` — auto-mounts/
-  ///       extracts on first launch when no real charts are mounted yet.
+  /// Zero-copy mounts a `.chupack` archive in place (without copying or
+  /// decompressing multi-GB `cueFile/`, `ddsImage/`, `surfboard/`, `music/`,
+  /// `avatarAccessory/`, `namePlate/`, `trophy/`, or `chara/` to flash!):
   ///
-  /// Never deletes the source `.chupack` from Documents or the read-only bundle;
-  /// tracks imported `(fileName, size)` signatures in `.auto_imported_packs.json`.
+  /// 1. Extracts ONLY ~45–55 MB of light core assets (`extracted_audio_kit/`,
+  ///    `extracted_ui_kit/`, `ui_atlas_manifest.json`, `chusan_trans.txt`,
+  ///    `data.conf`, `dds/`, `stage/`, `frame/`, `svo/`, `acroarts/`, `uvc/`)
+  ///    to [customDstPackDir] (skipped in <5 ms when already intact for the
+  ///    same `(fileName, size)`, e.g. after iOS container UUID rotation!).
+  /// 2. Prunes stale/non-existent `.chupack` paths (rotated iOS UUIDs) and
+  ///    registers [archivePath] directly in `mountConfig.extraLayers`.
+  /// 3. Hot-reloads the layered VFS via [bridge.mount] so Rust `chuni-vfs`
+  ///    (or `DartFallbackEngine`) reads all charts, jackets, and audio straight
+  ///    from the `.chupack` archive with 0 redundant multi-GB disk writes.
+  Future<PackUpgradeDiff> mountChupackZeroCopy(
+    String archivePath, {
+    String? customDstPackDir,
+    bool forceLightExtract = false,
+    void Function(String statusMessage)? onStatus,
+  }) async {
+    final trimmedSrc = archivePath.trim();
+    if (trimmedSrc.isEmpty) {
+      throw ArgumentError('Archive path must not be empty');
+    }
+    final archiveFile = File(trimmedSrc);
+    if (!archiveFile.existsSync()) {
+      throw FileSystemException('chupack archive not found', trimmedSrc);
+    }
+
+    final dstPackDir = _effectivePackDir(overridePackDir: customDstPackDir);
+    assertSafeWritablePath(dstPackDir);
+    if (!Directory(dstPackDir).existsSync()) {
+      await Directory(dstPackDir).create(recursive: true);
+    }
+
+    final fileName = p.basename(trimmedSrc);
+    final fileSize = archiveFile.lengthSync();
+
+    _isBusy = true;
+    _lastError = null;
+    _progress = PackImportProgress(
+      stage: 'indexing',
+      percent: 0.1,
+      message: 'Indexing $fileName (zero-copy)...',
+    );
+    notifyListeners();
+
+    final beforeInfo = versionInfo;
+    final beforeSongIds = await _safeQuerySongIds();
+    final beforeLayerKeys =
+        (beforeInfo?.layers ?? const <VfsLayerInfo>[])
+            .map((l) => '${l.id}|${l.path}')
+            .toSet();
+
+    LightAssetExtractReport? extractReport;
+    bool reusedLightAssets = false;
+
+    try {
+      final stateFile = File(p.join(dstPackDir, _lightMountStateFileName));
+      final prevState = _readLightMountState(stateFile);
+      final prevMatches = !forceLightExtract &&
+          prevState != null &&
+          (prevState['fileName']?.toString().toLowerCase() ==
+              fileName.toLowerCase()) &&
+          (prevState['size'] as num?)?.toInt() == fileSize;
+
+      bool lightIntact = false;
+      if (prevMatches) {
+        final expectUi = prevState['hasUiKit'] == true;
+        final expectAudio = prevState['hasAudioKit'] == true;
+        final expectConf = prevState['hasDataConf'] == true;
+        lightIntact =
+            (!expectUi ||
+                Directory(p.join(dstPackDir, 'extracted_ui_kit')).existsSync()) &&
+            (!expectAudio ||
+                Directory(p.join(dstPackDir, 'extracted_audio_kit')).existsSync()) &&
+            (!expectConf || File(p.join(dstPackDir, 'data.conf')).existsSync());
+      }
+
+      if (lightIntact) {
+        reusedLightAssets = true;
+        onStatus?.call('REBINDING $fileName (ZERO-COPY)...');
+      } else {
+        onStatus?.call('EXTRACTING LIGHT ASSETS ($fileName)...');
+        final reader = await ChupackZipReader.open(trimmedSrc);
+        try {
+          final hasUiKit =
+              reader.listEntriesWithPrefix('extracted_ui_kit').isNotEmpty;
+          final hasAudioKit =
+              reader.listEntriesWithPrefix('extracted_audio_kit').isNotEmpty;
+          final hasDataConf = reader.containsEntry('data.conf');
+
+          extractReport = await reader.extractLightAssetsTo(
+            dstPackDir,
+            // Overwrite core light files when switching to a different pack
+            // (e.g. Starter -> FullLibrary) so latest Cue 46 / UI kit wins.
+            overwriteExisting: !prevMatches,
+            onProgress: (done, total, currentPath) {
+              final ratio = total <= 0 ? 1.0 : (done / total).clamp(0.0, 1.0);
+              _progress = PackImportProgress(
+                stage: 'extracting_light',
+                percent: 0.15 + ratio * 0.45,
+                message: 'Extracting light assets ($done/$total): $currentPath',
+                processedFiles: done,
+                totalFiles: total,
+              );
+              notifyListeners();
+            },
+          );
+
+          await _writeLightMountState(stateFile, <String, dynamic>{
+            'fileName': fileName.toLowerCase(),
+            'size': fileSize,
+            'archivePath': trimmedSrc,
+            'hasUiKit': hasUiKit,
+            'hasAudioKit': hasAudioKit,
+            'hasDataConf': hasDataConf,
+            'matchedEntries': extractReport.matchedEntries,
+            'bytesWritten': extractReport.bytesWritten,
+            'updatedAt': DateTime.now().toUtc().toIso8601String(),
+          });
+        } finally {
+          await reader.close();
+        }
+      }
+
+      // Prune stale / rotated-UUID `.chupack` paths and append the active
+      // archive at highest priority.
+      final targetNorm = p.normalize(trimmedSrc).toLowerCase();
+      final targetBase = fileName.toLowerCase();
+      final nextExtraLayers = <String>[];
+      for (final existing in mountConfig.extraLayers) {
+        final t = existing.trim();
+        if (t.isEmpty) continue;
+        final isChupack = t.toLowerCase().endsWith('.chupack');
+        if (isChupack) {
+          if (!File(t).existsSync()) {
+            continue; // Prune stale rotated iOS container UUID path.
+          }
+          final norm = p.normalize(t).toLowerCase();
+          final base = p.basename(t).toLowerCase();
+          if (norm == targetNorm || base == targetBase) {
+            continue; // Replaced by freshly prioritized path below.
+          }
+        }
+        nextExtraLayers.add(t);
+      }
+      nextExtraLayers.add(trimmedSrc);
+
+      await storage.updateVfsMountConfig(
+        mountConfig.copyWith(
+          packDir: dstPackDir,
+          extraLayers: nextExtraLayers,
+        ),
+      );
+
+      onStatus?.call('MOUNTING $fileName CATALOG...');
+      _progress = PackImportProgress(
+        stage: 'reloading_vfs',
+        percent: 0.75,
+        message: 'Mounting $fileName zero-copy VFS...',
+      );
+      notifyListeners();
+
+      final afterInfo = await bridge.mount(
+        mateRoot: mountConfig.mateRoot.trim().isEmpty
+            ? null
+            : mountConfig.mateRoot.trim(),
+        packDir: dstPackDir,
+        extraLayers: nextExtraLayers,
+      );
+      _versionInfo = afterInfo;
+      final afterSongIds = await _safeQuerySongIds();
+
+      final addedIds = afterSongIds.difference(beforeSongIds).toList()..sort();
+      final newLayers = afterInfo.layers
+          .where((l) => !beforeLayerKeys.contains('${l.id}|${l.path}'))
+          .toList();
+
+      final ok = afterInfo.totalSongs > 0 && hasRealMountedCharts;
+      final extractSummary = reusedLightAssets
+          ? 'reused cached light assets (0 MB written)'
+          : 'extracted ${extractReport?.extractedFiles ?? 0} light files '
+              '(${((extractReport?.bytesWritten ?? 0) / (1024 * 1024)).toStringAsFixed(1)} MB)';
+      final validationMsg = ok
+          ? 'Zero-copy mounted $fileName (${afterInfo.totalSongs} songs, $extractSummary)'
+          : 'Zero-copy mount of $fileName yielded no real charts';
+
+      final diff = PackUpgradeDiff(
+        sourcePath: trimmedSrc,
+        beforeVersion: beforeInfo?.versionDisplay ?? 'Unmounted',
+        afterVersion: afterInfo.versionDisplay,
+        beforeSongCount: beforeInfo?.totalSongs ?? beforeSongIds.length,
+        afterSongCount: afterInfo.totalSongs,
+        beforeLayerCount: beforeInfo?.layers.length ?? 0,
+        afterLayerCount: afterInfo.layers.length,
+        addedSongIds: addedIds,
+        newLayers: newLayers,
+        validationPassed: ok,
+        validationMessage: validationMsg,
+        completedAtIso: DateTime.now().toIso8601String(),
+      );
+
+      _lastUpgradeDiff = diff;
+      _upgradeHistory.insert(0, diff);
+      _progress = PackImportProgress(
+        stage: ok ? 'completed' : 'error',
+        percent: ok ? 1.0 : 0.0,
+        message: validationMsg,
+      );
+      if (!ok) {
+        _lastError = validationMsg;
+      }
+      return diff;
+    } catch (e) {
+      _lastError = e.toString();
+      _progress = PackImportProgress(
+        stage: 'error',
+        percent: 0.0,
+        message: 'Zero-copy mount failed: $e',
+      );
+      rethrow;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// On iOS, automatically discovers and zero-copy mounts `.chupack` archives
+  /// from:
+  ///   (a) iOS Documents root (`On My iPhone/iPad -> ChuniMate`, exposed via
+  ///       Files App / Finder / iTunes File Sharing when `UIFileSharingEnabled`)
+  ///       — ALWAYS prioritized first so users can keep a 7.2 GB `.chupack`
+  ///       permanently in Files App while updating a 14 MB lean IPA!
+  ///   (b) App bundle `Payload/Runner.app/BundledPack/*.chupack` — auto-mounted
+  ///       on first launch or after container UUID rotation when no Documents
+  ///       pack overrides it.
+  ///
+  /// Automatically heals rotated iOS container UUID paths in
+  /// `mountConfig.extraLayers` without re-extracting ~45–55 MB light assets
+  /// when `(fileName, size)` is unchanged, and recovers cleanly from any
+  /// previously interrupted full-extraction leftovers.
   Future<PackUpgradeDiff?> maybeInstallIosExternalPacks({
     String? bundledPackDirOverride,
     String? documentsDirOverride,
@@ -295,11 +556,35 @@ class PackUpgradeManager extends ChangeNotifier {
       await Directory(dstPackDir).create(recursive: true);
     }
 
+    // 0. Heal any stale rotated-UUID `.chupack` paths persisted in extraLayers.
+    final prunedLayers = <String>[];
+    bool prunedAny = false;
+    for (final raw in mountConfig.extraLayers) {
+      final t = raw.trim();
+      if (t.isEmpty) {
+        prunedAny = true;
+        continue;
+      }
+      if (t.toLowerCase().endsWith('.chupack') && !File(t).existsSync()) {
+        prunedAny = true;
+        continue;
+      }
+      prunedLayers.add(t);
+    }
+    if (prunedAny) {
+      await storage.updateVfsMountConfig(
+        mountConfig.copyWith(
+          packDir: dstPackDir,
+          extraLayers: prunedLayers,
+        ),
+      );
+    }
+
     final markerFile = File(p.join(dstPackDir, _externalPackMarkerFileName));
     final importedSignatures = _readExternalPackSignatures(markerFile);
-    final hasMusicDir = _hasNonEmptyMusicDir(dstPackDir);
 
-    bool isAlreadyImported(File packFile) {
+    bool isActivelyMounted(File packFile) {
+      final norm = p.normalize(packFile.path).toLowerCase();
       final name = p.basename(packFile.path).toLowerCase();
       int size = 0;
       try {
@@ -307,11 +592,28 @@ class PackUpgradeManager extends ChangeNotifier {
       } catch (_) {
         return false;
       }
-      final prev = importedSignatures[name];
-      return prev != null && prev == size && hasRealMountedCharts && hasMusicDir;
+      final prevSize = importedSignatures[name];
+      if (prevSize == null || prevSize != size) return false;
+      if (!hasRealMountedCharts) return false;
+
+      // Verify this exact (current-UUID) archive path is actively mounted in
+      // BOTH mountConfig.extraLayers AND the live bridge versionInfo layers!
+      final inExtraLayers = mountConfig.extraLayers.any(
+        (e) => p.normalize(e).toLowerCase() == norm,
+      );
+      if (!inExtraLayers) return false;
+
+      final liveLayers = versionInfo?.layers ?? const <VfsLayerInfo>[];
+      if (liveLayers.isNotEmpty) {
+        final inLiveLayers = liveLayers.any(
+          (l) => p.normalize(l.path).toLowerCase() == norm,
+        );
+        if (!inLiveLayers) return false;
+      }
+      return true;
     }
 
-    Future<PackUpgradeDiff?> importPackAndRecord(
+    Future<PackUpgradeDiff?> mountPackAndRecord(
       File packFile, {
       required String sourceKind,
     }) async {
@@ -321,10 +623,11 @@ class PackUpgradeManager extends ChangeNotifier {
         size = packFile.lengthSync();
       } catch (_) {}
 
-      onStatus?.call('IMPORTING $fileName ($sourceKind)...');
-      final diff = await importOrUpgradePack(
+      onStatus?.call('MOUNTING $fileName ($sourceKind)...');
+      final diff = await mountChupackZeroCopy(
         packFile.path,
         customDstPackDir: dstPackDir,
+        onStatus: onStatus,
       );
 
       if (diff.validationPassed && diff.afterSongCount > 0) {
@@ -334,49 +637,64 @@ class PackUpgradeManager extends ChangeNotifier {
       return diff;
     }
 
-    // 1. Check iOS Documents root (Files App / Finder / iTunes File Sharing).
-    //    Runs even if a starter pack is already mounted so dropping a larger
-    //    FullLibrary pack into Files App automatically upgrades the library!
+    // 1. Prioritize iOS Documents root (Files App -> "On My iPhone/iPad -> ChuniMate").
+    //    Always checked first so dropping a 7.2 GB FullLibrary pack upgrades
+    //    any starter pack, AND updating a 14 MB lean IPA instantly rebinds the
+    //    permanent Documents `.chupack` at its new container UUID!
     final docsDir = documentsDirOverride ?? storage.documentsDirectoryPath;
     if (docsDir != null && docsDir.trim().isNotEmpty) {
       final docPacks = discoverExternalChupackFiles(searchDirs: [docsDir]);
       for (final packFile in docPacks) {
-        if (!isAlreadyImported(packFile)) {
-          return importPackAndRecord(packFile, sourceKind: 'FILES APP');
+        if (!isActivelyMounted(packFile)) {
+          return mountPackAndRecord(packFile, sourceKind: 'FILES APP');
         }
+      }
+      if (docPacks.isNotEmpty) {
+        // Documents pack is already actively mounted at its current UUID path.
+        return null;
       }
     }
 
-    // 2. Check read-only Runner.app/BundledPack/*.chupack on first launch
-    //    (when no real charts are mounted yet).
-    if (!hasRealMountedCharts) {
-      final bundledDir =
-          bundledPackDirOverride ?? defaultIosBundledPackDirPath();
-      final bundledPacks = discoverExternalChupackFiles(
-        searchDirs: [bundledDir],
-      );
-      if (bundledPacks.isNotEmpty) {
-        return importPackAndRecord(
-          bundledPacks.first,
-          sourceKind: 'BUNDLED PACK',
-        );
+    // 2. Check read-only Runner.app/BundledPack/*.chupack when no Documents pack
+    //    is present (first boot, interrupted previous extraction, or rotated
+    //    Bundle UUID after IPA reinstall/resign).
+    final bundledDir =
+        bundledPackDirOverride ?? defaultIosBundledPackDirPath();
+    final bundledPacks = discoverExternalChupackFiles(
+      searchDirs: [bundledDir],
+    );
+    if (bundledPacks.isNotEmpty) {
+      final primary = bundledPacks.first;
+      if (!isActivelyMounted(primary)) {
+        return mountPackAndRecord(primary, sourceKind: 'BUNDLED PACK');
       }
     }
 
     return null;
   }
 
-  static bool _hasNonEmptyMusicDir(String packDir) {
-    final musicDir = Directory(p.join(packDir, 'music'));
-    if (!musicDir.existsSync()) return false;
+  static Map<String, dynamic>? _readLightMountState(File stateFile) {
+    if (!stateFile.existsSync()) return null;
     try {
-      return musicDir
-          .listSync(followLinks: false)
-          .whereType<Directory>()
-          .isNotEmpty;
-    } catch (_) {
-      return false;
-    }
+      final decoded = jsonDecode(stateFile.readAsStringSync());
+      if (decoded is Map) {
+        return decoded.cast<String, dynamic>();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<void> _writeLightMountState(
+    File stateFile,
+    Map<String, dynamic> state,
+  ) async {
+    try {
+      assertSafeWritablePath(stateFile.path);
+      await stateFile.writeAsString(
+        const JsonEncoder.withIndent('  ').convert(state),
+        flush: true,
+      );
+    } catch (_) {}
   }
 
   static Map<String, int> _readExternalPackSignatures(File markerFile) {
@@ -558,8 +876,10 @@ class PackUpgradeManager extends ChangeNotifier {
     if (overridePackDir != null && overridePackDir.trim().isNotEmpty) {
       return overridePackDir.trim();
     }
-    if (mountConfig.packDir.trim().isNotEmpty) {
-      return mountConfig.packDir.trim();
+    final configured = mountConfig.packDir.trim();
+    if (configured.isNotEmpty &&
+        (Directory(configured).existsSync() || storage.inMemoryOnly)) {
+      return configured;
     }
     return storage.defaultPacksDirectoryPath;
   }
