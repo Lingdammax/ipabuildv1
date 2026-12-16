@@ -669,7 +669,7 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
 
   @objc private func handleAudioSessionInterruption(_ notification: Notification) {
     guard let userInfo = notification.userInfo,
-          let rawType = userInfo[AVAudioSession.interruptionTypeKey] as? UInt,
+          let rawType = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
           let type = AVAudioSession.InterruptionType(rawValue: rawType) else {
       return
     }
@@ -695,7 +695,7 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
 
   @objc private func handleAudioSessionRouteChange(_ notification: Notification) {
     guard let userInfo = notification.userInfo,
-          let rawReason = userInfo[AVAudioSession.routeChangeReasonKey] as? UInt,
+          let rawReason = userInfo[AVAudioSessionRouteChangeReasonKey] as? UInt,
           let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else {
       return
     }
