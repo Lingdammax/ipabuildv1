@@ -130,7 +130,7 @@ EOF
 
 mkdir -p "${OUT_DIR}"
 XCFRAMEWORK_OUT="${OUT_DIR}/ChuniCore.xcframework"
-XCFRAMEWORK_TMP="${OUT_DIR}/ChuniCore.xcframework.tmp"
+XCFRAMEWORK_TMP="${STAGING_DIR}/ChuniCore.xcframework"
 rm -rf "${XCFRAMEWORK_TMP}"
 
 echo "==> Packaging ${XCFRAMEWORK_OUT}..."
