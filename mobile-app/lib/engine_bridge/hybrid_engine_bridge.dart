@@ -1040,6 +1040,15 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
         final state = _NativeLongNoteState(note);
         _longNotes.add(state);
         _longStateById[note.id] = state;
+        if (note.type != NoteType.airHold) {
+          final (tailLane, tailWidth) =
+              DartJudgeSession.sampleNoteLaneWidth(note, note.effectiveEndMs);
+          _holdSlideTails.add((
+            endMs: note.effectiveEndMs,
+            exactLaneMask16:
+                DartJudgeSession.laneRangeMask16(tailLane, tailWidth, expand: 0),
+          ));
+        }
       } else if (note.type == NoteType.flick) {
         final fState = _NativeFlickState(note);
         _flickNotes.add(fState);
@@ -1098,6 +1107,14 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
   int _prevEffectiveSliderMask32 = 0;
   int _prevEffectiveAirMask6 = 0;
 
+  // Authentic CHUNITHM arcade Judge Protection state (100% Dart + Rust parity).
+  final List<double> _lastJudgedTimeByLane = List<double>.filled(16, -1e9);
+  final List<double> _lastJudgedNoteTimeByLane = List<double>.filled(16, -1e9);
+  final List<({double endMs, int exactLaneMask16})> _holdSlideTails =
+      <({double endMs, int exactLaneMask16})>[];
+  int _suppressedRawCells32 = 0;
+  final List<int> _remappedLaneCell32 = List<int>.filled(16, 0);
+
   static JudgeKind _parseJudgeKind(String raw) {
     switch (raw.toLowerCase()) {
       case 'justice_critical':
@@ -1150,6 +1167,115 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
       mask |= (3 << (i * 2));
     }
     return mask;
+  }
+
+  /// Exact Dart mirror of Rust `chuni_session::lane_mask32(lane, width, tol_half_units)`.
+  static int _rustLaneMask32(double lane, double width, int tolHalfUnits) {
+    final start = ((lane * 2.0).floor() - tolHalfUnits).clamp(0, 32);
+    final end = (((lane + math.max(0.0, width)) * 2.0).ceil() + tolHalfUnits)
+        .clamp(0, 32);
+    if (start >= end) return 0;
+    final span = end - start;
+    if (span >= 32) return 0xFFFFFFFF;
+    return ((1 << span) - 1) << start;
+  }
+
+  void _recordLaneJudged(
+    int lane,
+    int width,
+    double judgedAtMs,
+    double noteTimeMs,
+  ) {
+    final span = DartJudgeSession.laneSpanMask16(lane, width);
+    for (int l = 0; l < 16; l++) {
+      if ((span & (1 << l)) != 0) {
+        _lastJudgedTimeByLane[l] = judgedAtMs;
+        _lastJudgedNoteTimeByLane[l] = noteTimeMs;
+      }
+    }
+  }
+
+  bool _isFastAttackProtectedLane({
+    required int lane,
+    required double t,
+    required double noteTimeMs,
+    required int prevAdjLaneMask16,
+    required int activeHoldNeighborMask16,
+  }) {
+    final bit = 1 << lane;
+    if ((bit & (prevAdjLaneMask16 | activeHoldNeighborMask16)) != 0) {
+      return true;
+    }
+    final lo = lane > 0 ? lane - 1 : 0;
+    final hi = lane < 15 ? lane + 1 : 15;
+    for (int adj = lo; adj <= hi; adj++) {
+      final elapsed = t - _lastJudgedTimeByLane[adj];
+      if (elapsed >= 0.0 &&
+          elapsed <= DartJudgeSession.postHitEarlyAttackLockoutMs &&
+          noteTimeMs > _lastJudgedNoteTimeByLane[adj] + 1.0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _laneHasActiveNonMineGroundNote({
+    required int lane,
+    required double t,
+    required bool allowFastAttackTap,
+    required int prevAdjLaneMask16,
+    required int activeHoldNeighborMask16,
+  }) {
+    final laneBit = 1 << lane;
+    for (final st in _longNotes) {
+      final note = st.note;
+      if (note.type == NoteType.airHold) continue;
+      if (st.headJudged && t >= note.timeMs && t < note.effectiveEndMs) {
+        final (curLane, curWidth) =
+            DartJudgeSession.sampleNoteLaneWidth(note, t);
+        if ((DartJudgeSession.laneRangeMask16(curLane, curWidth, expand: 1) &
+                laneBit) !=
+            0) {
+          return true;
+        }
+      } else if (!st.headJudged) {
+        final delta = t - note.timeMs;
+        final bound = note.isEx
+            ? math.max(timingConfig.aMs, timingConfig.exTapMs)
+            : timingConfig.aMs;
+        if (delta >= -bound &&
+            delta <= bound &&
+            (DartJudgeSession.laneSpanMask16(note.lane, note.width, expand: 1) &
+                    laneBit) !=
+                0) {
+          return true;
+        }
+      }
+    }
+    for (final n in _pointNotes) {
+      if (_completedNoteIds.contains(n.id) || n.isAirNote) continue;
+      final delta = t - n.timeMs;
+      if (delta < -timingConfig.aMs || delta > timingConfig.aMs) continue;
+      if ((DartJudgeSession.laneSpanMask16(n.lane, n.width, expand: 1) &
+              laneBit) ==
+          0) {
+        continue;
+      }
+      if (n.type == NoteType.tap && delta < -timingConfig.jMs) {
+        if (!allowFastAttackTap ||
+            _isFastAttackProtectedLane(
+              lane: lane,
+              t: t,
+              noteTimeMs: n.timeMs,
+              prevAdjLaneMask16: prevAdjLaneMask16,
+              activeHoldNeighborMask16: activeHoldNeighborMask16,
+            )) {
+          continue;
+        }
+      }
+      return true;
+    }
+    return false;
   }
 
   static int _popCount16(int mask) {
@@ -1293,6 +1419,9 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
         }
         fSt.resolved = true;
         _completedNoteIds.add(note.id);
+        if (kind != JudgeKind.miss) {
+          _recordLaneJudged(note.lane, note.width, t, note.timeMs);
+        }
         _recordReconciledJudge(
           kind: kind,
           deltaMs: reportedDelta,
@@ -1333,6 +1462,7 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
             );
             fSt.resolved = true;
             _completedNoteIds.add(note.id);
+            _recordLaneJudged(note.lane, note.width, t, note.timeMs);
             _recordReconciledJudge(
               kind: verdict.kind,
               deltaMs: verdict.deltaMs,
@@ -1362,6 +1492,7 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
             );
             fSt.resolved = true;
             _completedNoteIds.add(note.id);
+            _recordLaneJudged(note.lane, note.width, t, note.timeMs);
             _recordReconciledJudge(
               kind: verdict.kind,
               deltaMs: verdict.deltaMs,
@@ -1437,6 +1568,7 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
           }
           eSt.resolved = true;
           _completedNoteIds.add(note.id);
+          _recordLaneJudged(note.lane, note.width, t, note.timeMs);
           _recordReconciledJudge(
             kind: JudgeKind.justiceCritical,
             deltaMs: 0.0,
@@ -1470,8 +1602,9 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
     if (_disposed || _handle <= 0) return _lastSnapshot;
 
     final rawLaneMask16 = DartJudgeSession.sliderMask32ToLaneMask16(sliderMask32);
+    final prevRawLaneMask16 = _prevRawLaneMask16;
     final rawCellRisingMask32 = sliderMask32 & (~_prevRawSliderMask32);
-    int rawLaneRisingMask16 = rawLaneMask16 & (~_prevRawLaneMask16);
+    int rawLaneRisingMask16 = rawLaneMask16 & (~prevRawLaneMask16);
     for (int lane = 0; lane < 16; lane++) {
       if ((rawCellRisingMask32 & (3 << (lane * 2))) != 0) {
         rawLaneRisingMask16 |= (1 << lane);
@@ -1480,10 +1613,27 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
     _prevRawSliderMask32 = sliderMask32;
     _prevRawLaneMask16 = rawLaneMask16;
 
+    // Maintain suppression / cell-remap tracking while fingers stay held down
+    // without lifting, so masked inputs never become fake delayed rising edges.
+    _suppressedRawCells32 &= sliderMask32;
+    for (int lane = 0; lane < 16; lane++) {
+      if ((rawLaneMask16 & (1 << lane)) == 0) {
+        _remappedLaneCell32[lane] = 0;
+      }
+    }
+
     final mineDangerMask32 = _computeMineDangerMask32(nowMs);
     final pointConflictMask32 = _computeUpcomingPointNoteMask32(nowMs);
 
-    int effectiveSliderMask32 = sliderMask32;
+    int effectiveSliderMask32 = sliderMask32 & ~_suppressedRawCells32;
+    for (int lane = 0; lane < 16; lane++) {
+      final remapped = _remappedLaneCell32[lane];
+      final laneCellsMask = 3 << (lane * 2);
+      if (remapped != 0 && (effectiveSliderMask32 & laneCellsMask) != 0) {
+        effectiveSliderMask32 =
+            (effectiveSliderMask32 & ~laneCellsMask) | remapped;
+      }
+    }
     int effectiveAirMask6 = airMask6;
 
     // 0a. Isolate Flick lanes from native Rust `chuni_session_step` whenever
@@ -1520,6 +1670,255 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
           DartJudgeSession.cellSpanMask32(exNote.lane, exNote.width);
       if (!_hasNonManagedGroundOverlap(cellSpan32, nowMs)) {
         effectiveSliderMask32 &= ~cellSpan32;
+      }
+    }
+
+    // 0c. Enforce ALL 4 Authentic CHUNITHM Arcade Judge Protections on the
+    //     Dart wrapper side so BOTH precompiled native libs (`chuni_core.dll` /
+    //     `libchuni_core.so`) AND newly compiled Rust libs behave 100% identically!
+    final prevAdjLaneMask16 =
+        ((prevRawLaneMask16 << 1) | (prevRawLaneMask16 >> 1)) & 0xFFFF;
+    int activeHoldNeighborMask16 = 0;
+    for (final st in _longNotes) {
+      final note = st.note;
+      if (note.type == NoteType.airHold) continue;
+      if (st.headJudged && t >= note.timeMs && t < note.effectiveEndMs) {
+        final (curLane, curWidth) =
+            DartJudgeSession.sampleNoteLaneWidth(note, t);
+        activeHoldNeighborMask16 |=
+            DartJudgeSession.laneRangeMask16(curLane, curWidth, expand: 1);
+      }
+    }
+    int mineImmuneLaneMask16 = 0;
+    for (final tail in _holdSlideTails) {
+      if (t >= tail.endMs - 1.0 &&
+          t <= tail.endMs + DartJudgeSession.minePostHoldImmunityMs) {
+        mineImmuneLaneMask16 |= tail.exactLaneMask16;
+      }
+    }
+
+    if (rawLaneRisingMask16 != 0) {
+      for (int lane = 0; lane < 16; lane++) {
+        final laneBit = 1 << lane;
+        if ((rawLaneRisingMask16 & laneBit) == 0) continue;
+        final laneCellsMask = 3 << (lane * 2);
+        if ((effectiveSliderMask32 & laneCellsMask) == 0) continue;
+
+        // Protection 1: NO early FAST MISS on Tap/Hold/Slide in (-mMs, -aMs).
+        bool inEarlyMissBand = false;
+        for (final n in _pointNotes) {
+          if (_completedNoteIds.contains(n.id) || n.isAirNote) continue;
+          final delta = t - n.timeMs;
+          if (delta >= -(timingConfig.mMs + 20.0) &&
+              delta < -timingConfig.aMs &&
+              (DartJudgeSession.laneSpanMask16(n.lane, n.width, expand: 1) &
+                      laneBit) !=
+                  0) {
+            inEarlyMissBand = true;
+            break;
+          }
+        }
+        if (!inEarlyMissBand) {
+          for (final st in _longNotes) {
+            if (st.headJudged || st.note.type == NoteType.airHold) continue;
+            final n = st.note;
+            final delta = t - n.timeMs;
+            final bound = n.isEx
+                ? math.max(timingConfig.aMs, timingConfig.exTapMs)
+                : timingConfig.aMs;
+            if (delta >= -(timingConfig.mMs + 20.0) &&
+                delta < -bound &&
+                (DartJudgeSession.laneSpanMask16(n.lane, n.width, expand: 1) &
+                        laneBit) !=
+                    0) {
+              inEarlyMissBand = true;
+              break;
+            }
+          }
+        }
+        if (inEarlyMissBand &&
+            !_laneHasActiveNonMineGroundNote(
+              lane: lane,
+              t: t,
+              allowFastAttackTap: true,
+              prevAdjLaneMask16: prevAdjLaneMask16,
+              activeHoldNeighborMask16: activeHoldNeighborMask16,
+            )) {
+          _suppressedRawCells32 |= (sliderMask32 & laneCellsMask);
+          effectiveSliderMask32 &= ~laneCellsMask;
+          continue;
+        }
+
+        // Protection 2 (Layers 2A + 2B): Anti-Roll-In & 66.67ms Post-Hit
+        // Early-Attack Lockout suppressing FAST ATTACK on Red Tap.
+        bool protectedFastAttack = false;
+        for (final n in _pointNotes) {
+          if (_completedNoteIds.contains(n.id) || n.type != NoteType.tap) {
+            continue;
+          }
+          final delta = t - n.timeMs;
+          if (delta >= -timingConfig.aMs &&
+              delta < -timingConfig.jMs &&
+              (DartJudgeSession.laneSpanMask16(n.lane, n.width, expand: 1) &
+                      laneBit) !=
+                  0 &&
+              _isFastAttackProtectedLane(
+                lane: lane,
+                t: t,
+                noteTimeMs: n.timeMs,
+                prevAdjLaneMask16: prevAdjLaneMask16,
+                activeHoldNeighborMask16: activeHoldNeighborMask16,
+              )) {
+            protectedFastAttack = true;
+            break;
+          }
+        }
+        if (protectedFastAttack &&
+            !_laneHasActiveNonMineGroundNote(
+              lane: lane,
+              t: t,
+              allowFastAttackTap: false,
+              prevAdjLaneMask16: prevAdjLaneMask16,
+              activeHoldNeighborMask16: activeHoldNeighborMask16,
+            )) {
+          _suppressedRawCells32 |= (sliderMask32 & laneCellsMask);
+          effectiveSliderMask32 &= ~laneCellsMask;
+          continue;
+        }
+
+        // Protection 3: Exact-Lane Priority Over ±1 Neighbor Tolerance.
+        // If this rising lane matches an exact-lane unjudged note, remap any
+        // cell that collides with an earlier neighbor note's tol=1 mask to the
+        // non-colliding cell within the same exact lane so precompiled native
+        // Rust never lets an earlier neighbor steal an exact-lane tap!
+        ChartNote? exactCandidate;
+        for (final n in _pointNotes) {
+          if (_completedNoteIds.contains(n.id) || n.isAirNote) continue;
+          final delta = t - n.timeMs;
+          if (delta < -timingConfig.aMs || delta > timingConfig.aMs) continue;
+          if ((DartJudgeSession.laneSpanMask16(n.lane, n.width, expand: 0) &
+                  laneBit) ==
+              0) {
+            continue;
+          }
+          if (n.type == NoteType.tap &&
+              delta < -timingConfig.jMs &&
+              _isFastAttackProtectedLane(
+                lane: lane,
+                t: t,
+                noteTimeMs: n.timeMs,
+                prevAdjLaneMask16: prevAdjLaneMask16,
+                activeHoldNeighborMask16: activeHoldNeighborMask16,
+              )) {
+            continue;
+          }
+          if (exactCandidate == null || n.timeMs < exactCandidate.timeMs) {
+            exactCandidate = n;
+          }
+        }
+        for (final st in _longNotes) {
+          if (st.headJudged || st.note.type == NoteType.airHold) continue;
+          final n = st.note;
+          final delta = t - n.timeMs;
+          final bound = n.isEx
+              ? math.max(timingConfig.aMs, timingConfig.exTapMs)
+              : timingConfig.aMs;
+          if (delta < -bound || delta > bound) continue;
+          if ((DartJudgeSession.laneSpanMask16(n.lane, n.width, expand: 0) &
+                  laneBit) ==
+              0) {
+            continue;
+          }
+          if (exactCandidate == null || n.timeMs < exactCandidate.timeMs) {
+            exactCandidate = n;
+          }
+        }
+        if (exactCandidate != null) {
+          int earlierNeighborTolMask32 = 0;
+          for (final other in _pointNotes) {
+            if (other.id == exactCandidate.id ||
+                _completedNoteIds.contains(other.id) ||
+                other.isAirNote) {
+              continue;
+            }
+            if (other.timeMs >= exactCandidate.timeMs - 1.0) continue;
+            final delta = t - other.timeMs;
+            if (delta < -timingConfig.mMs || delta > timingConfig.mMs) continue;
+            if ((DartJudgeSession.laneSpanMask16(
+                        other.lane, other.width, expand: 0) &
+                    laneBit) !=
+                0) {
+              continue;
+            }
+            earlierNeighborTolMask32 |= _rustLaneMask32(
+              other.lane.toDouble(),
+              other.width.toDouble(),
+              1,
+            );
+          }
+          for (final st in _longNotes) {
+            final other = st.note;
+            if (st.headJudged ||
+                other.id == exactCandidate.id ||
+                other.type == NoteType.airHold) {
+              continue;
+            }
+            if (other.timeMs >= exactCandidate.timeMs - 1.0) continue;
+            final delta = t - other.timeMs;
+            if (delta < -timingConfig.mMs || delta > timingConfig.mMs) continue;
+            if ((DartJudgeSession.laneSpanMask16(
+                        other.lane, other.width, expand: 0) &
+                    laneBit) !=
+                0) {
+              continue;
+            }
+            earlierNeighborTolMask32 |= _rustLaneMask32(
+              other.lane.toDouble(),
+              other.width.toDouble(),
+              1,
+            );
+          }
+          final laneCells = effectiveSliderMask32 & laneCellsMask;
+          if ((laneCells & earlierNeighborTolMask32) != 0) {
+            final safeCells = (laneCellsMask & ~earlierNeighborTolMask32) &
+                ~_prevEffectiveSliderMask32;
+            if (safeCells != 0) {
+              effectiveSliderMask32 =
+                  (effectiveSliderMask32 & ~laneCellsMask) | safeCells;
+              _remappedLaneCell32[lane] = safeCells;
+            }
+          }
+        }
+      }
+    }
+
+    // Protection 4: Tight Damage/Mine active hit window [-16.67ms, +33.33ms]
+    // (exact lane only) + 50ms post-Hold/Slide release immunity!
+    final mineBeforeMs = math.min(timingConfig.mineBeforeMs, 16.667);
+    final mineAfterMs = math.min(timingConfig.mineAfterMs, 33.333);
+    for (final mine in _mineNotes) {
+      if (_completedNoteIds.contains(mine.id)) continue;
+      final delta = t - mine.timeMs;
+      final outsideTightWindow = (delta >= -150.0 && delta < -mineBeforeMs) ||
+          (delta > mineAfterMs && delta <= 150.0);
+      final insideTightWindow =
+          delta >= -mineBeforeMs && delta <= mineAfterMs;
+      if (!outsideTightWindow && !insideTightWindow) continue;
+      final startLane = mine.lane.clamp(0, 15);
+      final endLane = (mine.lane + mine.width).clamp(1, 16);
+      for (int l = startLane; l < endLane; l++) {
+        final shouldShield = outsideTightWindow ||
+            (insideTightWindow && (mineImmuneLaneMask16 & (1 << l)) != 0);
+        if (!shouldShield) continue;
+        if (!_laneHasActiveNonMineGroundNote(
+          lane: l,
+          t: t,
+          allowFastAttackTap: true,
+          prevAdjLaneMask16: prevAdjLaneMask16,
+          activeHoldNeighborMask16: activeHoldNeighborMask16,
+        )) {
+          effectiveSliderMask32 &= ~(3 << (l * 2));
+        }
       }
     }
 
@@ -1699,10 +2098,22 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
       if (!isAir &&
           kind != JudgeKind.miss &&
           parsedNote != null &&
-          parsedNote.type != NoteType.damage &&
-          !wasAlreadyHeadJudged) {
-        consumedGroundLanes16 |=
-            DartJudgeSession.laneSpanMask16(parsedNote.lane, parsedNote.width);
+          parsedNote.type != NoteType.damage) {
+        final judgedLane = (item['lane'] as num?)?.toInt() ?? parsedNote.lane;
+        final judgedWidth =
+            (item['width'] as num?)?.toInt() ?? parsedNote.width;
+        _recordLaneJudged(
+          judgedLane,
+          judgedWidth,
+          nowMs - timingConfig.judgeOffsetMs,
+          parsedNote.timeMs,
+        );
+        if (!wasAlreadyHeadJudged) {
+          consumedGroundLanes16 |= DartJudgeSession.laneSpanMask16(
+            parsedNote.lane,
+            parsedNote.width,
+          );
+        }
       }
 
       _recordReconciledJudge(

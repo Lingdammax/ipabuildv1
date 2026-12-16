@@ -4,6 +4,32 @@ use chuni_types::{
     JudgeWindowMs, NoteEvent, NoteKind, PathControlPoint, SessionResult, SessionStepOutput,
 };
 
+/// Authentic CHUNITHM arcade post-hit same/neighbor-lane early-Attack lockout (~4 frames @ 60fps).
+const POST_HIT_EARLY_ATTACK_LOCKOUT_MS: f64 = 66.67;
+/// Authentic CHUNITHM arcade Damage/Mine active hit window: [-16.67ms, +33.33ms] (-1f .. +2f).
+const MINE_EARLY_WINDOW_MS: f64 = 16.667;
+const MINE_LATE_WINDOW_MS: f64 = 33.333;
+/// Post-Hold/Slide tail release immunity window against Damage/Mine notes (50ms).
+const MINE_POST_HOLD_IMMUNITY_MS: f64 = 50.0;
+
+#[derive(Debug, Clone)]
+struct GroundLongSpan {
+    note_id: u32,
+    start_ms: f64,
+    end_ms: f64,
+    base_lane: f64,
+    base_width: f64,
+    path: Vec<PathControlPoint>,
+    tail_exact_mask32: u32,
+    head_judged: bool,
+}
+
+impl GroundLongSpan {
+    fn sample_lane_width(&self, time_ms: f64) -> (f64, f64) {
+        interpolate_path_slice(&self.path, self.base_lane, self.base_width, time_ms)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum JudgeUnitKind {
     TapHead,
@@ -74,9 +100,15 @@ pub struct JudgeSession {
 
     // Input state
     prev_slider_mask32: u32,
+    prev_lane_mask16: u16,
     prev_air_mask6: u8,
     has_stepped: bool,
     last_now_ms: f64,
+
+    // Authentic arcade judge protection state
+    last_judged_time_by_lane: [f64; 16],
+    last_judged_note_time_by_lane: [f64; 16],
+    hold_slide_spans: Vec<GroundLongSpan>,
 
     // Counters
     judged_count: u32,
@@ -107,6 +139,29 @@ impl JudgeSession {
                 .then_with(|| a.note_id.cmp(&b.note_id))
         });
 
+        let hold_slide_spans: Vec<GroundLongSpan> = chart
+            .notes
+            .iter()
+            .filter(|n| {
+                matches!(n.kind, NoteKind::Hold | NoteKind::Slide)
+                    && n.end_time_ms > n.time_ms + 0.5
+            })
+            .map(|n| {
+                let (tail_lane, tail_width) = interpolate_path(n, n.end_time_ms);
+                let tail_exact_mask32 = lane_mask32(tail_lane, tail_width.max(1.0), 0);
+                GroundLongSpan {
+                    note_id: n.id,
+                    start_ms: n.time_ms,
+                    end_ms: n.end_time_ms,
+                    base_lane: n.lane as f64,
+                    base_width: n.width.max(1) as f64,
+                    path: n.path.clone(),
+                    tail_exact_mask32,
+                    head_judged: false,
+                }
+            })
+            .collect();
+
         let total_notes = units.len() as u32;
         let total_weight_x100: u64 = units.iter().map(|u| u.weight_x100).sum();
         let gauge_mode = SkillGaugeMode::parse(&config.skill_gauge_mode);
@@ -120,9 +175,13 @@ impl JudgeSession {
             total_weight_x100,
             earned_score_x10000: 0,
             prev_slider_mask32: 0,
+            prev_lane_mask16: 0,
             prev_air_mask6: 0,
             has_stepped: false,
             last_now_ms: f64::NEG_INFINITY,
+            last_judged_time_by_lane: [f64::NEG_INFINITY; 16],
+            last_judged_note_time_by_lane: [f64::NEG_INFINITY; 16],
+            hold_slide_spans,
             judged_count: 0,
             justice_critical: 0,
             justice: 0,
@@ -169,14 +228,37 @@ impl JudgeSession {
         } else {
             0
         };
+        let prev_lane_mask16 = if self.has_stepped {
+            self.prev_lane_mask16
+        } else {
+            0
+        };
         let prev_air = if self.has_stepped {
             self.prev_air_mask6
         } else {
             0
         };
 
+        let current_lane_mask16 = slider_mask32_to_lane_mask16(slider_mask32);
+        let prev_adj_lane_mask16 = (prev_lane_mask16 << 1) | (prev_lane_mask16 >> 1);
         let rising_slider = slider_mask32 & !prev_slider;
         let changed_slider = slider_mask32 ^ prev_slider;
+
+        // Precompute active ground Hold/Slide neighbor edges (Protection 2A) and
+        // 50ms post-Hold/Slide tail release immunity mask for Mines (Protection 4).
+        let mut active_hold_neighbor_mask16: u16 = 0;
+        let mut mine_immune_mask32: u32 = 0;
+        for span in &self.hold_slide_spans {
+            if span.head_judged && eff_now_ms >= span.start_ms && eff_now_ms <= span.end_ms {
+                let (cur_lane, cur_width) = span.sample_lane_width(eff_now_ms);
+                active_hold_neighbor_mask16 |= lane_range_mask16(cur_lane, cur_width, 1);
+            }
+            if eff_now_ms >= span.end_ms - 1.0
+                && eff_now_ms <= span.end_ms + MINE_POST_HOLD_IMMUNITY_MS
+            {
+                mine_immune_mask32 |= span.tail_exact_mask32;
+            }
+        }
 
         let air_up_triggered = air_motion > 0
             || (air_motion == 0 && air6 != 0 && highest_air_layer(air6) > highest_air_layer(prev_air));
@@ -194,12 +276,13 @@ impl JudgeSession {
         // so a single press cannot double-hit consecutive notes on the same lane.
         let mut consumed_rising_by_lane: [(u32, f64); 32] = [(0, f64::NEG_INFINITY); 32];
         let mut consumed_rising_len: usize = 0;
+        let mut pass1_claimed_bits: u32 = 0;
 
         let mut air_up_consumed_time: Option<f64> = None;
         let mut air_down_consumed_time: Option<f64> = None;
         let mut air_action_consumed_time: Option<f64> = None;
 
-        // 1. Timeout auto-miss & passive mine avoidance first for notes strictly past their late miss bound.
+        // 1. Timeout auto-miss & passive mine avoidance first for notes strictly past their late bound.
         for idx in 0..self.units.len() {
             if self.units[idx].judged {
                 continue;
@@ -209,19 +292,110 @@ impl JudgeSession {
             let delta_ms = eff_now_ms - target_ms;
             let win = self.window_for(unit_kind);
 
-            if delta_ms > win.miss {
+            let late_timeout = if unit_kind == JudgeUnitKind::Mine {
+                win.miss.min(MINE_LATE_WINDOW_MS)
+            } else {
+                win.miss
+            };
+
+            if delta_ms > late_timeout {
                 if unit_kind == JudgeUnitKind::Mine {
-                    // Passed the mine window without touching it -> Justice Critical!
-                    let ev = self.commit_judgement(idx, JudgeGrade::JusticeCritical, 0.0);
+                    // Passed the tight mine window without touching it -> Justice Critical!
+                    let ev =
+                        self.commit_judgement(idx, JudgeGrade::JusticeCritical, 0.0, eff_now_ms);
                     events.push(ev);
                 } else {
-                    let ev = self.commit_judgement(idx, JudgeGrade::Miss, delta_ms);
+                    let ev = self.commit_judgement(idx, JudgeGrade::Miss, delta_ms, eff_now_ms);
                     events.push(ev);
                 }
             }
         }
 
-        // 2. Active judgement pass in chronological order (greedy earliest-unjudged matching).
+        // 2a. Pass 1 (Exact-Lane Priority, tol = 0): match candidate ground rising-edge notes
+        // whose EXACT lane span hits `rising_slider` before any `±1` neighbor fallback runs!
+        // Also enforces Protection 1 (no early FAST MISS in (-miss, -attack)) and
+        // Protection 2 (anti-roll-in / 66.67ms post-hit early-Attack lockout on Red Tap).
+        if rising_slider != 0 {
+            for idx in 0..self.units.len() {
+                if self.units[idx].judged {
+                    continue;
+                }
+                let unit_kind = self.units[idx].unit_kind;
+                if !matches!(
+                    unit_kind,
+                    JudgeUnitKind::TapHead
+                        | JudgeUnitKind::ExTapHead
+                        | JudgeUnitKind::HoldHead
+                        | JudgeUnitKind::SlideHead
+                        | JudgeUnitKind::ExSlideHead
+                ) {
+                    continue;
+                }
+
+                let target_ms = self.units[idx].target_ms;
+                let lane = self.units[idx].lane;
+                let width = self.units[idx].width;
+                let delta_ms = eff_now_ms - target_ms;
+                let win = self.window_for(unit_kind);
+
+                // Protection 1: NEVER consume a rising edge earlier than -attack (zero FAST MISS!).
+                // Only late timeout (> win.miss) emits MISS on Tap/Hold/Slide.
+                let hit_bound = match unit_kind {
+                    JudgeUnitKind::ExTapHead | JudgeUnitKind::ExSlideHead => {
+                        win.attack.max(win.justice_critical)
+                    }
+                    _ => win.attack,
+                };
+                if delta_ms < -hit_bound || delta_ms > hit_bound {
+                    continue;
+                }
+
+                let exact_mask = lane_mask32(lane, width, 0);
+                let available = available_rising_bits(
+                    rising_slider,
+                    exact_mask,
+                    target_ms,
+                    &consumed_rising_by_lane[..consumed_rising_len],
+                );
+                let mut hit_bits = available & exact_mask;
+                if hit_bits == 0 {
+                    continue;
+                }
+
+                // Protection 2: Anti-Roll-In (2A) + 66.67ms Post-Hit Early-Attack Lockout (2B)
+                // suppresses FAST ATTACK (delta_ms < -win.justice) on Red Tap.
+                if unit_kind == JudgeUnitKind::TapHead && delta_ms < -win.justice {
+                    hit_bits = self.filter_fast_attack_protected_bits(
+                        hit_bits,
+                        eff_now_ms,
+                        target_ms,
+                        prev_adj_lane_mask16,
+                        active_hold_neighbor_mask16,
+                    );
+                    if hit_bits == 0 {
+                        continue;
+                    }
+                }
+
+                let is_ex = matches!(
+                    unit_kind,
+                    JudgeUnitKind::ExTapHead | JudgeUnitKind::ExSlideHead
+                );
+                let grade = classify_delta(delta_ms, &win, is_ex);
+                pass1_claimed_bits |= hit_bits;
+                if consumed_rising_len < consumed_rising_by_lane.len() {
+                    consumed_rising_by_lane[consumed_rising_len] = (hit_bits, target_ms);
+                    consumed_rising_len += 1;
+                }
+                let ev = self.commit_judgement(idx, grade, delta_ms, eff_now_ms);
+                events.push(ev);
+            }
+        }
+
+        // 2b. Pass 2 (Neighbor-Tolerance Fallback + Sustain Ticks / Slide-Held / Flick / Mine / Air).
+        // Only unclaimed rising bits (`rising_slider & !pass1_claimed_bits`) may use `tol` fallback!
+        let pass2_rising = rising_slider & !pass1_claimed_bits;
+
         for idx in 0..self.units.len() {
             if self.units[idx].judged {
                 continue;
@@ -242,35 +416,55 @@ impl JudgeSession {
 
             match unit_kind {
                 JudgeUnitKind::TapHead | JudgeUnitKind::ExTapHead | JudgeUnitKind::HoldHead => {
+                    if tol == 0 || pass2_rising == 0 {
+                        continue;
+                    }
+                    let is_ex = unit_kind == JudgeUnitKind::ExTapHead;
+                    let hit_bound = if is_ex {
+                        win.attack.max(win.justice_critical)
+                    } else {
+                        win.attack
+                    };
+                    if delta_ms < -hit_bound || delta_ms > hit_bound {
+                        continue;
+                    }
                     let mask = lane_mask32(lane, width, tol);
                     let available = available_rising_bits(
-                        rising_slider,
+                        pass2_rising,
                         mask,
                         target_ms,
                         &consumed_rising_by_lane[..consumed_rising_len],
                     );
-                    if (available & mask) != 0 {
-                        let grade = classify_delta(delta_ms, &win, unit_kind == JudgeUnitKind::ExTapHead);
-                        let exact_mask = lane_mask32(lane, width, 0);
-                        let claimed = if (available & exact_mask) != 0 {
-                            available & exact_mask
-                        } else {
-                            available & mask
-                        };
-                        if consumed_rising_len < consumed_rising_by_lane.len() {
-                            consumed_rising_by_lane[consumed_rising_len] = (claimed, target_ms);
-                            consumed_rising_len += 1;
-                        }
-                        let ev = self.commit_judgement(idx, grade, delta_ms);
-                        events.push(ev);
+                    let mut hit_bits = available & mask;
+                    if hit_bits == 0 {
+                        continue;
                     }
+                    if unit_kind == JudgeUnitKind::TapHead && delta_ms < -win.justice {
+                        hit_bits = self.filter_fast_attack_protected_bits(
+                            hit_bits,
+                            eff_now_ms,
+                            target_ms,
+                            prev_adj_lane_mask16,
+                            active_hold_neighbor_mask16,
+                        );
+                        if hit_bits == 0 {
+                            continue;
+                        }
+                    }
+                    let grade = classify_delta(delta_ms, &win, is_ex);
+                    if consumed_rising_len < consumed_rising_by_lane.len() {
+                        consumed_rising_by_lane[consumed_rising_len] = (hit_bits, target_ms);
+                        consumed_rising_len += 1;
+                    }
+                    let ev = self.commit_judgement(idx, grade, delta_ms, eff_now_ms);
+                    events.push(ev);
                 }
                 JudgeUnitKind::FlickHead => {
                     let flick_tol = tol.max(1);
                     let mask = lane_mask32(lane, width, flick_tol);
                     let widen_mask = lane_mask32(lane, width, flick_tol + 2);
                     let available = available_rising_bits(
-                        rising_slider,
+                        pass2_rising,
                         mask,
                         target_ms,
                         &consumed_rising_by_lane[..consumed_rising_len],
@@ -282,17 +476,26 @@ impl JudgeSession {
                             consumed_rising_by_lane[consumed_rising_len] = (available & mask, target_ms);
                             consumed_rising_len += 1;
                         }
-                        let ev = self.commit_judgement(idx, grade, delta_ms);
+                        let ev = self.commit_judgement(idx, grade, delta_ms, eff_now_ms);
                         events.push(ev);
                     }
                 }
                 JudgeUnitKind::SlideHead | JudgeUnitKind::ExSlideHead => {
-                    // Slide head can be caught by pressing or continuously sliding across its lane.
+                    // Slide head can be caught by pressing (within [-attack, +attack]) or
+                    // continuously sliding across its lane at or after target_ms.
                     // ExSlide (`SXD`/`SXC`) promotes any non-Miss hit inside its window to JCR.
                     let is_ex = unit_kind == JudgeUnitKind::ExSlideHead;
+                    let hit_bound = if is_ex {
+                        win.attack.max(win.justice_critical)
+                    } else {
+                        win.attack
+                    };
+                    if delta_ms < -hit_bound || delta_ms > hit_bound {
+                        continue;
+                    }
                     let mask = lane_mask32(lane, width, tol);
                     let available = available_rising_bits(
-                        rising_slider,
+                        pass2_rising,
                         mask,
                         target_ms,
                         &consumed_rising_by_lane[..consumed_rising_len],
@@ -308,7 +511,7 @@ impl JudgeSession {
                             consumed_rising_by_lane[consumed_rising_len] = (available & mask, target_ms);
                             consumed_rising_len += 1;
                         }
-                        let ev = self.commit_judgement(idx, grade, delta_ms);
+                        let ev = self.commit_judgement(idx, grade, delta_ms, eff_now_ms);
                         events.push(ev);
                     }
                 }
@@ -323,16 +526,23 @@ impl JudgeSession {
                             } else {
                                 delta_ms
                             };
-                            let ev = self.commit_judgement(idx, grade, report_delta);
+                            let ev = self.commit_judgement(idx, grade, report_delta, eff_now_ms);
                             events.push(ev);
                         }
                     }
                 }
                 JudgeUnitKind::Mine => {
-                    // Mine uses exact lane range (no neighbor tolerance) to avoid unfair hits.
+                    // Protection 4: Authentic tight Damage/Mine active hit window [-16.67ms, +33.33ms],
+                    // exact lane only (tol = 0), plus 50ms post-Hold/Slide release immunity!
+                    let early_bound = win.miss.min(MINE_EARLY_WINDOW_MS);
+                    let late_bound = win.miss.min(MINE_LATE_WINDOW_MS);
                     let exact_mask = lane_mask32(lane, width, 0);
-                    if delta_ms.abs() <= win.miss && (slider_mask32 & exact_mask) != 0 {
-                        let ev = self.commit_judgement(idx, JudgeGrade::Miss, delta_ms);
+                    let effective_touched = (slider_mask32 & exact_mask) & !mine_immune_mask32;
+                    if delta_ms >= -early_bound
+                        && delta_ms <= late_bound
+                        && effective_touched != 0
+                    {
+                        let ev = self.commit_judgement(idx, JudgeGrade::Miss, delta_ms, eff_now_ms);
                         events.push(ev);
                     }
                 }
@@ -348,7 +558,7 @@ impl JudgeSession {
                     if can_use {
                         let grade = classify_delta(delta_ms, &win, false);
                         air_up_consumed_time = Some(target_ms);
-                        let ev = self.commit_judgement(idx, grade, delta_ms);
+                        let ev = self.commit_judgement(idx, grade, delta_ms, eff_now_ms);
                         events.push(ev);
                     }
                 }
@@ -360,7 +570,7 @@ impl JudgeSession {
                     if can_use {
                         let grade = classify_delta(delta_ms, &win, false);
                         air_down_consumed_time = Some(target_ms);
-                        let ev = self.commit_judgement(idx, grade, delta_ms);
+                        let ev = self.commit_judgement(idx, grade, delta_ms, eff_now_ms);
                         events.push(ev);
                     }
                 }
@@ -372,7 +582,7 @@ impl JudgeSession {
                         } else {
                             delta_ms
                         };
-                        let ev = self.commit_judgement(idx, grade, report_delta);
+                        let ev = self.commit_judgement(idx, grade, report_delta, eff_now_ms);
                         events.push(ev);
                     }
                 }
@@ -384,14 +594,15 @@ impl JudgeSession {
                     if can_use {
                         let grade = classify_delta(delta_ms, &win, false);
                         air_action_consumed_time = Some(target_ms);
-                        let ev = self.commit_judgement(idx, grade, delta_ms);
+                        let ev = self.commit_judgement(idx, grade, delta_ms, eff_now_ms);
                         events.push(ev);
                     }
                 }
                 JudgeUnitKind::AirCrush => {
                     if delta_ms >= 0.0 && air_present {
                         // Air-Crush awards JusticeCritical across its full active window.
-                        let ev = self.commit_judgement(idx, JudgeGrade::JusticeCritical, 0.0);
+                        let ev =
+                            self.commit_judgement(idx, JudgeGrade::JusticeCritical, 0.0, eff_now_ms);
                         events.push(ev);
                     }
                 }
@@ -399,6 +610,7 @@ impl JudgeSession {
         }
 
         self.prev_slider_mask32 = slider_mask32;
+        self.prev_lane_mask16 = current_lane_mask16;
         self.prev_air_mask6 = air6;
         self.has_stepped = true;
         self.last_now_ms = now_ms;
@@ -499,20 +711,106 @@ impl JudgeSession {
         }
     }
 
+    fn filter_fast_attack_protected_bits(
+        &self,
+        bits: u32,
+        eff_now_ms: f64,
+        note_target_ms: f64,
+        prev_adj_lane_mask16: u16,
+        active_hold_neighbor_mask16: u16,
+    ) -> u32 {
+        let mut allowed = 0u32;
+        for lane in 0..16usize {
+            let lane_cells = bits & (3u32 << (lane * 2));
+            if lane_cells == 0 {
+                continue;
+            }
+            let lane_bit = 1u16 << lane;
+            // Layer 2A: Lateral slide-in from adjacent held lane OR active Hold/Slide neighbor edge.
+            if (lane_bit & (prev_adj_lane_mask16 | active_hold_neighbor_mask16)) != 0 {
+                continue;
+            }
+            // Layer 2B: Post-hit same/neighbor-lane early-Attack lockout (66.67ms / 4 frames)
+            // for non-simultaneous notes (note_target_ms > last_judged_note_time + 1.0).
+            let lo = lane.saturating_sub(1);
+            let hi = (lane + 1).min(15);
+            let mut locked_out = false;
+            for adj in lo..=hi {
+                let last_t = self.last_judged_time_by_lane[adj];
+                let last_note_t = self.last_judged_note_time_by_lane[adj];
+                let elapsed = eff_now_ms - last_t;
+                if elapsed >= 0.0
+                    && elapsed <= POST_HIT_EARLY_ATTACK_LOCKOUT_MS
+                    && note_target_ms > last_note_t + 1.0
+                {
+                    locked_out = true;
+                    break;
+                }
+            }
+            if locked_out {
+                continue;
+            }
+            allowed |= lane_cells;
+        }
+        allowed
+    }
+
     fn commit_judgement(
         &mut self,
         idx: usize,
         grade: JudgeGrade,
         delta_ms: f64,
+        eff_now_ms: f64,
     ) -> JudgeEvent {
         let unit = &mut self.units[idx];
         unit.judged = true;
 
         let note_id = unit.note_id;
         let kind = unit.note_kind;
-        let lane = unit.lane.round() as i32;
-        let width = unit.width.round().max(1.0) as i32;
+        let unit_kind = unit.unit_kind;
+        let target_ms = unit.target_ms;
+        let raw_lane = unit.lane;
+        let raw_width = unit.width;
+        let lane = raw_lane.round() as i32;
+        let width = raw_width.round().max(1.0) as i32;
         let weight_x100 = unit.weight_x100 as u128;
+
+        // Track post-hit lane timestamps (Protection 2B) and active Hold/Slide heads (Protection 2A).
+        let is_ground_hit = grade != JudgeGrade::Miss
+            && matches!(
+                unit_kind,
+                JudgeUnitKind::TapHead
+                    | JudgeUnitKind::ExTapHead
+                    | JudgeUnitKind::FlickHead
+                    | JudgeUnitKind::HoldHead
+                    | JudgeUnitKind::HoldTick
+                    | JudgeUnitKind::SlideHead
+                    | JudgeUnitKind::ExSlideHead
+                    | JudgeUnitKind::SlideTick
+            );
+        if is_ground_hit {
+            let hit_lanes16 = lane_range_mask16(raw_lane, raw_width, 0);
+            for l in 0..16usize {
+                if (hit_lanes16 & (1u16 << l)) != 0 {
+                    self.last_judged_time_by_lane[l] = eff_now_ms;
+                    self.last_judged_note_time_by_lane[l] = target_ms;
+                }
+            }
+            if matches!(
+                unit_kind,
+                JudgeUnitKind::HoldHead
+                    | JudgeUnitKind::SlideHead
+                    | JudgeUnitKind::ExSlideHead
+                    | JudgeUnitKind::ExTapHead
+            ) {
+                for span in &mut self.hold_slide_spans {
+                    if span.note_id == note_id {
+                        span.head_judged = true;
+                        break;
+                    }
+                }
+            }
+        }
 
         let eps = 1e-6;
         let is_fast = delta_ms < -eps;
@@ -673,11 +971,37 @@ pub fn lane_mask32(lane: f64, width: f64, tol_half_units: i32) -> u32 {
     }
 }
 
-/// Interpolate `(lane, width)` along a Slide/Hold path at `time_ms`.
-pub fn interpolate_path(note: &NoteEvent, time_ms: f64) -> (f64, f64) {
-    let path: &[PathControlPoint] = &note.path;
+/// Map 32-bit `slider_mask32` into a 16-bit lane bitmask.
+fn slider_mask32_to_lane_mask16(slider_mask32: u32) -> u16 {
+    let mut lanes: u16 = 0;
+    for lane in 0..16 {
+        if (slider_mask32 & (3u32 << (lane * 2))) != 0 {
+            lanes |= 1u16 << lane;
+        }
+    }
+    lanes
+}
+
+/// Map fractional `[lane, lane + width)` expanded by `expand` full lanes into a 16-bit lane mask.
+fn lane_range_mask16(lane: f64, width: f64, expand: i32) -> u16 {
+    let start = (lane.floor() as i32 - expand).clamp(0, 15);
+    let end = ((lane + width.max(1.0)).ceil() as i32 + expand).clamp(1, 16);
+    let mut mask: u16 = 0;
+    for i in start..end {
+        mask |= 1u16 << i;
+    }
+    mask
+}
+
+/// Interpolate `(lane, width)` along a path slice at `time_ms`.
+fn interpolate_path_slice(
+    path: &[PathControlPoint],
+    base_lane: f64,
+    base_width: f64,
+    time_ms: f64,
+) -> (f64, f64) {
     if path.is_empty() {
-        return (note.lane as f64, note.width as f64);
+        return (base_lane, base_width);
     }
     if time_ms <= path[0].time_ms {
         return (path[0].lane, path[0].width);
@@ -701,6 +1025,11 @@ pub fn interpolate_path(note: &NoteEvent, time_ms: f64) -> (f64, f64) {
     let lane = p0.lane + (p1.lane - p0.lane) * u;
     let width = p0.width + (p1.width - p0.width) * u;
     (lane, width)
+}
+
+/// Interpolate `(lane, width)` along a Slide/Hold path at `time_ms`.
+pub fn interpolate_path(note: &NoteEvent, time_ms: f64) -> (f64, f64) {
+    interpolate_path_slice(&note.path, note.lane as f64, note.width as f64, time_ms)
 }
 
 fn classify_delta(delta_ms: f64, win: &JudgeWindowMs, always_jcr_on_hit: bool) -> JudgeGrade {

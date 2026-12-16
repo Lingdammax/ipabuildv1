@@ -7,8 +7,10 @@ set -euo pipefail
 # Builds static libraries (`libchuni_core.a`) for:
 #   - aarch64-apple-ios       (iOS physical devices, arm64)
 #   - aarch64-apple-ios-sim   (iOS Simulator on Apple Silicon, arm64)
-# and packages them with `ffi_contract.h` + `module.modulemap` into
-# `ChuniCore.xcframework` using `xcodebuild -create-xcframework`.
+# strips embedded LLVM bitcode sections (`__LLVM,__bitcode`) from prebuilt
+# rust-std / compiler_builtins Mach-O members for Xcode 16.x compatibility,
+# verifies all 17 C-ABI symbols via Apple `nm -gU`, and packages them with
+# `ffi_contract.h` + `module.modulemap` into `ChuniCore.xcframework`.
 #
 # Usage (on macOS with Xcode & Rust installed):
 #   ./scripts/build_ios_xcframework.sh [OUTPUT_DIR]
@@ -20,7 +22,6 @@ OUT_DIR="${1:-${SDK_ROOT}/dist/ios}"
 HEADER_SRC="${SDK_ROOT}/../contracts/ffi_contract.h"
 
 if [[ ! -f "${HEADER_SRC}" ]]; then
-  # Fallback if shipped alongside dist/contracts/ffi_contract.h
   if [[ -f "${SDK_ROOT}/contracts/ffi_contract.h" ]]; then
     HEADER_SRC="${SDK_ROOT}/contracts/ffi_contract.h"
   elif [[ -f "${SCRIPT_DIR}/../contracts/ffi_contract.h" ]]; then
@@ -45,12 +46,19 @@ IOS_SIM_TARGET="aarch64-apple-ios-sim"
 export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-13.0}"
 # CRITICAL (per specs/vfs_ffi_arch.md): Root Cargo.toml sets [profile.release] strip = "symbols".
 # Override strip=none for iOS staticlib archives (.a) so ld64 retains all 17 C-ABI symbols.
-# Note for Xcode Runner target: pass `-force_load <path>/libchuni_core.a` in OTHER_LDFLAGS so
-# DEAD_CODE_STRIPPING does not remove symbols looked up via Dart `DynamicLibrary.process()`.
 export CARGO_PROFILE_RELEASE_STRIP=none
 
-echo "==> Ensuring Rust iOS targets are installed..."
+echo "==> Ensuring Rust iOS targets & llvm-tools are installed..."
 rustup target add "${IOS_DEVICE_TARGET}" "${IOS_SIM_TARGET}"
+rustup component add llvm-tools || rustup component add llvm-tools-preview
+
+RUST_SYSROOT="$(rustc --print sysroot)"
+RUST_HOST="$(rustc -vV | awk '/^host:/ {print $2}')"
+LLVM_OBJCOPY="${RUST_SYSROOT}/lib/rustlib/${RUST_HOST}/bin/llvm-objcopy"
+if [[ ! -x "${LLVM_OBJCOPY}" ]]; then
+  echo "ERROR: Could not locate rust llvm-objcopy at ${LLVM_OBJCOPY}" >&2
+  exit 1
+fi
 
 echo "==> Building chuni-ffi staticlib for ${IOS_DEVICE_TARGET} (release)..."
 cargo rustc --manifest-path "${SDK_ROOT}/Cargo.toml" -p chuni-ffi --lib --crate-type staticlib --release --target "${IOS_DEVICE_TARGET}"
@@ -70,6 +78,12 @@ if [[ ! -f "${SIM_LIB}" ]]; then
   echo "ERROR: Missing simulator staticlib: ${SIM_LIB}" >&2
   exit 1
 fi
+
+echo "==> Stripping embedded __LLVM,__bitcode sections for Apple Xcode ld64/nm compatibility..."
+"${LLVM_OBJCOPY}" --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__asm "${DEVICE_LIB}"
+ranlib "${DEVICE_LIB}"
+"${LLVM_OBJCOPY}" --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__asm "${SIM_LIB}"
+ranlib "${SIM_LIB}"
 
 echo "==> Verifying 10-group C-ABI symbols in ${DEVICE_LIB}..."
 REQUIRED_SYMBOLS=(

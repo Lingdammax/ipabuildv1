@@ -1562,6 +1562,314 @@ CHR\t2\t96\t12\t4\tUP
       }
     });
 
+    test('Authentic CHUNITHM 4 Judge Protection rules (no early FAST MISS, anti-roll-in + 66.67ms post-hit lockout, exact-lane priority, tight Mine + 50ms post-Hold immunity) on Dart & ChartAwareNativeJudgeSession', () async {
+      int laneBit32(int lane) => 1 << (lane * 2);
+
+      Future<void> runAllFourProtectionSuites(
+        String label,
+        Future<ChuniJudgeSession> Function(CompiledChart chart) makeSession,
+      ) async {
+        // Protection 1: NO early FAST MISS on Tap / Hold in (-133.33ms, -100.0ms)
+        {
+          const chart = CompiledChart(
+            musicId: 941,
+            diffIdx: 3,
+            title: 'Protection 1 Early Miss',
+            artist: 'Tester',
+            constant: 13.5,
+            durationMs: 3000,
+            totalComboWeight: 3,
+            bpmEvents: [],
+            speedEvents: [],
+            notes: [
+              ChartNote(id: 1, type: NoteType.tap, lane: 4, width: 2, timeMs: 1000.0),
+              ChartNote(
+                id: 2,
+                type: NoteType.hold,
+                lane: 8,
+                width: 2,
+                timeMs: 2000.0,
+                endTimeMs: 2400.0,
+                tickTimesMs: [2400.0],
+              ),
+            ],
+          );
+          final s = await makeSession(chart);
+
+          // Tap hit at -115ms (885ms) -> IGNORED (zero FAST MISS!)
+          var snap = s.step(nowMs: 885.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents, isEmpty, reason: '$label P1 tap -115ms must be ignored');
+          expect(snap.miss, 0, reason: '$label P1 tap -115ms zero miss');
+          expect(snap.completedNoteIds.contains(1), isFalse);
+
+          // Keep holding at -90ms -> must NOT fire a delayed fake rising edge!
+          snap = s.step(nowMs: 910.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents, isEmpty, reason: '$label P1 held early tap must not fire delayed hit');
+
+          // Release, then tap at 0ms (1000ms) -> JC!
+          s.step(nowMs: 940.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.single.noteId, 1, reason: '$label P1 tap 0ms');
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label P1 tap 0ms JC');
+          expect(snap.miss, 0);
+
+          s.step(nowMs: 1100.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+
+          // Hold head hit at -115ms (1885ms) -> IGNORED (zero FAST MISS!)
+          snap = s.step(nowMs: 1885.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents, isEmpty, reason: '$label P1 hold -115ms must be ignored');
+          expect(snap.miss, 0);
+
+          // Release, then hit Hold head at 0ms (2000ms) -> JC!
+          s.step(nowMs: 1930.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 2000.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.single.noteId, 2, reason: '$label P1 hold 0ms');
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label P1 hold 0ms JC');
+          s.dispose();
+        }
+
+        // Protection 2A: Lateral slide-in from lane 4 -> lane 5 at -85ms on lane-5 Tap
+        // is IGNORED (no FAST ATTACK roll-in), then normal tap at 0ms awards JC!
+        {
+          const chart = CompiledChart(
+            musicId: 942,
+            diffIdx: 3,
+            title: 'Protection 2A Lateral Slide-In',
+            artist: 'Tester',
+            constant: 14.0,
+            durationMs: 2000,
+            totalComboWeight: 1,
+            bpmEvents: [],
+            speedEvents: [],
+            notes: [
+              ChartNote(id: 1, type: NoteType.tap, lane: 5, width: 1, timeMs: 1000.0),
+            ],
+          );
+          final s = await makeSession(chart);
+
+          // Hold lane 4 on previous frame
+          s.step(nowMs: 850.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          // Drag laterally onto lane 5 at t=915ms (-85ms, FAST ATTACK band)
+          var snap = s.step(
+            nowMs: 915.0,
+            sliderMask32: laneBit32(4) | laneBit32(5),
+            airMask6: 0,
+            airMotion: 0,
+          );
+          expect(snap.recentEvents, isEmpty, reason: '$label P2A lateral slide-in must ignore FAST ATTACK');
+          expect(snap.attack, 0);
+
+          // Lift and tap cleanly at 1000ms -> JC!
+          s.step(nowMs: 950.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.single.noteId, 1, reason: '$label P2A clean tap');
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label P2A clean tap JC');
+          expect(snap.attack, 0);
+          s.dispose();
+        }
+
+        // Protection 2B: Post-hit 66.67ms early-Attack lockout on same/neighbor lane
+        // After hitting lane-5 note at t=500ms, finger bounce at t=540ms (-85ms early
+        // for next lane-5 Tap at 625ms) does NOT trigger FAST ATTACK!
+        {
+          const chart = CompiledChart(
+            musicId: 943,
+            diffIdx: 3,
+            title: 'Protection 2B Post-Hit Lockout',
+            artist: 'Tester',
+            constant: 14.5,
+            durationMs: 1500,
+            totalComboWeight: 2,
+            bpmEvents: [],
+            speedEvents: [],
+            notes: [
+              ChartNote(id: 1, type: NoteType.tap, lane: 5, width: 1, timeMs: 500.0),
+              ChartNote(id: 2, type: NoteType.tap, lane: 5, width: 1, timeMs: 625.0),
+            ],
+          );
+          final s = await makeSession(chart);
+
+          // Hit note #1 at t=500ms -> JC
+          var snap = s.step(nowMs: 500.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.single.noteId, 1);
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
+
+          // Release at 520ms
+          s.step(nowMs: 520.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+
+          // Finger bounce at t=540ms (40ms <= 66.67ms after note #1, -85ms early for note #2)
+          snap = s.step(nowMs: 540.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents, isEmpty, reason: '$label P2B finger bounce must not trigger FAST ATTACK');
+          expect(snap.attack, 0);
+
+          // Release at 565ms, then tap cleanly at 625ms -> JC!
+          s.step(nowMs: 565.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 625.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.single.noteId, 2);
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label P2B note #2 JC');
+          expect(snap.attack, 0);
+          expect(snap.justiceCritical, 2);
+          s.dispose();
+        }
+
+        // Protection 2B chord check: Simultaneous chord (|dt| <= 1ms) MUST NOT be blocked!
+        {
+          const chart = CompiledChart(
+            musicId: 944,
+            diffIdx: 3,
+            title: 'Protection 2B Simultaneous Chord',
+            artist: 'Tester',
+            constant: 14.0,
+            durationMs: 1500,
+            totalComboWeight: 2,
+            bpmEvents: [],
+            speedEvents: [],
+            notes: [
+              ChartNote(id: 1, type: NoteType.tap, lane: 4, width: 1, timeMs: 1000.0),
+              ChartNote(id: 2, type: NoteType.tap, lane: 5, width: 1, timeMs: 1000.0),
+            ],
+          );
+          final s = await makeSession(chart);
+          final snap = s.step(
+            nowMs: 915.0,
+            sliderMask32: laneBit32(4) | laneBit32(5),
+            airMask6: 0,
+            airMotion: 0,
+          );
+          expect(snap.recentEvents.length, 2, reason: '$label P2B simultaneous chord must hit both notes');
+          s.dispose();
+        }
+
+        // Protection 3: Exact-lane tap on Lane 5 at t=1000ms hits Lane-5 note (t=1000ms)
+        // instead of being stolen by earlier Lane-4 note (t=960ms) via tol=1!
+        {
+          const chart = CompiledChart(
+            musicId: 945,
+            diffIdx: 3,
+            title: 'Protection 3 Exact-Lane Priority',
+            artist: 'Tester',
+            constant: 14.5,
+            durationMs: 2000,
+            totalComboWeight: 2,
+            bpmEvents: [],
+            speedEvents: [],
+            notes: [
+              ChartNote(id: 1, type: NoteType.tap, lane: 4, width: 1, timeMs: 960.0),
+              ChartNote(id: 2, type: NoteType.tap, lane: 5, width: 1, timeMs: 1000.0),
+            ],
+          );
+          final s = await makeSession(chart);
+
+          // Tap exact Lane 5 at t=1000ms -> MUST hit Note #2 (JC), NOT Note #1!
+          var snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.length, 1, reason: '$label P3 single hit');
+          expect(snap.recentEvents.single.noteId, 2, reason: '$label P3 exact Lane-5 note must win');
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label P3 exact Lane-5 JC');
+
+          // Keep holding Lane 5 on the next frame (1016ms) -> Note #1 STILL must not steal!
+          snap = s.step(nowMs: 1016.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents, isEmpty, reason: '$label P3 held Lane-5 must not leak to Lane-4');
+          s.dispose();
+        }
+
+        // Protection 4A: Tight Damage/Mine window [-16.67ms, +33.33ms]
+        // Touched at -100ms (900ms) and -25ms (975ms) -> NO MISS; touched at 0ms (1000ms) -> MISS!
+        {
+          const chart = CompiledChart(
+            musicId: 946,
+            diffIdx: 3,
+            title: 'Protection 4A Tight Mine',
+            artist: 'Tester',
+            constant: 13.0,
+            durationMs: 2000,
+            totalComboWeight: 1,
+            bpmEvents: [],
+            speedEvents: [],
+            notes: [
+              ChartNote(id: 1, type: NoteType.damage, lane: 4, width: 2, timeMs: 1000.0),
+            ],
+          );
+          final s = await makeSession(chart);
+
+          var snap = s.step(nowMs: 900.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.miss, 0, reason: '$label P4A -100ms must not trigger mine');
+          expect(snap.recentEvents, isEmpty);
+
+          snap = s.step(nowMs: 975.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.miss, 0, reason: '$label P4A -25ms outside -16.67ms must not trigger mine');
+          expect(snap.recentEvents, isEmpty);
+
+          snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.miss, 1, reason: '$label P4A 0ms must trigger mine MISS');
+          expect(snap.recentEvents.single.noteId, 1);
+          expect(snap.recentEvents.single.kind, JudgeKind.miss);
+          s.dispose();
+        }
+
+        // Protection 4B: 50ms Post-Hold release immunity against Mine on exact same lane
+        {
+          const chart = CompiledChart(
+            musicId: 947,
+            diffIdx: 3,
+            title: 'Protection 4B Post-Hold Mine Immunity',
+            artist: 'Tester',
+            constant: 14.0,
+            durationMs: 2000,
+            totalComboWeight: 2,
+            bpmEvents: [],
+            speedEvents: [],
+            notes: [
+              ChartNote(
+                id: 1,
+                type: NoteType.hold,
+                lane: 4,
+                width: 2,
+                timeMs: 500.0,
+                endTimeMs: 980.0,
+                tickTimesMs: [980.0],
+              ),
+              ChartNote(id: 2, type: NoteType.damage, lane: 4, width: 2, timeMs: 1000.0),
+            ],
+          );
+          final s = await makeSession(chart);
+
+          s.step(nowMs: 500.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          s.step(nowMs: 980.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          // Residual finger still down at t=1000ms (20ms <= 50ms after Hold end!) -> IMMUNE!
+          var snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.miss, 0, reason: '$label P4B mine must be immune within 50ms of Hold end');
+          // Release cleanly past mine window
+          snap = s.step(nowMs: 1050.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          expect(snap.miss, 0, reason: '$label P4B mine avoided safely');
+          s.dispose();
+        }
+      }
+
+      // 1) Pure DartJudgeSession
+      await runAllFourProtectionSuites(
+        'DartJudgeSession',
+        (chart) async => DartJudgeSession(chart: chart),
+      );
+
+      // 2) Live Native Rust chuni_core.dll via HybridChuniEngineBridge -> ChartAwareNativeJudgeSession
+      final dllExists = File(r'E:\ChuniPort\dist\win-x64\chuni_core.dll').existsSync();
+      if (Platform.isWindows && dllExists) {
+        final bridge = HybridChuniEngineBridge();
+        expect(bridge.isUsingNativeFfi, isTrue);
+
+        await runAllFourProtectionSuites(
+          'ChartAwareNativeJudgeSession(real chuni_core.dll)',
+          (chart) async {
+            final s = await bridge.createSession(chart);
+            expect(s, isA<ChartAwareNativeJudgeSession>());
+            return s;
+          },
+        );
+
+        bridge.dispose();
+      }
+    });
+
     test('AirUp/AirAction are not consumed 180ms early and same-frame Air impulses consume at most one non-simultaneous note', () {
       const chart = CompiledChart(
         musicId: 203,

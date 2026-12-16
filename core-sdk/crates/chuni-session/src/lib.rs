@@ -216,10 +216,17 @@ mod tests {
 
         sess.step(2200.0, 0, 0, 0);
 
-        // Note 3: 110ms FAST -> Miss (inside miss window > attack)
+        // Note 3: 110ms FAST -> Protection 1 ignores inputs in (-miss, -attack), zero FAST MISS!
         let o3 = sess.step(2890.0, lane_mask32(8.0, 4.0, 0), 0, 0);
-        assert_eq!(o3.events[0].grade, JudgeGrade::Miss);
-        assert_eq!(o3.combo, 0);
+        assert!(o3.events.is_empty());
+        assert_eq!(o3.combo, 2);
+
+        // Note 3 times out past 3133.333ms -> Miss
+        let o3_timeout = sess.step(3200.0, 0, 0, 0);
+        assert_eq!(o3_timeout.events.len(), 1);
+        assert_eq!(o3_timeout.events[0].note_id, 3);
+        assert_eq!(o3_timeout.events[0].grade, JudgeGrade::Miss);
+        assert_eq!(o3_timeout.combo, 0);
 
         // Note 4: untouched -> auto-miss past 4133.333ms
         let o4 = sess.step(4200.0, 0, 0, 0);
@@ -515,5 +522,198 @@ mod tests {
         assert!(out.is_finished);
         assert_eq!(out.gauge_value, 0.0);
         assert!(!out.is_cleared);
+    }
+
+    #[test]
+    fn protection1_no_early_fast_miss_on_tap_and_hold() {
+        let notes = vec![
+            make_note(1, NoteKind::Tap, 1000.0, 1000.0, 4, 2, vec![], vec![]),
+            make_note(
+                2,
+                NoteKind::Hold,
+                2000.0,
+                2500.0,
+                8,
+                2,
+                vec![2000.0, 2250.0, 2500.0],
+                vec![],
+            ),
+        ];
+        let chart = make_chart(13.0, 2700.0, notes);
+        let mut sess = JudgeSession::new(chart, JudgeConfig::default()).unwrap();
+
+        // Tap at -115ms (inside (-133.33, -100.0)) -> completely ignored!
+        let o1 = sess.step(885.0, lane_mask32(4.0, 1.0, 0), 0, 0);
+        assert!(o1.events.is_empty());
+        // Release, then tap at 0ms -> JusticeCritical!
+        sess.step(920.0, 0, 0, 0);
+        let o2 = sess.step(1000.0, lane_mask32(4.0, 1.0, 0), 0, 0);
+        assert_eq!(o2.events.len(), 1);
+        assert_eq!(o2.events[0].note_id, 1);
+        assert_eq!(o2.events[0].grade, JudgeGrade::JusticeCritical);
+
+        sess.step(1100.0, 0, 0, 0);
+
+        // Hold head tapped at -115ms -> completely ignored!
+        let o3 = sess.step(1885.0, lane_mask32(8.0, 1.0, 0), 0, 0);
+        assert!(o3.events.is_empty());
+        sess.step(1920.0, 0, 0, 0);
+        let o4 = sess.step(2000.0, lane_mask32(8.0, 1.0, 0), 0, 0);
+        assert_eq!(o4.events.len(), 1);
+        assert_eq!(o4.events[0].note_id, 2);
+        assert_eq!(o4.events[0].grade, JudgeGrade::JusticeCritical);
+    }
+
+    #[test]
+    fn protection2_anti_roll_in_and_post_hit_early_attack_lockout() {
+        // Layer 2A: Lateral slide-in from lane 4 -> lane 5 at -85ms does NOT trigger FAST ATTACK!
+        {
+            let notes = vec![make_note(
+                1,
+                NoteKind::Tap,
+                1000.0,
+                1000.0,
+                5,
+                1,
+                vec![],
+                vec![],
+            )];
+            let chart = make_chart(13.0, 1500.0, notes);
+            let mut sess = JudgeSession::new(chart, JudgeConfig::default()).unwrap();
+
+            // Hold lane 4 first
+            sess.step(850.0, 1u32 << (4 * 2), 0, 0);
+            // Slide laterally onto lane 5 at t=915ms (-85ms, FAST ATTACK band)
+            let o1 = sess.step(915.0, (1u32 << (4 * 2)) | (1u32 << (5 * 2)), 0, 0);
+            assert!(o1.events.is_empty(), "lateral slide-in must not trigger FAST ATTACK");
+            // Lift and tap cleanly at t=1000ms -> JC!
+            sess.step(950.0, 0, 0, 0);
+            let o2 = sess.step(1000.0, 1u32 << (5 * 2), 0, 0);
+            assert_eq!(o2.events.len(), 1);
+            assert_eq!(o2.events[0].grade, JudgeGrade::JusticeCritical);
+        }
+
+        // Layer 2B: Post-hit 66.67ms early-Attack lockout on same/neighbor lane
+        {
+            let notes = vec![
+                make_note(1, NoteKind::Tap, 500.0, 500.0, 5, 1, vec![], vec![]),
+                make_note(2, NoteKind::Tap, 625.0, 625.0, 5, 1, vec![], vec![]),
+            ];
+            let chart = make_chart(14.0, 1000.0, notes);
+            let mut sess = JudgeSession::new(chart, JudgeConfig::default()).unwrap();
+
+            // Hit note 1 at t=500ms -> JC
+            let o1 = sess.step(500.0, 1u32 << (5 * 2), 0, 0);
+            assert_eq!(o1.events.len(), 1);
+            assert_eq!(o1.events[0].grade, JudgeGrade::JusticeCritical);
+            // Release at 520ms
+            sess.step(520.0, 0, 0, 0);
+            // Finger bounce at t=540ms (40ms <= 66.67ms after note 1, -85ms early for note 2)
+            let o2 = sess.step(540.0, 1u32 << (5 * 2), 0, 0);
+            assert!(o2.events.is_empty(), "post-hit finger bounce must not trigger FAST ATTACK");
+            // Release at 560ms, then tap cleanly at 625ms -> JC!
+            sess.step(560.0, 0, 0, 0);
+            let o3 = sess.step(625.0, 1u32 << (5 * 2), 0, 0);
+            assert_eq!(o3.events.len(), 1);
+            assert_eq!(o3.events[0].note_id, 2);
+            assert_eq!(o3.events[0].grade, JudgeGrade::JusticeCritical);
+        }
+
+        // Simultaneous chord (|dt| <= 1ms) MUST NOT be blocked by Layer 2B even at -85ms!
+        {
+            let notes = vec![
+                make_note(1, NoteKind::Tap, 1000.0, 1000.0, 4, 1, vec![], vec![]),
+                make_note(2, NoteKind::Tap, 1000.0, 1000.0, 5, 1, vec![], vec![]),
+            ];
+            let chart = make_chart(14.0, 1500.0, notes);
+            let mut sess = JudgeSession::new(chart, JudgeConfig::default()).unwrap();
+
+            let o = sess.step(915.0, (1u32 << (4 * 2)) | (1u32 << (5 * 2)), 0, 0);
+            assert_eq!(o.events.len(), 2, "simultaneous chord must remain 100% responsive");
+        }
+    }
+
+    #[test]
+    fn protection3_exact_lane_priority_over_neighbor_tolerance() {
+        let notes = vec![
+            make_note(1, NoteKind::Tap, 960.0, 960.0, 4, 1, vec![], vec![]),
+            make_note(2, NoteKind::Tap, 1000.0, 1000.0, 5, 1, vec![], vec![]),
+        ];
+        let chart = make_chart(14.0, 1500.0, notes);
+        let cfg = JudgeConfig {
+            lane_tolerance_half_units: 1,
+            ..JudgeConfig::default()
+        };
+        let mut sess = JudgeSession::new(chart, cfg).unwrap();
+
+        // Tap exact Lane 5 (bit 10, which also falls inside Lane 4's tol=1 mask 7..11!) at t=1000ms.
+        // Pass 1 MUST award Note 2 (exact Lane 5, JC) instead of Note 1 (Lane 4, +40ms) stealing it!
+        let o = sess.step(1000.0, 1u32 << (5 * 2), 0, 0);
+        assert_eq!(o.events.len(), 1);
+        assert_eq!(o.events[0].note_id, 2);
+        assert_eq!(o.events[0].grade, JudgeGrade::JusticeCritical);
+    }
+
+    #[test]
+    fn protection4_tight_mine_window_and_post_hold_release_immunity() {
+        // Part A: Tight Mine window [-16.67ms, +33.33ms]
+        {
+            let notes = vec![make_note(
+                1,
+                NoteKind::Mine,
+                1000.0,
+                1000.0,
+                4,
+                2,
+                vec![],
+                vec![],
+            )];
+            let chart = make_chart(13.0, 1500.0, notes);
+            let mut sess = JudgeSession::new(chart, JudgeConfig::default()).unwrap();
+
+            // Touched at -100ms -> NO MISS
+            assert!(sess.step(900.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
+            // Touched at -25ms (outside -16.67ms!) -> NO MISS
+            assert!(sess.step(975.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
+            // Touched at 0ms (inside [-16.67, +33.33]) -> MISS!
+            let o = sess.step(1000.0, 1u32 << (4 * 2), 0, 0);
+            assert_eq!(o.events.len(), 1);
+            assert_eq!(o.events[0].note_id, 1);
+            assert_eq!(o.events[0].grade, JudgeGrade::Miss);
+        }
+
+        // Part B: 50ms post-Hold release immunity prevents unfair Mine blow-up
+        {
+            let notes = vec![
+                make_note(
+                    1,
+                    NoteKind::Hold,
+                    500.0,
+                    980.0,
+                    4,
+                    2,
+                    vec![500.0, 980.0],
+                    vec![],
+                ),
+                make_note(2, NoteKind::Mine, 1000.0, 1000.0, 4, 2, vec![], vec![]),
+            ];
+            let chart = make_chart(14.0, 1500.0, notes);
+            let mut sess = JudgeSession::new(chart, JudgeConfig::default()).unwrap();
+
+            sess.step(500.0, 1u32 << (4 * 2), 0, 0);
+            sess.step(980.0, 1u32 << (4 * 2), 0, 0);
+            // Residual finger still touching lane 4 at t=1000ms (20ms <= 50ms after Hold end!) -> IMMUNE!
+            let o_immune = sess.step(1000.0, 1u32 << (4 * 2), 0, 0);
+            assert!(
+                o_immune.events.iter().all(|e| e.note_id != 2),
+                "mine must not trigger during 50ms post-Hold release immunity"
+            );
+            // Release before mine late bound passes -> avoids mine safely (JC)!
+            let o_clear = sess.step(1050.0, 0, 0, 0);
+            assert!(o_clear
+                .events
+                .iter()
+                .any(|e| e.note_id == 2 && e.grade == JudgeGrade::JusticeCritical));
+        }
     }
 }
