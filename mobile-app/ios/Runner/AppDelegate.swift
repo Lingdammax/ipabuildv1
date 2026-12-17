@@ -6,6 +6,7 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var proMotionLink: CADisplayLink?
   private var iosAudioMixer: ChuniIosAudioMixer?
+  private var iosFilePicker: ChuniIosFilePicker?
 
   override func application(
     _ application: UIApplication,
@@ -37,6 +38,9 @@ import UIKit
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ChuniIosAudioMixer") {
       iosAudioMixer = ChuniIosAudioMixer.registerAndCreate(with: registrar)
+    }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "ChuniIosFilePicker") {
+      iosFilePicker = ChuniIosFilePicker.registerAndCreate(with: registrar)
     }
   }
 

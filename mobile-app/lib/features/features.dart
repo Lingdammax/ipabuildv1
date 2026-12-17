@@ -1,4 +1,5 @@
 export 'chupack_zip_reader.dart';
+export 'ios_file_picker.dart';
 export 'local_storage_service.dart';
 export 'network_profile_manager.dart';
 export 'network_center_screen.dart';

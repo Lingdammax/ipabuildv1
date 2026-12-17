@@ -125,11 +125,32 @@ class LocalStorageService extends ChangeNotifier {
     this.storageRootOverride,
     this.documentsDirOverride,
     this.inMemoryOnly = false,
+    this.isIosOverride,
   });
+
+  /// Sentinel readme dropped into iOS `Documents/` on first launch so iPadOS /
+  /// iOS Files app immediately surfaces `On My iPad -> ChuniMate`.
+  static const String iosFilesReadmeFileName = 'Put_Chupack_Here.txt';
+
+  static const String iosFilesReadmeContent =
+      'ChuniMate 曲库包目录 / ChuniMate Content Pack Folder\n'
+      '==================================================\n'
+      '\n'
+      '[中文]\n'
+      '将 .chupack 曲库包放到此目录（我的 iPad → ChuniMate），\n'
+      '重新打开 ChuniMate 即可自动零拷贝直挂全部曲目。\n'
+      '也可在游戏内 SYSTEM TEST MENU → 2. CONTENT PACK 中点击\n'
+      '「PICK .CHUPACK FROM iOS FILES」直接从文件 App 选取。\n'
+      '\n'
+      '[English]\n'
+      'Place your .chupack archive into this folder (On My iPad -> ChuniMate),\n'
+      'then relaunch ChuniMate to auto-mount all songs with zero-copy playback.\n'
+      'You can also pick a .chupack from the Files app inside SYSTEM TEST MENU -> 2. CONTENT PACK.\n';
 
   final Directory? storageRootOverride;
   final Directory? documentsDirOverride;
   final bool inMemoryOnly;
+  final bool? isIosOverride;
 
   Directory? _rootDir;
   String? _documentsDirPath;
@@ -253,9 +274,35 @@ class LocalStorageService extends ChangeNotifier {
     await Directory(defaultPacksDirectoryPath).create(recursive: true);
     await Directory(defaultExportsDirectoryPath).create(recursive: true);
 
+    final isIos = isIosOverride ?? (!kIsWeb && Platform.isIOS);
+    final docsPath = _documentsDirPath?.trim();
+    if (isIos && docsPath != null && docsPath.isNotEmpty) {
+      await _ensureIosFilesReadme(docsPath);
+    }
+
     await _loadAllFromDisk();
     _initialized = true;
     notifyListeners();
+  }
+
+  /// Ensures `Documents/Put_Chupack_Here.txt` exists on iOS so iPadOS/iOS Files
+  /// app exposes `On My iPad -> ChuniMate` immediately on first launch.
+  /// Never overwrites an existing file.
+  Future<void> _ensureIosFilesReadme(String docsPath) async {
+    try {
+      final docsDir = Directory(docsPath);
+      assertSafeWritablePath(docsDir.path);
+      if (!docsDir.existsSync()) {
+        await docsDir.create(recursive: true);
+      }
+      final readmeFile = File(p.join(docsDir.path, iosFilesReadmeFileName));
+      assertSafeWritablePath(readmeFile.path);
+      if (!readmeFile.existsSync()) {
+        await readmeFile.writeAsString(iosFilesReadmeContent, flush: true);
+      }
+    } catch (_) {
+      // Never block app boot if Documents is temporarily unavailable.
+    }
   }
 
   Future<Directory> _resolveWritableRoot() async {

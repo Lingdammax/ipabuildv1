@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -13,6 +14,7 @@ import '../../audio/sfx_synthesizer.dart';
 import '../../core_types/core_types.dart';
 import '../../input/air_input_controller.dart';
 import '../../input/wireless_controller_server.dart';
+import '../ios_file_picker.dart';
 import '../local_storage_service.dart';
 import '../network_profile_manager.dart';
 import '../pack_upgrade_manager.dart';
@@ -177,6 +179,8 @@ class ArcadeTestMenuScreen extends StatefulWidget {
     this.distDir = 'E:/ChuniPort/dist',
     this.releaseDir = 'E:/ChuniPort/RELEASE',
     this.mateRootOverride,
+    this.isIosOverride,
+    this.iosPickChupackOverride,
   });
 
   final LocalStorageService storage;
@@ -193,6 +197,8 @@ class ArcadeTestMenuScreen extends StatefulWidget {
   final String distDir;
   final String releaseDir;
   final String? mateRootOverride;
+  final bool? isIosOverride;
+  final Future<String?> Function()? iosPickChupackOverride;
 
   static const List<String> rootMenuLabels = <String>[
     'NETWORK / SEGATOOLS.INI',
@@ -234,6 +240,9 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
   List<String> _discoveredPacks = const <String>[];
   ChupackManifestSummary? _inspectedPack;
   bool _isInspectingPack = false;
+  bool _isPickingIosPack = false;
+
+  bool get _isIosPlatform => widget.isIosOverride ?? (!kIsWeb && Platform.isIOS);
 
   // Page 4: Audio & Judge calibration metronome
   final OffsetCalibrationAnalyzer _calAnalyzer =
@@ -969,6 +978,66 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
       _setStatus('VFS HOT-RELOADED: ${info.versionDisplay} (${info.totalSongs} SONGS)');
     } catch (e) {
       _setStatus('VFS RELOAD FAILED: $e', isError: true);
+    }
+  }
+
+  Future<void> _pickChupackFromIosFiles() async {
+    if (_isPickingIosPack) return;
+    final mgr = widget.packManager;
+    if (mgr == null) {
+      _setStatus('PACK UPGRADE MANAGER NOT ATTACHED', isError: true);
+      return;
+    }
+    setState(() => _isPickingIosPack = true);
+    _setStatus('OPENING iOS FILES PICKER (SELECT .CHUPACK)...');
+    try {
+      String? pickError;
+      final pickedPath = widget.iosPickChupackOverride != null
+          ? await widget.iosPickChupackOverride!()
+          : await IosChupackPicker.pickChupackToDocuments(
+              isIosOverride: widget.isIosOverride,
+              onError: (err) => pickError = err,
+            );
+      if (!mounted) return;
+      if (pickedPath == null || pickedPath.trim().isEmpty) {
+        if (pickError != null) {
+          _setStatus('iOS FILES PICK FAILED: $pickError', isError: true);
+        } else {
+          _setStatus('iOS FILES PICK CANCELLED');
+        }
+        return;
+      }
+
+      final resolvedPath = pickedPath.trim();
+      _chupackPathCtrl.text = resolvedPath;
+      _refreshDiscoveredPacks();
+      _setStatus('MOUNTING ${p.basename(resolvedPath)} (ZERO-COPY)...');
+
+      final diff = await mgr.mountChupackZeroCopy(
+        resolvedPath,
+        onStatus: (msg) => _setStatus(msg),
+      );
+      if (!mounted) return;
+      _refreshDiscoveredPacks();
+      if (diff.validationPassed) {
+        if (mgr.versionInfo != null) {
+          widget.onVfsReloaded?.call(mgr.versionInfo!);
+        }
+        _setStatus(
+          'ZERO-COPY MOUNT OK: ${p.basename(resolvedPath)} -> ${diff.afterVersion} (${diff.afterSongCount} SONGS)',
+        );
+      } else {
+        _setStatus(
+          'ZERO-COPY MOUNT REJECTED: ${diff.validationMessage}',
+          isError: true,
+        );
+      }
+    } catch (e) {
+      _setStatus('iOS PACK PICK / MOUNT ERROR: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _isPickingIosPack = false);
+      }
     }
   }
 
@@ -1921,6 +1990,38 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
               ),
             ),
         const ArcadeTestDivider(),
+        if (_isIosPlatform) ...[
+          _buildKeyValueRow(
+            'FILES APP',
+            'ON MY iPad -> ChuniMate',
+            ArcadeTestPalette.statusCyan,
+          ),
+          if (widget.storage.documentsDirectoryPath != null &&
+              widget.storage.documentsDirectoryPath!.trim().isNotEmpty)
+            _buildKeyValueRow(
+              'DOCUMENTS DIR',
+              widget.storage.documentsDirectoryPath!.trim(),
+              ArcadeTestPalette.textMuted,
+            ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ArcadeActionButton(
+                key: const Key('test_pack_ios_pick_btn'),
+                label: _isPickingIosPack
+                    ? 'PICKING / STAGING .CHUPACK...'
+                    : 'PICK .CHUPACK FROM iOS FILES',
+                color: ArcadeTestPalette.okGreen,
+                highlighted: true,
+                enabled: !_isPickingIosPack && !(mgr?.isBusy ?? false),
+                onTap: _pickChupackFromIosFiles,
+              ),
+            ],
+          ),
+          const ArcadeTestDivider(),
+        ],
         Text(
           'DISCOVERED .CHUPACK ARCHIVES (DIST / RELEASE / PACKDIR):',
           style: ArcadeTestTypography.style(
