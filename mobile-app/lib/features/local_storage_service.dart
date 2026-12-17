@@ -126,6 +126,8 @@ class LocalStorageService extends ChangeNotifier {
     this.documentsDirOverride,
     this.inMemoryOnly = false,
     this.isIosOverride,
+    this.isAndroidOverride,
+    this.androidExternalPacksDirOverride,
   });
 
   /// Sentinel readme dropped into iOS `Documents/` on first launch so iPadOS /
@@ -147,13 +149,38 @@ class LocalStorageService extends ChangeNotifier {
       'then relaunch ChuniMate to auto-mount all songs with zero-copy playback.\n'
       'You can also pick a .chupack from the Files app inside SYSTEM TEST MENU -> 2. CONTENT PACK.\n';
 
+  /// Visible external pack directory name under Android app-specific external
+  /// storage (`Android/data/com.chuniport.chuniport_mobile/files/ChuniMatePacks`).
+  static const String androidExternalPacksDirName = 'ChuniMatePacks';
+
+  /// Sentinel readme dropped into Android `ChuniMatePacks/` on first launch
+  /// so USB MTP and Android file managers immediately show where to drop packs.
+  static const String androidFilesReadmeFileName = 'Put_Chupack_Here.txt';
+
+  static const String androidFilesReadmeContent =
+      'ChuniMate 安卓曲库包目录 / ChuniMate Android Content Pack Folder\n'
+      '==============================================================\n'
+      '\n'
+      '[中文]\n'
+      '将 .chupack 曲库包放到此目录（Android/data/com.chuniport.chuniport_mobile/files/ChuniMatePacks），\n'
+      '或在 SYSTEM TEST MENU 里点击从系统文件选取 .chupack，\n'
+      '重开即自动零拷贝直挂全部曲目。\n'
+      '\n'
+      '[English]\n'
+      'Place your .chupack archive into this folder (Android/data/com.chuniport.chuniport_mobile/files/ChuniMatePacks),\n'
+      'or tap PICK .CHUPACK FROM ANDROID FILES inside SYSTEM TEST MENU -> 2. CONTENT PACK,\n'
+      'then relaunch ChuniMate to auto-mount all songs with zero-copy playback.\n';
+
   final Directory? storageRootOverride;
   final Directory? documentsDirOverride;
   final bool inMemoryOnly;
   final bool? isIosOverride;
+  final bool? isAndroidOverride;
+  final Directory? androidExternalPacksDirOverride;
 
   Directory? _rootDir;
   String? _documentsDirPath;
+  String? _androidExternalPacksDirPath;
   bool _initialized = false;
 
   GameplaySettings _settings = const GameplaySettings();
@@ -192,6 +219,12 @@ class LocalStorageService extends ChangeNotifier {
   /// when unavailable or running in-memory.
   String? get documentsDirectoryPath =>
       documentsDirOverride?.path ?? _documentsDirPath;
+
+  /// Visible Android external pack directory path
+  /// (`Android/data/com.chuniport.chuniport_mobile/files/ChuniMatePacks`),
+  /// or `null` when unavailable or running in-memory.
+  String? get androidExternalPacksDirPath =>
+      androidExternalPacksDirOverride?.path ?? _androidExternalPacksDirPath;
 
   GameplaySettings get settings => _settings;
   SegatoolsConfig get segatoolsConfig => _segatoolsConfig;
@@ -280,6 +313,30 @@ class LocalStorageService extends ChangeNotifier {
       await _ensureIosFilesReadme(docsPath);
     }
 
+    final isAndroid = isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+    if (isAndroid) {
+      String? androidPacksPath;
+      if (androidExternalPacksDirOverride != null) {
+        androidPacksPath = androidExternalPacksDirOverride!.path;
+      } else {
+        try {
+          final extDir = await getExternalStorageDirectory();
+          if (extDir != null && extDir.path.trim().isNotEmpty) {
+            androidPacksPath = p.join(extDir.path, androidExternalPacksDirName);
+          }
+        } catch (_) {}
+        if ((androidPacksPath == null || androidPacksPath.trim().isEmpty) &&
+            docsPath != null &&
+            docsPath.isNotEmpty) {
+          androidPacksPath = p.join(docsPath, androidExternalPacksDirName);
+        }
+      }
+      if (androidPacksPath != null && androidPacksPath.trim().isNotEmpty) {
+        _androidExternalPacksDirPath = androidPacksPath;
+        await _ensureAndroidFilesReadme(androidPacksPath);
+      }
+    }
+
     await _loadAllFromDisk();
     _initialized = true;
     notifyListeners();
@@ -302,6 +359,26 @@ class LocalStorageService extends ChangeNotifier {
       }
     } catch (_) {
       // Never block app boot if Documents is temporarily unavailable.
+    }
+  }
+
+  /// Ensures `ChuniMatePacks/Put_Chupack_Here.txt` exists on Android so USB MTP
+  /// and Android file managers surface the drop folder immediately on first
+  /// launch. Never overwrites an existing file.
+  Future<void> _ensureAndroidFilesReadme(String packsPath) async {
+    try {
+      final packsDir = Directory(packsPath);
+      assertSafeWritablePath(packsDir.path);
+      if (!packsDir.existsSync()) {
+        await packsDir.create(recursive: true);
+      }
+      final readmeFile = File(p.join(packsDir.path, androidFilesReadmeFileName));
+      assertSafeWritablePath(readmeFile.path);
+      if (!readmeFile.existsSync()) {
+        await readmeFile.writeAsString(androidFilesReadmeContent, flush: true);
+      }
+    } catch (_) {
+      // Never block app boot if external storage is temporarily unavailable.
     }
   }
 

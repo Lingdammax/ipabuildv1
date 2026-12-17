@@ -216,7 +216,10 @@ class ZeroGcQuadBatch {
       colors: Int32List.sublistView(_colors, 0, _quadCount * 4),
       indices: Uint16List.sublistView(_indices, 0, _quadCount * 6),
     );
-    canvas.drawVertices(vertices, BlendMode.srcOver, paint);
+    // Use BlendMode.dst so when `paint.shader == null`, both Skia and iOS
+    // Impeller Metal output `vertices.colors` directly (BlendMode.srcOver
+    // composites default black `paint.color` over vertex colors on Impeller!).
+    canvas.drawVertices(vertices, BlendMode.dst, paint);
     _quadCount = 0;
     _needsSort = false;
   }
@@ -2526,7 +2529,7 @@ class Highway3DPainter extends CustomPainter {
       argb: railArgb,
     );
 
-    // Hold End cap (`ntt_holdend_<WW>.svo`)
+    // Hold End cap (`ntt_holdend_<WW>.svo`, or crisp metallic fallback if SVO absent)
     if (proj.isZVisible(zTail)) {
       final tailTex = atlas.resolveNoteTexture('holdend', note.width) ??
           atlas.resolveNoteTexture('hold', note.width);
@@ -2545,6 +2548,17 @@ class Highway3DPainter extends CustomPainter {
             normalArgb: 0xFFFFFFFF,
             activeArgb: 0xFFFFFFFF,
           ),
+        );
+      } else {
+        _paintFallbackGroundNoteCapsule(
+          canvas,
+          proj,
+          family: 'holdend',
+          lane: note.lane.toDouble(),
+          width: note.width.toDouble(),
+          zNorm: zTail,
+          depthScale: 0.78,
+          alpha: isDimmed ? 0.60 : 1.0,
         );
       }
     }
@@ -2711,8 +2725,8 @@ class Highway3DPainter extends CustomPainter {
           canvas.drawPath(path, scratch.fillPaint);
         }
 
-        // Smooth electric cyan center guide spine (`chu_notes_slide_line_v10.dds`)
-        // in ONE continuous zero-seam triangle strip (`TileMode.clamp`, zero tiling).
+        // Smooth electric cyan center guide spine (`chu_notes_slide_line_v10.dds`,
+        // or crisp vector spine fallback when DDS is absent).
         if (spineImg != null) {
           _drawTexturedRibbonStrip(
             canvas,
@@ -2728,6 +2742,23 @@ class Highway3DPainter extends CustomPainter {
             argb: spineArgb,
             blendMode: BlendMode.plus,
           );
+        } else {
+          final spinePath = scratch.scratchPath..reset();
+          spinePath.moveTo(
+            (sliceXL[0] + sliceXR[0]) * 0.5,
+            (sliceYL[0] + sliceYR[0]) * 0.5,
+          );
+          for (int i = 1; i < sliceCount; i++) {
+            spinePath.lineTo(
+              (sliceXL[i] + sliceXR[i]) * 0.5,
+              (sliceYL[i] + sliceYR[i]) * 0.5,
+            );
+          }
+          scratch.strokePaint
+            ..blendMode = BlendMode.srcOver
+            ..color = Color(spineArgb)
+            ..strokeWidth = 2.2;
+          canvas.drawPath(spinePath, scratch.strokePaint);
         }
 
         // Crisp continuous arcade side rails.
@@ -2941,6 +2972,17 @@ class Highway3DPainter extends CustomPainter {
               activeArgb: 0xFFFFFFFF,
             ),
           );
+        } else {
+          _paintFallbackGroundNoteCapsule(
+            canvas,
+            proj,
+            family: 'slideend',
+            lane: endPt.lane,
+            width: endPt.width,
+            zNorm: zEnd,
+            depthScale: 0.85,
+            alpha: isDimmed ? 0.60 : 1.0,
+          );
         }
       }
     }
@@ -3063,27 +3105,42 @@ class Highway3DPainter extends CustomPainter {
     final family = NoteTextureAtlas.groundFamilyFor(note);
     final sample = atlas.resolveNoteTexture(family, drawWidth.round()) ??
         atlas.resolveNoteTexture('tap', drawWidth.round());
-    if (sample == null) return;
 
-    // 1. Primary pre-lit 3D metallic capsule from `ntt_<family>_<WW>.svo`
+    // 1. Primary pre-lit 3D metallic capsule from `ntt_<family>_<WW>.svo`, OR
+    //    crisp 3D perspective metallic vector fallback when SVO is absent.
+    //    NEVER silently drop ground notes when SVOs are missing!
     // Keep AirHold ground base (`ahtap`) translucent so it never obscures parent
     // or incoming ground Tap/ExTap/Hold/Slide capsules at the judge line.
-    final int capsuleArgb = note.type == NoteType.airHold
-        ? _argbWithAlpha(
-            0x00FFFFFF,
-            isActive ? 0.42 : (note.omitHeadJudge ? 0.46 : 0.62),
-          )
-        : 0xFFFFFFFF;
-    _paintPerspectiveNoteQuad(
-      canvas,
-      proj,
-      sample: sample,
-      lane: drawLane,
-      width: drawWidth,
-      zNorm: z,
-      depthScale: (family == 'extap') ? 1.12 : 1.0,
-      argb: capsuleArgb,
-    );
+    final double capsuleAlpha = note.type == NoteType.airHold
+        ? (isActive ? 0.42 : (note.omitHeadJudge ? 0.46 : 0.62))
+        : 1.0;
+    final double depthScale = (family == 'extap') ? 1.12 : 1.0;
+    if (sample != null) {
+      final int capsuleArgb = note.type == NoteType.airHold
+          ? _argbWithAlpha(0x00FFFFFF, capsuleAlpha)
+          : 0xFFFFFFFF;
+      _paintPerspectiveNoteQuad(
+        canvas,
+        proj,
+        sample: sample,
+        lane: drawLane,
+        width: drawWidth,
+        zNorm: z,
+        depthScale: depthScale,
+        argb: capsuleArgb,
+      );
+    } else {
+      _paintFallbackGroundNoteCapsule(
+        canvas,
+        proj,
+        family: family,
+        lane: drawLane,
+        width: drawWidth,
+        zNorm: z,
+        depthScale: depthScale,
+        alpha: capsuleAlpha,
+      );
+    }
 
     // 2. ExTap mandatory golden shimmer sweep (`chu_notes_chara_effect_v110.dds`)
     if (family == 'extap') {
@@ -3131,18 +3188,19 @@ class Highway3DPainter extends CustomPainter {
       scratch.fillPaint.blendMode = BlendMode.srcOver;
     }
 
-    // 3. Flick directional cyan-white chevron (`chu_ef_flick_arrow.dds`)
+    // 3. Flick directional cyan-white chevron (`chu_ef_flick_arrow.dds`, or crisp
+    //    vector chevron fallback when AFB is absent)
     if (family == 'flick') {
       final arrowImg = atlas.flickArrow;
+      final osc = 0.18 * math.sin(_timeSec * 2.0 * math.pi * 4.5);
+      final cx = drawLane + drawWidth * 0.5 + osc;
+      final worldZ = HighwayProjection.normToWorldZ(z);
+      final pCenter = proj.projectWorld3D(
+        HighwayProjection.laneToWorldX(cx),
+        0.07,
+        worldZ,
+      );
       if (arrowImg != null) {
-        final osc = 0.18 * math.sin(_timeSec * 2.0 * math.pi * 4.5);
-        final cx = drawLane + drawWidth * 0.5 + osc;
-        final worldZ = HighwayProjection.normToWorldZ(z);
-        final pCenter = proj.projectWorld3D(
-          HighwayProjection.laneToWorldX(cx),
-          0.07,
-          worldZ,
-        );
         final h = math.max(14.0, 42.0 * pCenter.scale);
         final w = h *
             (AuthenticStageSpriteSpecs.flickArrowCrop.width /
@@ -3157,6 +3215,19 @@ class Highway3DPainter extends CustomPainter {
           Rect.fromCenter(center: pCenter.offset, width: w, height: h),
           scratch.texturePaint,
         );
+      } else {
+        final halfW = math.max(6.0, 14.0 * pCenter.scale);
+        final halfH = math.max(4.0, 9.0 * pCenter.scale);
+        final chev = scratch.scratchPath
+          ..reset()
+          ..moveTo(pCenter.x - halfW, pCenter.y + halfH * 0.35)
+          ..lineTo(pCenter.x, pCenter.y - halfH)
+          ..lineTo(pCenter.x + halfW, pCenter.y + halfH * 0.35);
+        scratch.strokePaint
+          ..blendMode = BlendMode.srcOver
+          ..color = const Color(0xF0E8FFFF)
+          ..strokeWidth = math.max(1.8, 2.8 * pCenter.scale);
+        canvas.drawPath(chev, scratch.strokePaint);
       }
     }
 
@@ -3211,7 +3282,192 @@ class Highway3DPainter extends CustomPainter {
           blendMode: BlendMode.plus,
         );
       }
+      if (biri04 == null && biriEf == null) {
+        // Crisp electric cyan hazard lightning zigzag fallback across mine capsule
+        final pL = proj.projectGround(drawLane + 0.1, z);
+        final pR = proj.projectGround(drawLane + drawWidth - 0.1, z);
+        final amp = math.max(2.5, 5.0 * pL.scale);
+        final zig = scratch.scratchPath..reset();
+        const segs = 4;
+        for (int s = 0; s <= segs; s++) {
+          final t = s / segs;
+          final x = pL.x + (pR.x - pL.x) * t;
+          final y = pL.y + ((s & 1) == 0 ? -amp : amp);
+          if (s == 0) {
+            zig.moveTo(x, y);
+          } else {
+            zig.lineTo(x, y);
+          }
+        }
+        scratch.strokePaint
+          ..blendMode = BlendMode.srcOver
+          ..color = const Color(0xE07CE8FF)
+          ..strokeWidth = math.max(1.2, 1.8 * pL.scale);
+        canvas.drawPath(zig, scratch.strokePaint);
+      }
     }
+  }
+
+  /// Renders a crisp 3D perspective metallic ground note capsule using
+  /// `Canvas.drawPath` + `LinearGradient` + specular highlight + rim stroke
+  /// when the corresponding `.svo` texture is missing.
+  ///
+  /// Uses path fills & strokes only (never `drawVertices` with null shader), so
+  /// visuals are 100% vivid and identical across Skia and iOS Impeller Metal.
+  void _paintFallbackGroundNoteCapsule(
+    Canvas canvas,
+    HighwayProjection proj, {
+    required String family,
+    required double lane,
+    required double width,
+    required double zNorm,
+    double depthScale = 1.0,
+    double alpha = 1.0,
+  }) {
+    final a = alpha.clamp(0.0, 1.0);
+    if (a <= 0.01) return;
+
+    final worldZ = HighwayProjection.normToWorldZ(zNorm);
+    final totalDeltaZ = 0.56 * depthScale;
+    final zBackWorld =
+        math.min(HighwayProjection.zFar, worldZ + totalDeltaZ * 0.433);
+    final zFrontWorld =
+        math.max(HighwayProjection.zBot, worldZ - totalDeltaZ * 0.567);
+
+    final zBack = zBackWorld / HighwayProjection.zFar;
+    final zFront = zFrontWorld / HighwayProjection.zFar;
+
+    final tl = proj.projectGround(lane, zBack);
+    final tr = proj.projectGround(lane + width, zBack);
+    final br = proj.projectGround(lane + width, zFront);
+    final bl = proj.projectGround(lane, zFront);
+
+    final minHalfH = math.max(5.5, 16.5 * proj.scaleAtZ(zNorm)) * depthScale;
+    final curSpan = (bl.y - tl.y).abs();
+    double topY = tl.y;
+    double botY = bl.y;
+    if (curSpan < minHalfH * 2.0) {
+      final midY = proj.screenYAtZ(zNorm);
+      topY = midY - minHalfH * 0.86;
+      botY = midY + minHalfH * 1.14;
+    }
+
+    final (Color topC, Color midC, Color botC, Color coreC, Color borderC) =
+        switch (family) {
+      'extap' => (
+          const Color(0xFFFFF8B0),
+          const Color(0xFFFFD600),
+          const Color(0xFFFF8F00),
+          const Color(0xFFFFFFFF),
+          const Color(0xFFFFFDE7),
+        ),
+      'flick' => (
+          const Color(0xFF9CF6FF),
+          const Color(0xFF00B8FF),
+          const Color(0xFF0056B8),
+          const Color(0xFFE8FFFF),
+          const Color(0xFFD0FAFF),
+        ),
+      'hold' || 'holdend' => (
+          const Color(0xFFFFEA8A),
+          const Color(0xFFFFB300),
+          const Color(0xFFC66900),
+          const Color(0xFFFFFDE7),
+          const Color(0xFFFFF3B0),
+        ),
+      'slide' || 'slideend' => (
+          const Color(0xFF8CEEFF),
+          const Color(0xFF00A8FF),
+          const Color(0xFF004C99),
+          const Color(0xFFE0F7FF),
+          const Color(0xFFB8F0FF),
+        ),
+      'dmg' => (
+          const Color(0xFF8E2464),
+          const Color(0xFF4A0E38),
+          const Color(0xFF21061D),
+          const Color(0xFFE040FB),
+          const Color(0xFFFF4081),
+        ),
+      'ahtap' => (
+          const Color(0xFFB8FF88),
+          const Color(0xFF39E64D),
+          const Color(0xFF197A28),
+          const Color(0xFFE8FFD8),
+          const Color(0xFFC8FFA0),
+        ),
+      _ => (
+          // Authentic CHUNITHM crimson-red Tap capsule
+          const Color(0xFFFF6B82),
+          const Color(0xFFFF1744),
+          const Color(0xFFB5002A),
+          const Color(0xFFFFF0F4),
+          const Color(0xFFFFE4EA),
+        ),
+    };
+
+    // 1. Primary 3D perspective metallic body
+    final bodyPath = scratch.scratchPath
+      ..reset()
+      ..moveTo(tl.x, topY)
+      ..lineTo(tr.x, topY)
+      ..lineTo(br.x, botY)
+      ..lineTo(bl.x, botY)
+      ..close();
+
+    final boundsLeft = math.min(tl.x, bl.x);
+    final boundsRight = math.max(tr.x, br.x);
+    final bounds = Rect.fromLTRB(boundsLeft, topY, boundsRight, botY);
+    scratch.fillPaint
+      ..blendMode = BlendMode.srcOver
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        stops: const <double>[0.0, 0.45, 1.0],
+        colors: <Color>[
+          topC.withValues(alpha: a),
+          midC.withValues(alpha: a),
+          botC.withValues(alpha: a),
+        ],
+      ).createShader(bounds);
+    canvas.drawPath(bodyPath, scratch.fillPaint);
+
+    // 2. Specular metallic white core band across the strike line (`y = 0.28..0.56`)
+    final coreTopY = topY + (botY - topY) * 0.28;
+    final coreBotY = topY + (botY - topY) * 0.56;
+    final tTop = 0.28;
+    final tBot = 0.56;
+    final cTLX = tl.x + (bl.x - tl.x) * tTop;
+    final cTRX = tr.x + (br.x - tr.x) * tTop;
+    final cBLX = tl.x + (bl.x - tl.x) * tBot;
+    final cBRX = tr.x + (br.x - tr.x) * tBot;
+    final insetTop = (cTRX - cTLX) * 0.05;
+    final insetBot = (cBRX - cBLX) * 0.05;
+    final corePath = scratch.scratchPath
+      ..reset()
+      ..moveTo(cTLX + insetTop, coreTopY)
+      ..lineTo(cTRX - insetTop, coreTopY)
+      ..lineTo(cBRX - insetBot, coreBotY)
+      ..lineTo(cBLX + insetBot, coreBotY)
+      ..close();
+    scratch.fillPaint
+      ..shader = null
+      ..color = coreC.withValues(alpha: 0.78 * a);
+    canvas.drawPath(corePath, scratch.fillPaint);
+
+    // 3. Crisp metallic outer rim stroke
+    final rimPath = scratch.scratchPath
+      ..reset()
+      ..moveTo(tl.x, topY)
+      ..lineTo(tr.x, topY)
+      ..lineTo(br.x, botY)
+      ..lineTo(bl.x, botY)
+      ..close();
+    scratch.strokePaint
+      ..blendMode = BlendMode.srcOver
+      ..color = borderC.withValues(alpha: 0.92 * a)
+      ..strokeWidth = math.max(1.3, 2.2 * proj.scaleAtZ(zNorm));
+    canvas.drawPath(rimPath, scratch.strokePaint);
   }
 
   /// Projects a ground note texture onto a perspective-tapered 3D ground quad
@@ -3555,6 +3811,23 @@ class Highway3DPainter extends CustomPainter {
             blendMode: BlendMode.srcOver,
             repeatY: false,
           );
+        } else {
+          final curtainPath = scratch.scratchPath
+            ..reset()
+            ..moveTo(airCenterB.x, airCenterB.y)
+            ..lineTo(airCenterA.x, airCenterA.y)
+            ..lineTo(grCenterA.x, grCenterA.y)
+            ..lineTo(grCenterB.x, grCenterB.y)
+            ..close();
+          final curtainColor =
+              isDimmed ? const Color(0xFF709080) : ChuniColors.noteAirUp;
+          scratch.fillPaint
+            ..shader = null
+            ..blendMode = BlendMode.srcOver
+            ..color = curtainColor.withValues(
+              alpha: baseCurtainTopAlpha * 0.72 * segDensity,
+            );
+          canvas.drawPath(curtainPath, scratch.fillPaint);
         }
 
         // 2. Elevated horizontal Air-Hold / Air-Slide glass body ribbon (`0.32–0.42` alpha)
@@ -3684,6 +3957,14 @@ class Highway3DPainter extends CustomPainter {
             blendMode: BlendMode.srcOver,
             repeatY: false,
           );
+        } else {
+          scratch.strokePaint
+            ..blendMode = BlendMode.srcOver
+            ..color = edgeColor.withValues(
+              alpha: (baseLineAlpha * lineDensity * farFade).clamp(0.0, 1.0),
+            )
+            ..strokeWidth = math.max(1.4, 2.2 * airCenterA.scale);
+          canvas.drawLine(airCenterB.offset, airCenterA.offset, scratch.strokePaint);
         }
       }
     }
@@ -3775,8 +4056,8 @@ class Highway3DPainter extends CustomPainter {
       width: bestLeadWidth,
     );
 
-    // Top ridge cap (`ntt_ahroof.dds`) at leading edge (translucent, not opaque)
-    if (roofImg != null && maxVisibleZ > bestLeadZ) {
+    // Top ridge cap (`ntt_ahroof.dds`, or vector ridge cap fallback if DDS absent)
+    if (maxVisibleZ > bestLeadZ) {
       final roofAlpha =
           (isActive ? 0.68 : (isDimmed ? 0.28 : 0.60)) * densityScale;
       final aL = proj.projectAir(bestLeadLane, bestLeadZ, heightUnits: 1.05);
@@ -3792,21 +4073,36 @@ class Highway3DPainter extends CustomPainter {
         capFarZ,
         heightUnits: 1.05,
       );
-      _drawTexturedQuad(
-        canvas,
-        roofImg,
-        Rect.fromLTWH(0, 0, roofImg.width.toDouble(), roofImg.height.toDouble()),
-        bL.x,
-        bL.y,
-        bR.x,
-        bR.y,
-        aR.x,
-        aR.y,
-        aL.x,
-        aL.y,
-        argb: _argbWithAlpha(bodyRgb, roofAlpha),
-        blendMode: BlendMode.srcOver,
-      );
+      if (roofImg != null) {
+        _drawTexturedQuad(
+          canvas,
+          roofImg,
+          Rect.fromLTWH(0, 0, roofImg.width.toDouble(), roofImg.height.toDouble()),
+          bL.x,
+          bL.y,
+          bR.x,
+          bR.y,
+          aR.x,
+          aR.y,
+          aL.x,
+          aL.y,
+          argb: _argbWithAlpha(bodyRgb, roofAlpha),
+          blendMode: BlendMode.srcOver,
+        );
+      } else {
+        final roofPath = scratch.scratchPath
+          ..reset()
+          ..moveTo(bL.x, bL.y)
+          ..lineTo(bR.x, bR.y)
+          ..lineTo(aR.x, aR.y)
+          ..lineTo(aL.x, aL.y)
+          ..close();
+        scratch.fillPaint
+          ..shader = null
+          ..blendMode = BlendMode.srcOver
+          ..color = edgeColor.withValues(alpha: roofAlpha.clamp(0.0, 1.0));
+        canvas.drawPath(roofPath, scratch.fillPaint);
+      }
     }
   }
 
@@ -4159,6 +4455,34 @@ class Highway3DPainter extends CustomPainter {
         argb: _argbWithAlpha(0x00FFFFFF, bodyAlpha),
         blendMode: BlendMode.srcOver,
       );
+    } else {
+      // Crisp 3D floating hot-pink/magenta prism fallback when `ntt_ahact` SVO is absent
+      final prismPath = scratch.scratchPath
+        ..reset()
+        ..moveTo(topL.x, topL.y)
+        ..lineTo(topR.x, topR.y)
+        ..lineTo(botR.x, botR.y)
+        ..lineTo(botL.x, botL.y)
+        ..close();
+      final bounds = Rect.fromLTRB(
+        math.min(topL.x, botL.x),
+        math.min(topL.y, topR.y),
+        math.max(topR.x, botR.x),
+        math.max(botL.y, botR.y),
+      );
+      scratch.fillPaint
+        ..blendMode = BlendMode.srcOver
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            const Color(0xFFFFB6F8).withValues(alpha: (bodyAlpha * 1.15).clamp(0.0, 1.0)),
+            ChuniColors.noteAirAction.withValues(alpha: bodyAlpha.clamp(0.0, 1.0)),
+            const Color(0xFFAA1490).withValues(alpha: (bodyAlpha * 0.95).clamp(0.0, 1.0)),
+          ],
+        ).createShader(bounds);
+      canvas.drawPath(prismPath, scratch.fillPaint);
+      scratch.fillPaint.shader = null;
     }
 
     // Controlled hot-pink edge glow (`ntt_ahact_eff.dds`) + crisp specular rim
@@ -4220,7 +4544,6 @@ class Highway3DPainter extends CustomPainter {
     final family = NoteTextureAtlas.airFamilyFor(note.type);
     final sample = atlas.resolveNoteTexture(family, note.width) ??
         atlas.resolveNoteTexture('airup', note.width);
-    if (sample == null) return;
 
     final worldZ = HighwayProjection.normToWorldZ(clampedZ);
     final isDown = note.type == NoteType.airDown ||
@@ -4259,7 +4582,7 @@ class Highway3DPainter extends CustomPainter {
     final botR = proj.projectWorld3D(xR, yBase, worldZ);
 
     // Lightweight standalone ground anchor & thin vertical guide pillars (`0.20` alpha)
-    if (note.parentNoteId == null && atlas.goalLine != null) {
+    if (note.parentNoteId == null) {
       final anchorL = proj.projectGround(note.lane.toDouble(), clampedZ);
       final anchorR =
           proj.projectGround((note.lane + note.width).toDouble(), clampedZ);
@@ -4277,40 +4600,85 @@ class Highway3DPainter extends CustomPainter {
       canvas.drawLine(botR.offset, anchorR.offset, scratch.strokePaint);
     }
 
-    // 1. Primary 3D volumetric arrow body (`0.68–0.78` alpha translucent clarity)
+    // 1. Primary 3D volumetric arrow body (`0.68–0.78` alpha translucent clarity),
+    //    or crisp 3D holographic chevron fallback when Air SVOs are absent.
+    //    NEVER silently drop AirUp / AirDown notes!
     final bodyAlpha = 0.74 * fadeAlpha * densityScale;
-    _drawTexturedChevronBillboard(
-      canvas,
-      sample.image,
-      sample.srcRect,
-      topLeft: topL,
-      topApex: topA,
-      topRight: topR,
-      botLeft: botL,
-      botApex: botA,
-      botRight: botR,
-      argb: _argbWithAlpha(0x00FFFFFF, bodyAlpha),
-      blendMode: BlendMode.srcOver,
-    );
-
-    // 2. Controlled arcade neon bloom (`ntt_airupadd` / `ntt_airdwadd`, `BlendMode.plus`)
-    if (sample.additiveImage != null && sample.additiveSrcRect != null) {
-      final pulse = 0.76 + 0.24 * math.sin(_timeSec * 10.0 + note.id * 0.5);
-      final bloomAlpha = (pulse * 0.40 * fadeAlpha * densityScale).clamp(0.0, 1.0);
-      final bloomTint = isDown ? 0x00FF75EC : 0x0055FF40;
+    if (sample != null) {
       _drawTexturedChevronBillboard(
         canvas,
-        sample.additiveImage!,
-        sample.additiveSrcRect!,
+        sample.image,
+        sample.srcRect,
         topLeft: topL,
         topApex: topA,
         topRight: topR,
         botLeft: botL,
         botApex: botA,
         botRight: botR,
-        argb: _argbWithAlpha(bloomTint, bloomAlpha),
-        blendMode: BlendMode.plus,
+        argb: _argbWithAlpha(0x00FFFFFF, bodyAlpha),
+        blendMode: BlendMode.srcOver,
       );
+
+      // 2. Controlled arcade neon bloom (`ntt_airupadd` / `ntt_airdwadd`, `BlendMode.plus`)
+      if (sample.additiveImage != null && sample.additiveSrcRect != null) {
+        final pulse = 0.76 + 0.24 * math.sin(_timeSec * 10.0 + note.id * 0.5);
+        final bloomAlpha =
+            (pulse * 0.40 * fadeAlpha * densityScale).clamp(0.0, 1.0);
+        final bloomTint = isDown ? 0x00FF75EC : 0x0055FF40;
+        _drawTexturedChevronBillboard(
+          canvas,
+          sample.additiveImage!,
+          sample.additiveSrcRect!,
+          topLeft: topL,
+          topApex: topA,
+          topRight: topR,
+          botLeft: botL,
+          botApex: botA,
+          botRight: botR,
+          argb: _argbWithAlpha(bloomTint, bloomAlpha),
+          blendMode: BlendMode.plus,
+        );
+      }
+    } else {
+      final chevPath = scratch.scratchPath
+        ..reset()
+        ..moveTo(botL.x, botL.y)
+        ..lineTo(topL.x, topL.y)
+        ..lineTo(topA.x, topA.y)
+        ..lineTo(topR.x, topR.y)
+        ..lineTo(botR.x, botR.y)
+        ..lineTo(botA.x, botA.y)
+        ..close();
+      final minX = math.min(math.min(topL.x, botL.x), topA.x);
+      final maxX = math.max(math.max(topR.x, botR.x), topA.x);
+      final minY = math.min(math.min(topL.y, topR.y), topA.y);
+      final maxY = math.max(math.max(botL.y, botR.y), botA.y);
+      final bounds = Rect.fromLTRB(minX, minY, maxX, maxY);
+      final Color topCol =
+          isDown ? const Color(0xFFFF96F6) : const Color(0xFFB4FF80);
+      final Color botCol =
+          isDown ? const Color(0xFFC81CE8) : const Color(0xFF1EE83A);
+      final Color rimCol =
+          isDown ? const Color(0xFFFFD8FC) : const Color(0xFFE6FFD4);
+
+      scratch.fillPaint
+        ..blendMode = BlendMode.srcOver
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: <Color>[
+            topCol.withValues(alpha: bodyAlpha.clamp(0.0, 1.0)),
+            botCol.withValues(alpha: (bodyAlpha * 0.90).clamp(0.0, 1.0)),
+          ],
+        ).createShader(bounds);
+      canvas.drawPath(chevPath, scratch.fillPaint);
+      scratch.fillPaint.shader = null;
+
+      scratch.strokePaint
+        ..blendMode = BlendMode.srcOver
+        ..color = rimCol.withValues(alpha: (0.92 * fadeAlpha).clamp(0.0, 1.0))
+        ..strokeWidth = math.max(1.4, 2.2 * topA.scale);
+      canvas.drawPath(chevPath, scratch.strokePaint);
     }
   }
 

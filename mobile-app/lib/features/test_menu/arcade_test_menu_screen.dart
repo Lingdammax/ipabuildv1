@@ -14,6 +14,7 @@ import '../../audio/sfx_synthesizer.dart';
 import '../../core_types/core_types.dart';
 import '../../input/air_input_controller.dart';
 import '../../input/wireless_controller_server.dart';
+import '../android_file_picker.dart';
 import '../ios_file_picker.dart';
 import '../local_storage_service.dart';
 import '../network_profile_manager.dart';
@@ -181,6 +182,8 @@ class ArcadeTestMenuScreen extends StatefulWidget {
     this.mateRootOverride,
     this.isIosOverride,
     this.iosPickChupackOverride,
+    this.isAndroidOverride,
+    this.androidPickChupackOverride,
   });
 
   final LocalStorageService storage;
@@ -199,6 +202,8 @@ class ArcadeTestMenuScreen extends StatefulWidget {
   final String? mateRootOverride;
   final bool? isIosOverride;
   final Future<String?> Function()? iosPickChupackOverride;
+  final bool? isAndroidOverride;
+  final Future<String?> Function()? androidPickChupackOverride;
 
   static const List<String> rootMenuLabels = <String>[
     'NETWORK / SEGATOOLS.INI',
@@ -241,8 +246,11 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
   ChupackManifestSummary? _inspectedPack;
   bool _isInspectingPack = false;
   bool _isPickingIosPack = false;
+  bool _isPickingAndroidPack = false;
 
   bool get _isIosPlatform => widget.isIosOverride ?? (!kIsWeb && Platform.isIOS);
+  bool get _isAndroidPlatform =>
+      widget.isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
 
   // Page 4: Audio & Judge calibration metronome
   final OffsetCalibrationAnalyzer _calAnalyzer =
@@ -368,7 +376,10 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
 
   void _refreshDiscoveredPacks() {
     final docsDir = widget.storage.documentsDirectoryPath;
+    final androidExtDir = widget.storage.androidExternalPacksDirPath;
     final dirs = <String>[
+      if (androidExtDir != null && androidExtDir.trim().isNotEmpty)
+        androidExtDir.trim(),
       if (docsDir != null && docsDir.trim().isNotEmpty) docsDir.trim(),
       if (Platform.isIOS) PackUpgradeManager.defaultIosBundledPackDirPath(),
       widget.distDir,
@@ -939,18 +950,37 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
       return;
     }
     try {
-      final summary = await ChupackInspector.inspect(target);
-      if (mounted) {
-        setState(() => _inspectedPack = summary);
+      final targetFile = File(target);
+      final isChupackArchive = targetFile.existsSync() &&
+          target.toLowerCase().endsWith('.chupack');
+      int targetSize = 0;
+      if (isChupackArchive) {
+        try {
+          targetSize = targetFile.lengthSync();
+        } catch (_) {}
       }
-      if (!summary.isValid) {
-        _setStatus(
-          'BLOCKED INVALID PACK: ${summary.errors.join(' | ')}',
-          isError: true,
-        );
-        return;
+      final skipFullZipInspect = isChupackArchive &&
+          (_isAndroidPlatform ||
+              _isIosPlatform ||
+              targetSize >= PackUpgradeManager.zeroCopyAutoThresholdBytes);
+
+      if (!skipFullZipInspect) {
+        final summary = await ChupackInspector.inspect(target);
+        if (mounted) {
+          setState(() => _inspectedPack = summary);
+        }
+        if (!summary.isValid) {
+          _setStatus(
+            'BLOCKED INVALID PACK: ${summary.errors.join(' | ')}',
+            isError: true,
+          );
+          return;
+        }
       }
-      final diff = await mgr.importOrUpgradePack(target);
+      final diff = await mgr.importOrUpgradePack(
+        target,
+        preferZeroCopy: skipFullZipInspect ? true : null,
+      );
       if (diff.validationPassed) {
         if (mgr.versionInfo != null) {
           widget.onVfsReloaded?.call(mgr.versionInfo!);
@@ -1037,6 +1067,66 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
     } finally {
       if (mounted) {
         setState(() => _isPickingIosPack = false);
+      }
+    }
+  }
+
+  Future<void> _pickChupackFromAndroidFiles() async {
+    if (_isPickingAndroidPack) return;
+    final mgr = widget.packManager;
+    if (mgr == null) {
+      _setStatus('PACK UPGRADE MANAGER NOT ATTACHED', isError: true);
+      return;
+    }
+    setState(() => _isPickingAndroidPack = true);
+    _setStatus('OPENING ANDROID FILES PICKER (SELECT .CHUPACK)...');
+    try {
+      String? pickError;
+      final pickedPath = widget.androidPickChupackOverride != null
+          ? await widget.androidPickChupackOverride!()
+          : await AndroidChupackPicker.pickChupackToExternalDir(
+              isAndroidOverride: widget.isAndroidOverride,
+              onError: (err) => pickError = err,
+            );
+      if (!mounted) return;
+      if (pickedPath == null || pickedPath.trim().isEmpty) {
+        if (pickError != null) {
+          _setStatus('ANDROID FILES PICK FAILED: $pickError', isError: true);
+        } else {
+          _setStatus('ANDROID FILES PICK CANCELLED');
+        }
+        return;
+      }
+
+      final resolvedPath = pickedPath.trim();
+      _chupackPathCtrl.text = resolvedPath;
+      _refreshDiscoveredPacks();
+      _setStatus('MOUNTING ${p.basename(resolvedPath)} (ZERO-COPY)...');
+
+      final diff = await mgr.mountChupackZeroCopy(
+        resolvedPath,
+        onStatus: (msg) => _setStatus(msg),
+      );
+      if (!mounted) return;
+      _refreshDiscoveredPacks();
+      if (diff.validationPassed) {
+        if (mgr.versionInfo != null) {
+          widget.onVfsReloaded?.call(mgr.versionInfo!);
+        }
+        _setStatus(
+          'ZERO-COPY MOUNT OK: ${p.basename(resolvedPath)} -> ${diff.afterVersion} (${diff.afterSongCount} SONGS)',
+        );
+      } else {
+        _setStatus(
+          'ZERO-COPY MOUNT REJECTED: ${diff.validationMessage}',
+          isError: true,
+        );
+      }
+    } catch (e) {
+      _setStatus('ANDROID PACK PICK / MOUNT ERROR: $e', isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _isPickingAndroidPack = false);
       }
     }
   }
@@ -2017,6 +2107,34 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
                 highlighted: true,
                 enabled: !_isPickingIosPack && !(mgr?.isBusy ?? false),
                 onTap: _pickChupackFromIosFiles,
+              ),
+            ],
+          ),
+          const ArcadeTestDivider(),
+        ],
+        if (_isAndroidPlatform) ...[
+          _buildKeyValueRow(
+            'ANDROID PACKS DIR',
+            (widget.storage.androidExternalPacksDirPath != null &&
+                    widget.storage.androidExternalPacksDirPath!.trim().isNotEmpty)
+                ? widget.storage.androidExternalPacksDirPath!.trim()
+                : 'Android/data/com.chuniport.chuniport_mobile/files/ChuniMatePacks',
+            ArcadeTestPalette.statusCyan,
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              ArcadeActionButton(
+                key: const Key('test_pack_android_pick_btn'),
+                label: _isPickingAndroidPack
+                    ? 'PICKING / STAGING .CHUPACK...'
+                    : 'PICK .CHUPACK FROM ANDROID FILES',
+                color: ArcadeTestPalette.okGreen,
+                highlighted: true,
+                enabled: !_isPickingAndroidPack && !(mgr?.isBusy ?? false),
+                onTap: _pickChupackFromAndroidFiles,
               ),
             ],
           ),

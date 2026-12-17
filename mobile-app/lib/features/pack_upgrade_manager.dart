@@ -214,6 +214,10 @@ class PackUpgradeManager extends ChangeNotifier {
   static const String _lightMountStateFileName =
       '.light_mount_state.json';
 
+  /// Archives at or above this size (128 MiB) automatically use zero-copy mount
+  /// in [importOrUpgradePack] on all platforms to avoid multi-GB full extraction.
+  static const int zeroCopyAutoThresholdBytes = 128 * 1024 * 1024;
+
   /// Returns all existing `.chupack` file paths currently registered in
   /// [mountConfig.extraLayers] or mounted in [versionInfo.layers], ordered
   /// from lowest to highest priority.
@@ -673,6 +677,131 @@ class PackUpgradeManager extends ChangeNotifier {
     return null;
   }
 
+  /// On Android, automatically discovers and zero-copy mounts `.chupack`
+  /// archives from:
+  ///   (a) App-specific external packs directory
+  ///       (`Android/data/com.chuniport.chuniport_mobile/files/ChuniMatePacks`),
+  ///       accessible via USB MTP, Android file managers, and the SAF picker
+  ///       with zero dangerous storage permissions.
+  ///   (b) App documents directory (`storage.documentsDirectoryPath`).
+  ///
+  /// Prioritizes full-library / authentic packs and larger archives first so
+  /// dropping a 7.2 GB `ChuniMate-Authentic-FullLibrary.chupack` overrides any
+  /// 6-song starter pack with zero multi-GB extraction (~45–55 MB light assets
+  /// only) and recognizes updated `(fileName, size)` automatically.
+  Future<PackUpgradeDiff?> maybeInstallAndroidExternalPacks({
+    String? externalPacksDirOverride,
+    String? documentsDirOverride,
+    bool? isAndroidOverride,
+    void Function(String statusMessage)? onStatus,
+  }) async {
+    final isAndroid = isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+    if (!isAndroid || storage.inMemoryOnly) {
+      return null;
+    }
+
+    final dstPackDir = _effectivePackDir();
+    assertSafeWritablePath(dstPackDir);
+    if (!Directory(dstPackDir).existsSync()) {
+      await Directory(dstPackDir).create(recursive: true);
+    }
+
+    // 0. Prune any stale / removed `.chupack` paths persisted in extraLayers.
+    final prunedLayers = <String>[];
+    bool prunedAny = false;
+    for (final raw in mountConfig.extraLayers) {
+      final t = raw.trim();
+      if (t.isEmpty) {
+        prunedAny = true;
+        continue;
+      }
+      if (t.toLowerCase().endsWith('.chupack') && !File(t).existsSync()) {
+        prunedAny = true;
+        continue;
+      }
+      prunedLayers.add(t);
+    }
+    if (prunedAny) {
+      await storage.updateVfsMountConfig(
+        mountConfig.copyWith(
+          packDir: dstPackDir,
+          extraLayers: prunedLayers,
+        ),
+      );
+    }
+
+    final markerFile = File(p.join(dstPackDir, _externalPackMarkerFileName));
+    final importedSignatures = _readExternalPackSignatures(markerFile);
+
+    bool isActivelyMounted(File packFile) {
+      final norm = p.normalize(packFile.path).toLowerCase();
+      final name = p.basename(packFile.path).toLowerCase();
+      int size = 0;
+      try {
+        size = packFile.lengthSync();
+      } catch (_) {
+        return false;
+      }
+      final prevSize = importedSignatures[name];
+      if (prevSize == null || prevSize != size) return false;
+      if (!hasRealMountedCharts) return false;
+
+      final inExtraLayers = mountConfig.extraLayers.any(
+        (e) => p.normalize(e).toLowerCase() == norm,
+      );
+      if (!inExtraLayers) return false;
+
+      final liveLayers = versionInfo?.layers ?? const <VfsLayerInfo>[];
+      if (liveLayers.isNotEmpty) {
+        final inLiveLayers = liveLayers.any(
+          (l) => p.normalize(l.path).toLowerCase() == norm,
+        );
+        if (!inLiveLayers) return false;
+      }
+      return true;
+    }
+
+    final extDir =
+        externalPacksDirOverride ?? storage.androidExternalPacksDirPath;
+    final docsDir = documentsDirOverride ?? storage.documentsDirectoryPath;
+    final searchDirs = <String>[
+      if (extDir != null && extDir.trim().isNotEmpty) extDir.trim(),
+      if (docsDir != null && docsDir.trim().isNotEmpty) docsDir.trim(),
+    ];
+    if (searchDirs.isEmpty) {
+      return null;
+    }
+
+    final discovered = discoverExternalChupackFiles(searchDirs: searchDirs);
+    if (discovered.isEmpty) {
+      return null;
+    }
+
+    final primary = discovered.first;
+    if (isActivelyMounted(primary)) {
+      return null;
+    }
+
+    final fileName = p.basename(primary.path);
+    int size = 0;
+    try {
+      size = primary.lengthSync();
+    } catch (_) {}
+
+    onStatus?.call('MOUNTING $fileName (ANDROID FILES)...');
+    final diff = await mountChupackZeroCopy(
+      primary.path,
+      customDstPackDir: dstPackDir,
+      onStatus: onStatus,
+    );
+
+    if (diff.validationPassed && diff.afterSongCount > 0) {
+      importedSignatures[fileName.toLowerCase()] = size;
+      await _writeExternalPackSignatures(markerFile, importedSignatures);
+    }
+    return diff;
+  }
+
   static Map<String, dynamic>? _readLightMountState(File stateFile) {
     if (!stateFile.existsSync()) return null;
     try {
@@ -839,6 +968,7 @@ class PackUpgradeManager extends ChangeNotifier {
       final diff = await importOrUpgradePack(
         stagedPath,
         customDstPackDir: dstPackDir,
+        preferZeroCopy: false,
       );
 
       if (diff.validationPassed && diff.afterSongCount > 0) {
@@ -975,16 +1105,43 @@ class PackUpgradeManager extends ChangeNotifier {
   /// Imports a `.chupack` incremental upgrade package (or upgrade folder) via
   /// [ChuniEngineBridge.importOrUpgradePack], streams real-time progress, validates
   /// the result, triggers seamless VFS hot-reload, and computes before/after diff.
+  ///
+  /// When [srcPath] is a `.chupack` archive on mobile (Android/iOS) or exceeds
+  /// [zeroCopyAutoThresholdBytes] (unless [preferZeroCopy] is explicitly `false`),
+  /// delegates directly to [mountChupackZeroCopy] so multi-GB packs (e.g. 7.2 GB
+  /// FullLibrary) mount smoothly without triggering an 11.8 GB full extraction.
   Future<PackUpgradeDiff> importOrUpgradePack(
     String srcPath, {
     String? customDstPackDir,
+    bool? preferZeroCopy,
   }) async {
     final trimmedSrc = srcPath.trim();
     if (trimmedSrc.isEmpty) {
       throw ArgumentError('Source pack path must not be empty');
     }
-    if (!File(trimmedSrc).existsSync() && !Directory(trimmedSrc).existsSync()) {
+    final srcFile = File(trimmedSrc);
+    if (!srcFile.existsSync() && !Directory(trimmedSrc).existsSync()) {
       throw FileSystemException('Upgrade package not found', trimmedSrc);
+    }
+
+    if (srcFile.existsSync() && trimmedSrc.toLowerCase().endsWith('.chupack')) {
+      final bool useZeroCopy;
+      if (preferZeroCopy != null) {
+        useZeroCopy = preferZeroCopy;
+      } else {
+        final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+        int fileSize = 0;
+        try {
+          fileSize = srcFile.lengthSync();
+        } catch (_) {}
+        useZeroCopy = isMobile || fileSize >= zeroCopyAutoThresholdBytes;
+      }
+      if (useZeroCopy) {
+        return mountChupackZeroCopy(
+          trimmedSrc,
+          customDstPackDir: customDstPackDir,
+        );
+      }
     }
 
     final dstPackDir = _effectivePackDir(overridePackDir: customDstPackDir);

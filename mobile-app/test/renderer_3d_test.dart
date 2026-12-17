@@ -3263,4 +3263,508 @@ void main() {
       arcadeAtlas.dispose();
     });
   });
+
+  group('ZeroGcQuadBatch Impeller BlendMode.dst, SVO-less fallback & flat pack root', () {
+    /// Builds a minimal valid uncompressed 2x2 A8R8G8B8 DDS payload (128B header + 16B pixels).
+    Uint8List buildMinimalDds2x2(int r, int g, int b, int a) {
+      final out = Uint8List(128 + 16);
+      final bd = ByteData.sublistView(out);
+      // "DDS "
+      out[0] = 0x44;
+      out[1] = 0x44;
+      out[2] = 0x53;
+      out[3] = 0x20;
+      bd.setUint32(4, 124, Endian.little); // dwSize
+      bd.setUint32(8, 0x0002100F, Endian.little); // flags
+      bd.setUint32(12, 2, Endian.little); // height
+      bd.setUint32(16, 2, Endian.little); // width
+      bd.setUint32(20, 8, Endian.little); // pitch
+      // DDS_PIXELFORMAT at offset 76
+      bd.setUint32(76, 32, Endian.little); // pfSize
+      bd.setUint32(80, 0x41, Endian.little); // DDPF_RGB | DDPF_ALPHAPIXELS
+      bd.setUint32(88, 32, Endian.little); // RGBBitCount
+      bd.setUint32(92, 0x00FF0000, Endian.little); // RMask
+      bd.setUint32(96, 0x0000FF00, Endian.little); // GMask
+      bd.setUint32(100, 0x000000FF, Endian.little); // BMask
+      bd.setUint32(104, 0xFF000000, Endian.little); // AMask
+      bd.setUint32(108, 0x1000, Endian.little); // DDSCAPS_TEXTURE
+      for (int i = 0; i < 4; i++) {
+        final o = 128 + i * 4;
+        out[o] = b;
+        out[o + 1] = g;
+        out[o + 2] = r;
+        out[o + 3] = a;
+      }
+      return out;
+    }
+
+    test('ZeroGcQuadBatch.flush outputs vertex colors cleanly with default black Paint (BlendMode.dst)', () async {
+      final batch = ZeroGcQuadBatch(maxQuads: 4);
+      batch.addQuad(
+        0, 0, 32, 0, 32, 32, 0, 32,
+        const Color(0xFFFF1744).toARGB32(),
+      );
+      batch.addQuad(
+        32, 0, 64, 0, 64, 32, 32, 32,
+        const Color(0xFFFFD600).toARGB32(),
+      );
+
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      // Default Paint() has color=0xFF000000 and shader=null; with BlendMode.dst
+      // vertices.colors must NOT be blackened!
+      batch.flush(canvas, Paint());
+      final pic = recorder.endRecording();
+      final img = await pic.toImage(64, 32);
+      final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+      pic.dispose();
+      img.dispose();
+
+      // Left quad center (16, 16) -> vibrant red
+      final leftOff = (16 * 64 + 16) * 4;
+      expect(bd!.getUint8(leftOff), greaterThan(230));
+      expect(bd.getUint8(leftOff + 1), lessThan(45));
+      expect(bd.getUint8(leftOff + 2), inInclusiveRange(50, 90));
+      expect(bd.getUint8(leftOff + 3), 255);
+
+      // Right quad center (48, 16) -> vibrant gold
+      final rightOff = (16 * 64 + 48) * 4;
+      expect(bd.getUint8(rightOff), greaterThan(230));
+      expect(bd.getUint8(rightOff + 1), greaterThan(195));
+      expect(bd.getUint8(rightOff + 2), lessThan(25));
+      expect(bd.getUint8(rightOff + 3), 255);
+    });
+
+    test('hasAuthenticNotes == true (holdJoint only, zero SVOs) renders Tap/ExTap/Flick/Damage/Air visibly without silent drops', () async {
+      final holdImg = await ArcadeDdsExtractor.rgbaToUiImage(
+        _solidRgba2x2(255, 196, 40, 255),
+      );
+      addTearDown(holdImg.dispose);
+
+      final atlas = NoteTextureAtlas(holdJoint: holdImg);
+      addTearDown(atlas.dispose);
+
+      // Confirm exact bug reproduction state: authentic path active, ZERO SVOs!
+      expect(atlas.hasAuthenticNotes, isTrue);
+      expect(atlas.resolveNoteTexture('tap', 4), isNull);
+      expect(atlas.resolveNoteTexture('extap', 4), isNull);
+      expect(atlas.resolveNoteTexture('flick', 4), isNull);
+      expect(atlas.resolveNoteTexture('dmg', 4), isNull);
+      expect(atlas.resolveNoteTexture('airup', 4), isNull);
+      expect(atlas.resolveNoteTexture('airdw', 4), isNull);
+      expect(atlas.resolveNoteTexture('ahact', 4), isNull);
+
+      const settings = GameplaySettings(noteSpeed: 7.0);
+      const vp = Size(960, 540);
+      final proj = HighwayProjection.fromSettings(
+        viewportSize: vp,
+        settings: settings,
+      );
+      const nowMs = 1000.0;
+
+      const emptyChart = CompiledChart(
+        musicId: 9910,
+        diffIdx: 3,
+        title: 'EMPTY BASELINE',
+        artist: 'Tester',
+        constant: 12.0,
+        baseBpm: 150.0,
+        durationMs: 10000.0,
+        totalComboWeight: 1,
+        bpmEvents: [BpmEvent(measure: 0, tick: 0, timeMs: 0, bpm: 150.0)],
+        speedEvents: [],
+        notes: [],
+      );
+
+      const notesChart = CompiledChart(
+        musicId: 9911,
+        diffIdx: 3,
+        title: 'SVO FALLBACK ALL TYPES',
+        artist: 'Tester',
+        constant: 14.0,
+        baseBpm: 150.0,
+        durationMs: 10000.0,
+        totalComboWeight: 10,
+        bpmEvents: [BpmEvent(measure: 0, tick: 0, timeMs: 0, bpm: 150.0)],
+        speedEvents: [],
+        notes: [
+          // Row 1 (t=1200ms): Tap, ExTap, Flick, Damage across 16 lanes
+          ChartNote(id: 1, type: NoteType.tap, lane: 0, width: 4, timeMs: 1200),
+          ChartNote(id: 2, type: NoteType.exTap, lane: 4, width: 4, timeMs: 1200, isEx: true),
+          ChartNote(id: 3, type: NoteType.flick, lane: 8, width: 4, timeMs: 1200, isFlick: true),
+          ChartNote(id: 4, type: NoteType.damage, lane: 12, width: 4, timeMs: 1200),
+          // Row 2 (t=1420ms): AirUp, AirDown, AirAction elevated cleanly above
+          ChartNote(id: 5, type: NoteType.airUp, lane: 0, width: 4, timeMs: 1420, airDirection: AirDirection.up),
+          ChartNote(id: 6, type: NoteType.airDown, lane: 6, width: 4, timeMs: 1420, airDirection: AirDirection.down),
+          ChartNote(id: 7, type: NoteType.airAction, lane: 12, width: 4, timeMs: 1420),
+          // Sustained Hold + Slide + AirHold with end caps & ribbons
+          ChartNote(id: 8, type: NoteType.hold, lane: 1, width: 2, timeMs: 1550, endTimeMs: 1950),
+          ChartNote(
+            id: 9,
+            type: NoteType.slide,
+            lane: 13,
+            width: 2,
+            timeMs: 1550,
+            endTimeMs: 1950,
+            slidePoints: [
+              SlideControlPoint(timeMs: 1550, lane: 13, width: 2),
+              SlideControlPoint(timeMs: 1950, lane: 11, width: 2),
+            ],
+          ),
+          ChartNote(id: 10, type: NoteType.airHold, lane: 7, width: 2, timeMs: 1550, endTimeMs: 1950),
+        ],
+      );
+
+      Future<Uint8List> renderChartRgba(CompiledChart chart) async {
+        final scratch = HighwayRenderScratch();
+        final painter = Highway3DPainter(
+          chart: chart,
+          snapshot: SessionSnapshot.empty,
+          inputState: InputFrameState.empty,
+          settings: settings,
+          currentTimeMs: nowMs,
+          wallTimeSec: nowMs * 0.001,
+          textureAtlas: atlas,
+          scratch: scratch,
+        );
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        painter.paint(canvas, vp);
+        final pic = recorder.endRecording();
+        final img = await pic.toImage(vp.width.toInt(), vp.height.toInt());
+        final bd = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+        pic.dispose();
+        img.dispose();
+        return bd!.buffer.asUint8List();
+      }
+
+      final basePx = await renderChartRgba(emptyChart);
+      final notePx = await renderChartRgba(notesChart);
+
+      ({int maxDelta, int r, int g, int b, int a}) sampleBestDelta(
+        double cx,
+        double cy, {
+        int radiusX = 12,
+        int radiusY = 8,
+      }) {
+        int bestDelta = -1;
+        int br = 0, bg = 0, bb = 0, ba = 0;
+        final x0 = (cx.round() - radiusX).clamp(0, vp.width.toInt() - 1);
+        final x1 = (cx.round() + radiusX).clamp(0, vp.width.toInt() - 1);
+        final y0 = (cy.round() - radiusY).clamp(0, vp.height.toInt() - 1);
+        final y1 = (cy.round() + radiusY).clamp(0, vp.height.toInt() - 1);
+        for (int y = y0; y <= y1; y++) {
+          for (int x = x0; x <= x1; x++) {
+            final off = (y * vp.width.toInt() + x) * 4;
+            final dr = (notePx[off] - basePx[off]).abs();
+            final dg = (notePx[off + 1] - basePx[off + 1]).abs();
+            final db = (notePx[off + 2] - basePx[off + 2]).abs();
+            final delta = dr + dg + db;
+            if (delta > bestDelta) {
+              bestDelta = delta;
+              br = notePx[off];
+              bg = notePx[off + 1];
+              bb = notePx[off + 2];
+              ba = notePx[off + 3];
+            }
+          }
+        }
+        return (maxDelta: bestDelta, r: br, g: bg, b: bb, a: ba);
+      }
+
+      // 1. Ground notes at t=1200ms
+      final zGround = proj.visualMsToZ(1200.0 - nowMs);
+      final tapPt = proj.projectGround(2.0, zGround);
+      final tapSample = sampleBestDelta(tapPt.x, tapPt.y);
+      expect(tapSample.maxDelta, greaterThan(180), reason: 'Tap fallback must render vividly');
+      expect(tapSample.a, 255);
+      expect(tapSample.r, greaterThan(180), reason: 'Tap fallback must be crimson-red');
+
+      final exPt = proj.projectGround(6.0, zGround);
+      final exSample = sampleBestDelta(exPt.x, exPt.y);
+      expect(exSample.maxDelta, greaterThan(180), reason: 'ExTap fallback must render vividly');
+      expect(exSample.r, greaterThan(190), reason: 'ExTap fallback must be golden');
+      expect(exSample.g, greaterThan(165), reason: 'ExTap fallback must be golden');
+
+      final flickPt = proj.projectGround(10.0, zGround);
+      final flickSample = sampleBestDelta(flickPt.x, flickPt.y);
+      expect(flickSample.maxDelta, greaterThan(180), reason: 'Flick fallback must render vividly');
+      expect(flickSample.b, greaterThan(170), reason: 'Flick fallback must be cyan-blue');
+
+      final dmgPt = proj.projectGround(14.0, zGround);
+      final dmgSample = sampleBestDelta(dmgPt.x, dmgPt.y);
+      expect(dmgSample.maxDelta, greaterThan(120), reason: 'Damage fallback must render visibly (not transparent/black)');
+      expect(dmgSample.r + dmgSample.g + dmgSample.b, greaterThan(140));
+
+      // 2. Elevated AirUp / AirDown / AirAction at t=1420ms
+      final zAir = proj.visualMsToZ(1420.0 - nowMs);
+      final worldZAir = HighwayProjection.normToWorldZ(zAir);
+
+      final airUpPt = proj.projectWorld3D(
+        HighwayProjection.laneToWorldX(2.0),
+        0.24,
+        worldZAir,
+      );
+      final airUpSample = sampleBestDelta(airUpPt.x, airUpPt.y, radiusX: 14, radiusY: 14);
+      expect(airUpSample.maxDelta, greaterThan(140), reason: 'AirUp fallback must render visibly');
+      expect(airUpSample.g, greaterThan(140), reason: 'AirUp fallback must be neon-green');
+
+      final airDownPt = proj.projectWorld3D(
+        HighwayProjection.laneToWorldX(8.0),
+        0.22,
+        worldZAir,
+      );
+      final airDownSample = sampleBestDelta(airDownPt.x, airDownPt.y, radiusX: 14, radiusY: 14);
+      expect(airDownSample.maxDelta, greaterThan(140), reason: 'AirDown fallback must render visibly');
+      expect(airDownSample.b, greaterThan(130), reason: 'AirDown fallback must be magenta-violet');
+
+      final airActPt = proj.projectWorld3D(
+        HighwayProjection.laneToWorldX(14.0),
+        0.30,
+        worldZAir,
+      );
+      final airActSample = sampleBestDelta(airActPt.x, airActPt.y, radiusX: 14, radiusY: 12);
+      expect(airActSample.maxDelta, greaterThan(120), reason: 'AirAction prism fallback must render visibly');
+      expect(airActSample.r, greaterThan(130));
+    });
+
+    test('NoteTextureAtlas resolves flat <packsDir>/{svo,acroarts,dds,stage/stage099999} without data/ or A000/ prefixes', () async {
+      // 1. Static flat-path fallback helper check
+      expect(
+        AuthenticStageSpriteSpecs.flatAssetFallbackPaths('data/svo/ntt_tap_04.svo'),
+        const ['svo/ntt_tap_04.svo'],
+      );
+      expect(
+        AuthenticStageSpriteSpecs.flatAssetFallbackPaths('data/acroarts/chu_count_combo.afb'),
+        const ['acroarts/chu_count_combo.afb'],
+      );
+      expect(
+        AuthenticStageSpriteSpecs.flatAssetFallbackPaths('data/dds/chu_notes_holdjoint_v10.dds'),
+        const ['dds/chu_notes_holdjoint_v10.dds'],
+      );
+      expect(
+        AuthenticStageSpriteSpecs.flatAssetFallbackPaths('data/A000/stage/stage099999/nf_99999.afb'),
+        const ['stage/stage099999/nf_99999.afb', 'A000/stage/stage099999/nf_99999.afb'],
+      );
+
+      // 2. Self-contained flat-only VFS byte reader (rejects any data/ or A000/ path!)
+      final fakeDdsRed = buildMinimalDds2x2(255, 40, 60, 255);
+      final fakeDdsGold = buildMinimalDds2x2(255, 210, 40, 255);
+      final flatAssets = <String, Uint8List>{
+        'svo/ntt_tap_04.svo': fakeDdsRed,
+        'svo/ntt_extap_04.svo': fakeDdsGold,
+        'svo/ntt_flick_04.svo': fakeDdsRed,
+        'svo/ntt_dmg_04.svo': fakeDdsRed,
+        'svo/ntt_airup_04.svo': fakeDdsGold,
+        'svo/chu_goalline_v10.svo': fakeDdsGold,
+        'svo/chu_barline_white_v10.svo': fakeDdsGold,
+        'svo/chu_notesfield_line_orange_04_v10.svo': fakeDdsGold,
+        'svo/chu_notesfield_line_orange_08_v10.svo': fakeDdsGold,
+        'acroarts/chu_count_combo.afb': fakeDdsGold,
+        'acroarts/chu_count_score.afb': fakeDdsGold,
+        'acroarts/CHU_EF_Tap_text_v10.afb': fakeDdsGold,
+        'dds/chu_notes_holdjoint_v10.dds': fakeDdsGold,
+        'dds/chu_notes_slidejoint_v10.dds': fakeDdsRed,
+        'stage/stage099999/nf_99999.afb': fakeDdsGold,
+      };
+      final flatVfsAtlas = ArcadeTextureAtlas(
+        autoDetectDefaultDirs: false,
+        vfsByteReader: (relPath) async {
+          final norm = relPath.replaceAll('\\', '/');
+          // Strictly simulate flat-only store with NO data/ or A000/ prefixes
+          if (norm.toLowerCase().startsWith('data/') ||
+              norm.toLowerCase().startsWith('a000/')) {
+            return null;
+          }
+          return flatAssets[norm];
+        },
+      );
+      final flatNoteAtlas = NoteTextureAtlas();
+      addTearDown(() {
+        flatNoteAtlas.dispose();
+        flatVfsAtlas.dispose();
+      });
+
+      await flatNoteAtlas.loadAuthenticArcadeAssets(
+        arcadeAtlas: flatVfsAtlas,
+        includeHighResReactionFlipbooks: false,
+      );
+
+      expect(flatNoteAtlas.hasAuthenticNotes, isTrue);
+      expect(flatNoteAtlas.stageDeckFloor, isNotNull);
+      expect(flatNoteAtlas.goalLine, isNotNull);
+      expect(flatNoteAtlas.barLineWhite, isNotNull);
+      expect(flatNoteAtlas.notesFieldLineMajor, isNotNull);
+      expect(flatNoteAtlas.notesFieldLineMinor, isNotNull);
+      expect(flatNoteAtlas.comboDigits, isNotNull);
+      expect(flatNoteAtlas.judgeTextAtlas, isNotNull);
+      expect(flatNoteAtlas.holdJoint, isNotNull);
+      expect(flatNoteAtlas.slideJoint, isNotNull);
+      expect(flatNoteAtlas.resolveNoteTexture('tap', 4), isNotNull);
+      expect(flatNoteAtlas.resolveNoteTexture('extap', 4), isNotNull);
+      expect(flatNoteAtlas.resolveNoteTexture('flick', 4), isNotNull);
+      expect(flatNoteAtlas.resolveNoteTexture('dmg', 4), isNotNull);
+      expect(flatNoteAtlas.resolveNoteTexture('airup', 4), isNotNull);
+
+      // 3. Real filesystem flat <packsDir> verification (read-only copy from E:/Game/mate/data into temp dir)
+      if (!Directory('E:/Game/mate/data/svo').existsSync()) return;
+      final tmpPacksDir = Directory.systemTemp.createTempSync('chuni_flat_packs_');
+      addTearDown(() {
+        if (tmpPacksDir.existsSync()) {
+          tmpPacksDir.deleteSync(recursive: true);
+        }
+      });
+
+      final svoDir = Directory('${tmpPacksDir.path}/svo')..createSync(recursive: true);
+      final acroDir = Directory('${tmpPacksDir.path}/acroarts')..createSync(recursive: true);
+      final ddsDir = Directory('${tmpPacksDir.path}/dds')..createSync(recursive: true);
+      final stageDir = Directory('${tmpPacksDir.path}/stage/stage099999')
+        ..createSync(recursive: true);
+
+      void copyIfPresent(String src, String dst) {
+        final f = File(src);
+        if (f.existsSync()) {
+          f.copySync(dst);
+        }
+      }
+
+      // Copy core SVOs into flat <packsDir>/svo/
+      for (final f in const <String>[
+        'chu_goalline_v10.svo',
+        'chu_barline_white_v10.svo',
+        'chu_notesfield_line_orange_04_v10.svo',
+        'chu_notesfield_line_orange_08_v10.svo',
+        'ntt_ahsdw_04.svo',
+      ]) {
+        copyIfPresent('E:/Game/mate/data/svo/$f', '${svoDir.path}/$f');
+      }
+      const familyWidths = <String, List<int>>{
+        'tap': [1, 2, 4, 8, 16],
+        'extap': [1, 2, 4, 5, 8, 16],
+        'hold': [1, 2, 4, 8, 16],
+        'holdend': [2, 4, 8],
+        'slide': [1, 2, 4, 8, 16],
+        'slideend': [2, 4, 8],
+        'flick': [1, 2, 4, 8, 16],
+        'ahtap': [2, 4, 8],
+        'ahact': [2, 4, 8],
+        'dmg': [2, 4, 5, 8],
+        'airup': [2, 4, 8],
+        'airuptilt': [2, 4, 8],
+        'airdw': [2, 4, 8],
+        'airdwtilt': [2, 4, 8],
+      };
+      for (final entry in familyWidths.entries) {
+        for (final w in entry.value) {
+          final ww = w.toString().padLeft(2, '0');
+          final name = 'ntt_${entry.key}_$ww.svo';
+          copyIfPresent('E:/Game/mate/data/svo/$name', '${svoDir.path}/$name');
+        }
+      }
+
+      // Copy all 15 core Acroarts AFBs into flat <packsDir>/acroarts/
+      for (final afb in const <String>[
+        'chu_count_combo.afb',
+        'chu_count_score.afb',
+        'chu_count_border.afb',
+        'CHU_EF_Tap_KeyBeam_v10.afb',
+        'CHU_EF_AirBounce_KeyBeam_v10.afb',
+        'CHU_EF_Tap_text_v10.afb',
+        'CHU_EF_Tap_textAirAction_v10.afb',
+        'CHU_EF_Tap_bomb_v10.afb',
+        'CHU_EF_Tap_reaction_v10.afb',
+        'CHU_EF_Flick_reaction_v10.afb',
+        'CHU_EF_Flick_bomb_v10.afb',
+        'CHU_EF_Slide_Keep_v10.afb',
+        'chu_ef_air_bomb_01.afb',
+        'chu_ef_airdown_bomb_01.afb',
+        'chu_ef_exnt_nml.afb',
+      ]) {
+        copyIfPresent('E:/Game/mate/data/acroarts/$afb', '${acroDir.path}/$afb');
+      }
+
+      // Copy core standalone DDS into flat <packsDir>/dds/
+      for (final dds in const <String>[
+        'chu_notes_fieldjoint_v10.dds',
+        'chu_notes_holdjoint_v10.dds',
+        'chu_notes_slidejoint_v10.dds',
+        'chu_notes_slidejoint_effect_v10.dds',
+        'chu_notes_slide_line_v10.dds',
+        'chu_notes_airhold_slidejoint_v10.dds',
+        'ntt_ahline.dds',
+        'ntt_ahroof.dds',
+      ]) {
+        copyIfPresent('E:/Game/mate/data/dds/$dds', '${ddsDir.path}/$dds');
+      }
+
+      // Copy shared stage deck into flat <packsDir>/stage/stage099999/nf_99999.afb
+      copyIfPresent(
+        'E:/Game/mate/data/A000/stage/stage099999/nf_99999.afb',
+        '${stageDir.path}/nf_99999.afb',
+      );
+
+      // Confirm NO data/ or A000/ directories exist under tmpPacksDir
+      expect(Directory('${tmpPacksDir.path}/data').existsSync(), isFalse);
+      expect(Directory('${tmpPacksDir.path}/A000').existsSync(), isFalse);
+
+      final flatDiskAtlas = ArcadeTextureAtlas(
+        mateRoot: tmpPacksDir.path,
+        autoDetectDefaultDirs: false,
+      );
+      final diskNoteAtlas = NoteTextureAtlas();
+      addTearDown(() {
+        diskNoteAtlas.dispose();
+        flatDiskAtlas.dispose();
+      });
+
+      await diskNoteAtlas.loadAuthenticArcadeAssets(
+        arcadeAtlas: flatDiskAtlas,
+        stageBackgroundPath: 'stage/stage099999/CHU_UI_Stage_99999.dds',
+        includeHighResReactionFlipbooks: false,
+      );
+
+      expect(diskNoteAtlas.hasAuthenticNotes, isTrue);
+      // stage/stage099999/nf_99999.afb
+      expect(diskNoteAtlas.stageDeckFloor, isNotNull);
+      expect(diskNoteAtlas.stageSideRail, isNotNull);
+      // Highway SVOs (including skyblue -> orange fallback!)
+      expect(diskNoteAtlas.goalLine, isNotNull);
+      expect(diskNoteAtlas.barLineWhite, isNotNull);
+      expect(diskNoteAtlas.notesFieldLineMajor, isNotNull);
+      expect(diskNoteAtlas.notesFieldLineMinor, isNotNull);
+      expect(diskNoteAtlas.airHoldShadow, isNotNull);
+      // All 14 SVO note families
+      for (final fam in familyWidths.keys) {
+        expect(
+          diskNoteAtlas.resolveNoteTexture(fam, 4),
+          isNotNull,
+          reason: 'Flat <packsDir>/svo must resolve family $fam',
+        );
+      }
+      // All 15 Acroarts AFBs
+      expect(diskNoteAtlas.comboDigits, isNotNull);
+      expect(diskNoteAtlas.comboLabel, isNotNull);
+      expect(diskNoteAtlas.scoreDigits, isNotNull);
+      expect(diskNoteAtlas.scoreComma, isNotNull);
+      expect(diskNoteAtlas.borderLabels, isNotNull);
+      expect(diskNoteAtlas.judgeTextAtlas, isNotNull);
+      expect(diskNoteAtlas.judgeJCritHeaven, isNotNull);
+      expect(diskNoteAtlas.judgeAirActionArch, isNotNull);
+      expect(diskNoteAtlas.tapKeyBeam, isNotNull);
+      expect(diskNoteAtlas.airBounceKeyBeam, isNotNull);
+      expect(diskNoteAtlas.tapBombYellow, isNotNull);
+      expect(diskNoteAtlas.tapUzuJC, isNotNull);
+      expect(diskNoteAtlas.flickArrow, isNotNull);
+      expect(diskNoteAtlas.flickBombStar01, isNotNull);
+      expect(diskNoteAtlas.slideKeepRing, isNotNull);
+      expect(diskNoteAtlas.airBombBelt, isNotNull);
+      expect(diskNoteAtlas.airDownBombBelt, isNotNull);
+      expect(diskNoteAtlas.exNoteAwa01, isNotNull);
+      // Standalone DDS
+      expect(diskNoteAtlas.holdJoint, isNotNull);
+      expect(diskNoteAtlas.slideJoint, isNotNull);
+      expect(diskNoteAtlas.slideLine, isNotNull);
+      expect(diskNoteAtlas.airHoldSlideJoint, isNotNull);
+    });
+  });
 }

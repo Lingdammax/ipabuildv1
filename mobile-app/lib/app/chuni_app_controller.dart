@@ -46,6 +46,8 @@ class ChuniAppController extends ChangeNotifier {
     this.isIosOverride,
     this.iosBundledPackDirOverride,
     this.iosDocumentsDirOverride,
+    this.isAndroidOverride,
+    this.androidExternalPacksDirOverride,
   })  : storage = storage ?? LocalStorageService(),
         translation = translation ?? ChuniTranslationLoader(),
         bridge = bridge ?? HybridChuniEngineBridge(),
@@ -139,10 +141,14 @@ class ChuniAppController extends ChangeNotifier {
   final bool? isIosOverride;
   final String? iosBundledPackDirOverride;
   final String? iosDocumentsDirOverride;
+  final bool? isAndroidOverride;
+  final String? androidExternalPacksDirOverride;
 
   final List<ChupackZipReader> _mountedArchiveReaders = <ChupackZipReader>[];
 
   bool get _isIosRuntime => isIosOverride ?? (!kIsWeb && Platform.isIOS);
+  bool get _isAndroidRuntime =>
+      isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
   List<ChupackZipReader> get mountedArchiveReaders =>
       List<ChupackZipReader>.unmodifiable(_mountedArchiveReaders);
 
@@ -161,7 +167,7 @@ class ChuniAppController extends ChangeNotifier {
   int _showcaseDiffIdx = 3;
 
   bool get _isWindowsRuntime =>
-      !_isIosRuntime && !kIsWeb && Platform.isWindows;
+      !_isIosRuntime && !_isAndroidRuntime && !kIsWeb && Platform.isWindows;
 
   bool get isReady => _isReady;
   bool get isInitializing => _isInitializing;
@@ -414,8 +420,9 @@ class ChuniAppController extends ChangeNotifier {
         } catch (_) {}
       }
 
-      // 4b. iOS auto-discovery & zero-copy mount for Files App (Documents) &
-      //     Runner.app/BundledPack/*.chupack (includes iOS UUID rotation healing).
+      // 4b. Mobile auto-discovery & zero-copy mount:
+      //     - iOS: Files App (Documents) & Runner.app/BundledPack/*.chupack
+      //     - Android: External ChuniMatePacks & Documents/*.chupack (45s timeout)
       if (enableBundledStarterPack && !storage.inMemoryOnly && _isIosRuntime) {
         try {
           await packManager
@@ -428,6 +435,21 @@ class ChuniAppController extends ChangeNotifier {
               .timeout(starterPackTimeout);
         } catch (e) {
           debugPrint('[ChuniMate] iOS external pack auto-mount skipped: $e');
+        }
+      }
+      if (enableBundledStarterPack &&
+          !storage.inMemoryOnly &&
+          _isAndroidRuntime) {
+        try {
+          await packManager
+              .maybeInstallAndroidExternalPacks(
+                externalPacksDirOverride: androidExternalPacksDirOverride,
+                isAndroidOverride: _isAndroidRuntime,
+                onStatus: _setInitStatus,
+              )
+              .timeout(_effectiveMountStepTimeout);
+        } catch (e) {
+          debugPrint('[ChuniMate] Android external pack auto-mount skipped: $e');
         }
       }
 
