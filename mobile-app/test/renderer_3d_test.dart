@@ -3767,4 +3767,305 @@ void main() {
       expect(diskNoteAtlas.airHoldSlideJoint, isNotNull);
     });
   });
+
+  group('Multi-group SLP/SLA, exempt groups, Donkama DCM & monotone ribbon slicing', () {
+    test('Unlisted SLA group scrolls at identity 1.0x and never inherits group-0 freeze', () {
+      final timeline = SoflanTimeline.fromEvents(const [
+        SpeedEvent(timeMs: 1000, durationMs: 2000, speedMultiplier: 0.0, hiSpeedGroup: 0),
+      ]);
+      // Group 0 freezes during [1000, 3000)
+      expect(timeline.visualPositionMs(2500, hiSpeedGroup: 0), closeTo(1000.0, 1e-6));
+      // Unlisted group 1 (e.g. 唱 ULT 2586_04 exempt notes) MUST remain 1.0x!
+      expect(timeline.visualPositionMs(2500, hiSpeedGroup: 1), closeTo(2500.0, 1e-6));
+      expect(
+        timeline.relativeVisualMsForPoint(2500, 1500, hiSpeedGroup: 1),
+        closeTo(1000.0, 1e-6),
+      );
+    });
+
+    test('Donkama DCM preserves arrival Z(t;t)==0, supports overtake & reverse, and culls accurately', () {
+      const chart = CompiledChart(
+        musicId: 9901,
+        diffIdx: 5,
+        title: 'Donkama Regression',
+        artist: 'Tester',
+        constant: 0.0,
+        durationMs: 4000,
+        totalComboWeight: 3,
+        bpmEvents: [BpmEvent(measure: 0, tick: 0, timeMs: 0, bpm: 120)],
+        speedEvents: [
+          SpeedEvent(timeMs: 1200, durationMs: 300, speedMultiplier: 0.0, hiSpeedGroup: 0),
+        ],
+        notes: [
+          ChartNote(id: 1, type: NoteType.exTap, lane: 0, width: 4, timeMs: 1900, scrollSpeed: 2.0),
+          ChartNote(id: 2, type: NoteType.tap, lane: 4, width: 4, timeMs: 2000, scrollSpeed: 1.0),
+          ChartNote(id: 3, type: NoteType.exTap, lane: 8, width: 4, timeMs: 2200, scrollSpeed: -1.0),
+        ],
+      );
+
+      final idx = SoflanChartIndex.build(chart);
+      final tl = idx.timeline;
+      expect(idx.isMonotoneGroup0, isFalse);
+      expect(idx.specialNoteCount, 2);
+
+      // Exact arrival invariant Z(t; t) == 0 even combined with SFL freeze
+      for (final n in chart.notes) {
+        expect(
+          tl.relativeVisualMsForPoint(
+            n.timeMs,
+            n.timeMs,
+            hiSpeedGroup: n.hiSpeedGroup,
+            scrollSpeed: n.scrollSpeed,
+          ),
+          closeTo(0.0, 1e-9),
+        );
+      }
+
+      // At now = 1700ms (after the 1200..1500 freeze):
+      // - note #1 (1900ms, 2.0x): rel = 2.0 * (1900 - 1700) = +400ms (FARTHER than note #2!)
+      // - note #2 (2000ms, 1.0x): rel = 1.0 * (2000 - 1700) = +300ms
+      // - note #3 (2200ms, -1.0x): rel = -1.0 * (2200 - 1700) = -500ms (outside [-60, +600])
+      expect(
+        tl.relativeVisualMsForPoint(1900, 1700, scrollSpeed: 2.0),
+        closeTo(400.0, 1e-6),
+      );
+      expect(
+        tl.relativeVisualMsForPoint(2000, 1700, scrollSpeed: 1.0),
+        closeTo(300.0, 1e-6),
+      );
+      expect(
+        tl.relativeVisualMsForPoint(2200, 1700, scrollSpeed: -1.0),
+        closeTo(-500.0, 1e-6),
+      );
+
+      final vis1700 = idx.queryVisibleIndices(
+        currentTimeMs: 1700.0,
+        minRelativeVisualMs: -60.0,
+        maxRelativeVisualMs: 600.0,
+      );
+      expect(vis1700, equals([0, 1]));
+
+      // At now = 2180ms: reverse note #3 has rel = -1.0 * 20 = -20ms (INSIDE [-60, +600]!)
+      final vis2180 = idx.queryVisibleIndices(
+        currentTimeMs: 2180.0,
+        minRelativeVisualMs: -60.0,
+        maxRelativeVisualMs: 600.0,
+      );
+      expect(vis2180, contains(2));
+    });
+
+    test('Monotone Slice Invariant: Hold spanning negative-speed SFL renders visible interior even when both endpoints are behind camera', () {
+      const chart = CompiledChart(
+        musicId: 9902,
+        diffIdx: 3,
+        title: 'Reverse Hold Middle',
+        artist: 'Tester',
+        constant: 14.0,
+        durationMs: 4000,
+        totalComboWeight: 4,
+        bpmEvents: [BpmEvent(measure: 0, tick: 0, timeMs: 0, bpm: 120)],
+        speedEvents: [
+          SpeedEvent(timeMs: 1500, durationMs: 1000, speedMultiplier: -2.0, hiSpeedGroup: 0),
+        ],
+        notes: [
+          ChartNote(
+            id: 42,
+            type: NoteType.hold,
+            lane: 4,
+            width: 4,
+            timeMs: 1000.0,
+            endTimeMs: 3000.0,
+            tickTimesMs: [1500.0, 2000.0, 2500.0],
+          ),
+        ],
+      );
+
+      // At now = 1400ms:
+      // - head (1000ms): rel = -400ms (behind camera!)
+      // - breakpoint (1500ms): rel = +100ms (VISIBLE on highway!)
+      // - tail (3000ms): Phi(3000)=1500 - 2000 + 500 = 0, Phi(1400)=1400 => rel = -1400ms (behind camera!)
+      final scratch = HighwayRenderScratch();
+      final painter = Highway3DPainter(
+        chart: chart,
+        snapshot: const SessionSnapshot(
+          nowMs: 1400.0,
+          score: 0,
+          maxPossibleScore: 1010000,
+          combo: 0,
+          maxCombo: 0,
+          justiceCritical: 0,
+          justice: 0,
+          attack: 0,
+          miss: 0,
+          fastCount: 0,
+          lateCount: 0,
+          gaugeRatio: 0.0,
+          isFullCombo: true,
+          isAllJustice: true,
+          recentEvents: <JudgeEvent>[],
+          activeNoteIds: <int>{},
+          completedNoteIds: <int>{},
+        ),
+        inputState: InputFrameState.empty,
+        settings: const GameplaySettings(noteSpeed: 7.5),
+        currentTimeMs: 1400.0,
+        scratch: scratch,
+      );
+
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder);
+      painter.paint(canvas, const Size(1280, 720));
+      recorder.endRecording();
+
+      expect(
+        scratch.lastRenderedRibbonNoteIds,
+        contains(42),
+        reason: 'Hold interior around SFL reversal breakpoint MUST remain visible even when head & tail are behind camera',
+      );
+    });
+
+    test('Real corpus 0242_03 @ 10.2s/11.3s and 2717_04 @ 93.8s render with zero note pileup', () {
+      final f0242 = File(r'E:\Game\mate\bin\option\A001\music\music0242\0242_03.c2s');
+      if (f0242.existsSync()) {
+        final chart = C2sParser.parse(f0242.readAsStringSync());
+        final idx = SoflanChartIndex.build(chart);
+        final proj = HighwayProjection(
+          viewportSize: const Size(1280, 720),
+          noteSpeed: 7.5,
+        );
+        final minRel = (proj.safeNearClip - 0.14) * HighwayProjection.zFar / proj.kz;
+        final maxRel = proj.zCover / proj.kz;
+
+        for (final t in const [10200.0, 11300.0]) {
+          final vis = idx.queryVisibleIndices(
+            currentTimeMs: t,
+            minRelativeVisualMs: minRel,
+            maxRelativeVisualMs: maxRel,
+          );
+          expect(
+            vis.length,
+            lessThan(80),
+            reason: '0242_03 @ ${t}ms must NOT pile thousands of notes onto judge line (got ${vis.length})',
+          );
+          // Zero notes from measure 112 (~120s+) pulled forward to 10-11s!
+          for (final i in vis) {
+            expect(
+              chart.notes[i].timeMs,
+              lessThan(20000.0),
+              reason: 'Future note ${chart.notes[i].id} @ ${chart.notes[i].timeMs}ms leaked into ${t}ms',
+            );
+          }
+        }
+      }
+
+      final f2717 = File(r'E:\Game\mate\data\A000\music\music2717\2717_04.c2s');
+      if (f2717.existsSync()) {
+        final chart = C2sParser.parse(f2717.readAsStringSync());
+        final idx = SoflanChartIndex.build(chart);
+        expect(idx.timeline.speedAt(93800.0, hiSpeedGroup: 0), closeTo(1.0, 1e-9));
+
+        final scratch = HighwayRenderScratch();
+        final painter = Highway3DPainter(
+          chart: chart,
+          snapshot: const SessionSnapshot(
+            nowMs: 93800.0,
+            score: 0,
+            maxPossibleScore: 1010000,
+            combo: 0,
+            maxCombo: 0,
+            justiceCritical: 0,
+            justice: 0,
+            attack: 0,
+            miss: 0,
+            fastCount: 0,
+            lateCount: 0,
+            gaugeRatio: 0.0,
+            isFullCombo: true,
+            isAllJustice: true,
+            recentEvents: <JudgeEvent>[],
+            activeNoteIds: <int>{},
+            completedNoteIds: <int>{},
+          ),
+          inputState: InputFrameState.empty,
+          settings: const GameplaySettings(noteSpeed: 7.5),
+          currentTimeMs: 93800.0,
+          scratch: scratch,
+        );
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        painter.paint(canvas, const Size(1280, 720));
+        recorder.endRecording();
+      }
+    });
+
+    test('End-to-end native chuni_core.dll FFI -> SoflanChartIndex parity on 0242_03, 2717_04, 2586_04, 2400_03', () async {
+      final dll = File(r'E:\ChuniPort\dist\win-x64\chuni_core.dll');
+      final mate = Directory(r'E:\Game\mate');
+      if (!Platform.isWindows || !dll.existsSync() || !mate.existsSync()) return;
+
+      final bridge = HybridChuniEngineBridge(overrideNativeLibraryPath: dll.path);
+      try {
+        final ver = await bridge.mount(mateRoot: mate.path);
+        expect(ver.engineBackend, EngineBackendKind.nativeFfi);
+
+        // 1. 0242_03 (Garakuta Doll Play clutter remix): zero group-0 freeze & zero pileup at 10.2s / 11.3s
+        final c0242 = await bridge.loadChart(242, 3);
+        expect(
+          c0242.speedEvents.any((e) => e.hiSpeedGroup == 1 && e.speedMultiplier == 0.0 && e.durationMs > 90000),
+          isTrue,
+        );
+        expect(
+          c0242.speedEvents.any((e) => e.hiSpeedGroup == 0 && e.speedMultiplier == 0.0 && e.timeMs >= 9000 && e.timeMs <= 110000),
+          isFalse,
+        );
+        final idx0242 = SoflanChartIndex.build(c0242);
+        final proj = HighwayProjection(viewportSize: const Size(1280, 720), noteSpeed: 7.5);
+        final minRel = (proj.safeNearClip - 0.14) * HighwayProjection.zFar / proj.kz;
+        final maxRel = proj.zCover / proj.kz;
+        for (final t in const [10200.0, 11300.0]) {
+          final vis = idx0242.queryVisibleIndices(
+            currentTimeMs: t,
+            minRelativeVisualMs: minRel,
+            maxRelativeVisualMs: maxRel,
+          );
+          expect(vis.length, lessThan(80));
+          for (final i in vis) {
+            expect(c0242.notes[i].timeMs, lessThan(20000.0));
+          }
+        }
+
+        // 2. 2717_04 (シリウスの輝きのように ULT): multi-group SLP + split-group ALD through native FFI
+        final c2717 = await bridge.loadChart(2717, 4);
+        expect(c2717.speedEvents.any((e) => e.hiSpeedGroup >= 4), isTrue);
+        expect(
+          c2717.notes.any((n) =>
+              n.isAirCrush &&
+              n.slidePoints.length >= 2 &&
+              n.slidePoints.first.hiSpeedGroup != n.slidePoints.last.hiSpeedGroup),
+          isTrue,
+        );
+        final idx2717 = SoflanChartIndex.build(c2717);
+        expect(idx2717.timeline.speedAt(93800.0, hiSpeedGroup: 0), closeTo(1.0, 1e-9));
+
+        // 3. 2586_04 (唱 ULT): exempt group-1 SLA notes scroll at 1.0x while group 0 freezes
+        final c2586 = await bridge.loadChart(2586, 4);
+        expect(c2586.notes.any((n) => n.hiSpeedGroup == 1), isTrue);
+        expect(c2586.speedEvents.any((e) => e.hiSpeedGroup == 1), isFalse);
+        final idx2586 = SoflanChartIndex.build(c2586);
+        expect(idx2586.timeline.visualPositionMs(50000.0, hiSpeedGroup: 1), closeTo(50000.0, 1e-6));
+
+        // 4. 2400_03 (LAMIA): 750.0 DCM arrives via scrollSpeed without polluting speedEvents
+        final c2400 = await bridge.loadChart(2400, 3);
+        expect(c2400.speedEvents.any((e) => (e.speedMultiplier - 750.0).abs() < 1e-6), isFalse);
+        expect(
+          c2400.notes.any((n) =>
+              (n.scrollSpeed - 750.0).abs() < 1e-6 ||
+              n.slidePoints.any((p) => (p.scrollSpeed - 750.0).abs() < 1e-6)),
+          isTrue,
+        );
+      } finally {
+        bridge.dispose();
+      }
+    });
+  });
 }

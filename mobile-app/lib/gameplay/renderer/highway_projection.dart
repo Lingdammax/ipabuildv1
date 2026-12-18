@@ -43,6 +43,16 @@ class _SoflanSegment {
 class SoflanTimeline {
   SoflanTimeline._(this._groupSegments);
 
+  static const List<_SoflanSegment> _identitySegments = [
+    _SoflanSegment(
+      startMs: 0.0,
+      endMs: double.infinity,
+      speed0: 1.0,
+      accel: 0.0,
+      startVisualMs: 0.0,
+    ),
+  ];
+
   /// Identity timeline (constant 1.0x speed everywhere).
   static final SoflanTimeline identity = SoflanTimeline.fromEvents(const []);
 
@@ -50,7 +60,7 @@ class SoflanTimeline {
 
   /// Builds a precomputed Soflan timeline from [SpeedEvent]s.
   ///
-  /// - When [rampDurationEvents] is `false` (default, standard `.c2s` `SFL`/`TIL`):
+  /// - When [rampDurationEvents] is `false` (default, standard `.c2s` `SFL`/`SLP`/`STP`/`TIL`):
   ///   events with `durationMs > 0` override speed on `[timeMs, timeMs + durationMs)`
   ///   and revert to the underlying baseline speed afterward; events with
   ///   `durationMs <= 0` act as persistent step changes.
@@ -63,17 +73,7 @@ class SoflanTimeline {
     bool rampDurationEvents = false,
   }) {
     if (events.isEmpty) {
-      return SoflanTimeline._(const {
-        0: [
-          _SoflanSegment(
-            startMs: 0.0,
-            endMs: double.infinity,
-            speed0: 1.0,
-            accel: 0.0,
-            startVisualMs: 0.0,
-          ),
-        ],
-      });
+      return SoflanTimeline._(const {0: _identitySegments});
     }
 
     final byGroup = <int, List<SpeedEvent>>{};
@@ -94,18 +94,16 @@ class SoflanTimeline {
 
   static List<_SoflanSegment> _buildRampSegments(List<SpeedEvent> rawEvents) {
     if (rawEvents.isEmpty) {
-      return const [
-        _SoflanSegment(
-          startMs: 0.0,
-          endMs: double.infinity,
-          speed0: 1.0,
-          accel: 0.0,
-          startVisualMs: 0.0,
-        ),
-      ];
+      return _identitySegments;
     }
 
-    final sorted = [...rawEvents]..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    final indexed = [
+      for (int i = 0; i < rawEvents.length; i++) (order: i, ev: rawEvents[i]),
+    ]..sort((a, b) {
+        final c = a.ev.timeMs.compareTo(b.ev.timeMs);
+        return c != 0 ? c : a.order.compareTo(b.order);
+      });
+    final sorted = [for (final item in indexed) item.ev];
     final segments = <_SoflanSegment>[];
     double curT = math.min(0.0, sorted.first.timeMs);
     double curSpeed = 1.0;
@@ -173,15 +171,7 @@ class SoflanTimeline {
     List<SpeedEvent> rawEvents,
   ) {
     if (rawEvents.isEmpty) {
-      return const [
-        _SoflanSegment(
-          startMs: 0.0,
-          endMs: double.infinity,
-          speed0: 1.0,
-          accel: 0.0,
-          startVisualMs: 0.0,
-        ),
-      ];
+      return _identitySegments;
     }
 
     final bpSet = <double>{0.0};
@@ -194,10 +184,28 @@ class SoflanTimeline {
     }
     final breakpoints = bpSet.toList()..sort();
 
-    final persistent = rawEvents.where((e) => e.durationMs <= 0.0).toList()
-      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
-    final windowed = rawEvents.where((e) => e.durationMs > 0.0).toList()
-      ..sort((a, b) => a.timeMs.compareTo(b.timeMs));
+    // Preserve file-order tie-breaking for simultaneous overlapping events
+    // (proven in corpus: last/latest event overrides previous).
+    final persistentIdx = <({int order, SpeedEvent ev})>[];
+    final windowedIdx = <({int order, SpeedEvent ev})>[];
+    for (int i = 0; i < rawEvents.length; i++) {
+      final ev = rawEvents[i];
+      if (ev.durationMs <= 0.0) {
+        persistentIdx.add((order: i, ev: ev));
+      } else {
+        windowedIdx.add((order: i, ev: ev));
+      }
+    }
+    persistentIdx.sort((a, b) {
+      final c = a.ev.timeMs.compareTo(b.ev.timeMs);
+      return c != 0 ? c : a.order.compareTo(b.order);
+    });
+    windowedIdx.sort((a, b) {
+      final c = a.ev.timeMs.compareTo(b.ev.timeMs);
+      return c != 0 ? c : a.order.compareTo(b.order);
+    });
+    final persistent = [for (final item in persistentIdx) item.ev];
+    final windowed = [for (final item in windowedIdx) item.ev];
 
     double speedAtSample(double sampleMs) {
       double baseSpeed = 1.0;
@@ -220,9 +228,9 @@ class SoflanTimeline {
     }
 
     final segments = <_SoflanSegment>[];
-    double accVisual = 0.0;
-
     final firstBp = breakpoints.first;
+    double accVisual = firstBp < 0.0 ? firstBp : 0.0;
+
     if (firstBp > 0.0) {
       segments.add(
         _SoflanSegment(
@@ -277,21 +285,62 @@ class SoflanTimeline {
       }
     }
 
-    return segments.isEmpty
-        ? const [
-            _SoflanSegment(
-              startMs: 0.0,
-              endMs: double.infinity,
-              speed0: 1.0,
-              accel: 0.0,
-              startVisualMs: 0.0,
-            ),
-          ]
-        : segments;
+    return segments.isEmpty ? _identitySegments : segments;
   }
 
+  /// Unlisted `SLA` groups (with no matching `SLP` events, e.g., *唱* ULT
+  /// `2586_04` group 1) MUST scroll at constant identity `1.0x`, NEVER fall
+  /// back to group `0`'s stops or warps!
   List<_SoflanSegment> _segmentsFor(int hiSpeedGroup) {
-    return _groupSegments[hiSpeedGroup] ?? _groupSegments[0]!;
+    return _groupSegments[hiSpeedGroup] ?? _identitySegments;
+  }
+
+  int segmentCountFor(int hiSpeedGroup) => _segmentsFor(hiSpeedGroup).length;
+
+  /// Returns `true` if group [hiSpeedGroup] never has negative speed anywhere
+  /// (so `Phi_g(t)` is monotonically non-decreasing in `t`).
+  bool isNonNegativeForGroup(int hiSpeedGroup) {
+    final segs = _segmentsFor(hiSpeedGroup);
+    for (int i = 0; i < segs.length; i++) {
+      final seg = segs[i];
+      if (seg.speed0 < -1e-9) return false;
+      if (seg.accel < -1e-12) {
+        if (!seg.endMs.isFinite) return false;
+        if (seg.evalSpeed(seg.endMs) < -1e-9) return false;
+      }
+    }
+    return true;
+  }
+
+  /// Appends strictly interior `SoflanTimeline` breakpoints (and ramp
+  /// stationary points `s(t*) == 0`) within `(loMs, hiMs)` for [hiSpeedGroup]
+  /// into [out] in ascending order. Fast-path no-op when `segmentCount <= 1`.
+  void collectBreakpointsInRange(
+    double startMs,
+    double endMs,
+    List<double> out, {
+    int hiSpeedGroup = 0,
+  }) {
+    out.clear();
+    final segs = _segmentsFor(hiSpeedGroup);
+    if (segs.length <= 1) return;
+    final loT = math.min(startMs, endMs);
+    final hiT = math.max(startMs, endMs);
+    for (int i = 0; i < segs.length; i++) {
+      final seg = segs[i];
+      if (seg.endMs <= loT + 1e-6) continue;
+      if (seg.startMs >= hiT - 1e-6) break;
+      if (i > 0 && seg.startMs > loT + 1e-6 && seg.startMs < hiT - 1e-6) {
+        out.add(seg.startMs);
+      }
+      if (seg.accel.abs() > 1e-12) {
+        final tStar = seg.startMs - seg.speed0 / seg.accel;
+        if (tStar > math.max(loT, seg.startMs) + 1e-6 &&
+            tStar < math.min(hiT, seg.endMs) - 1e-6) {
+          out.add(tStar);
+        }
+      }
+    }
   }
 
   /// Integrated visual position `Phi_g(timeMs)` in visual milliseconds (vms).
@@ -328,6 +377,26 @@ class SoflanTimeline {
   }) {
     return visualPositionMs(targetTimeMs, hiSpeedGroup: hiSpeedGroup) -
         visualPositionMs(currentTimeMs, hiSpeedGroup: hiSpeedGroup);
+  }
+
+  /// Per-point relative visual distance applying both `SLA`/`SLP` group [hiSpeedGroup]
+  /// and Donkama `DCM`/`DCS` per-vertex multiplier [scrollSpeed]:
+  /// `scrollSpeed * (Phi_g(targetTimeMs) - Phi_g(currentTimeMs))`.
+  ///
+  /// Preserves exact arrival invariant `relativeVisualMsForPoint(t, t, ...) == 0.0`
+  /// even when `DCM` is combined with `SFL`/`SLP` stops or reversals.
+  double relativeVisualMsForPoint(
+    double targetTimeMs,
+    double currentTimeMs, {
+    int hiSpeedGroup = 0,
+    double scrollSpeed = 1.0,
+  }) {
+    final rel = relativeVisualMs(
+      targetTimeMs,
+      currentTimeMs,
+      hiSpeedGroup: hiSpeedGroup,
+    );
+    return scrollSpeed == 1.0 ? rel : rel * scrollSpeed;
   }
 
   /// Instantaneous speed multiplier `s_g(timeMs)`.
@@ -390,11 +459,40 @@ class SoflanTimeline {
   }
 }
 
+class _SpecialNoteSpan {
+  const _SpecialNoteSpan({
+    required this.hiSpeedGroup,
+    required this.scrollSpeed,
+    required this.phiMin,
+    required this.phiMax,
+  });
+
+  final int hiSpeedGroup;
+  final double scrollSpeed;
+  final double phiMin;
+  final double phiMax;
+}
+
+class _SpecialNoteEntry {
+  const _SpecialNoteEntry({
+    required this.noteIndex,
+    required this.spans,
+  });
+
+  final int noteIndex;
+  final List<_SpecialNoteSpan> spans;
+}
+
 /// Load-time precomputed non-monotone suffix-minimum culling index for
-/// reverse Soflan charts (`specs/highway_3d_sync.md` Section 2.3).
+/// reverse Soflan, multi-group `SLA`/`SLP`, and Donkama `DCM` charts
+/// (`specs/highway_3d_sync.md` Section 2.3).
 ///
-/// Guarantees O(K_vis) frame scanning without EVER missing notes that fold back
-/// into the visible window during negative-speed (`speed < 0`) segments.
+/// Partitions notes into:
+/// 1. Standard group-0 (`hiSpeedGroup == 0`, `scrollSpeed == 1.0`, uniform vertices)
+///    with a pure group-0 `suffixPhiMin` table for O(K_vis) early-break scanning.
+/// 2. Special notes (`hiSpeedGroup != 0`, `scrollSpeed != 1.0`, or split-group /
+///    split-DCM vertices) evaluated against each span's own group `Phi_g(now)`
+///    and Donkama multiplier without ever polluting group-0 suffix bounds.
 class SoflanChartIndex {
   SoflanChartIndex._({
     required this.timeline,
@@ -402,6 +500,8 @@ class SoflanChartIndex {
     required this.notePhiMax,
     required this.suffixPhiMin,
     required this.noteCount,
+    required this._specialNotes,
+    required this.isMonotoneGroup0,
   });
 
   factory SoflanChartIndex.build(
@@ -416,16 +516,100 @@ class SoflanChartIndex {
     final phiMin = Float64List(n);
     final phiMax = Float64List(n);
     final sufMin = Float64List(n);
+    final specialNotes = <_SpecialNoteEntry>[];
 
     for (int i = 0; i < n; i++) {
       final note = chart.notes[i];
-      final env = timeline.visualEnvelopeMs(
-        note.timeMs,
-        note.effectiveEndMs,
-        hiSpeedGroup: note.hiSpeedGroup,
-      );
-      phiMin[i] = env.$1;
-      phiMax[i] = env.$2;
+      final pts = note.slidePoints;
+      bool isUniform = true;
+      for (int p = 0; p < pts.length; p++) {
+        final pt = pts[p];
+        if (pt.hiSpeedGroup != note.hiSpeedGroup ||
+            (pt.scrollSpeed - note.scrollSpeed).abs() >= 1e-9) {
+          isUniform = false;
+          break;
+        }
+      }
+
+      if (isUniform &&
+          note.hiSpeedGroup == 0 &&
+          (note.scrollSpeed - 1.0).abs() < 1e-9) {
+        final env = timeline.visualEnvelopeMs(
+          note.timeMs,
+          note.effectiveEndMs,
+          hiSpeedGroup: 0,
+        );
+        phiMin[i] = env.$1;
+        phiMax[i] = env.$2;
+      } else {
+        // Mark out of group-0 arrays so group-0 suffixPhiMin stays 100% pure!
+        phiMin[i] = double.infinity;
+        phiMax[i] = double.negativeInfinity;
+
+        final spans = <_SpecialNoteSpan>[];
+        if (isUniform || pts.length < 2) {
+          final env = timeline.visualEnvelopeMs(
+            note.timeMs,
+            note.effectiveEndMs,
+            hiSpeedGroup: note.hiSpeedGroup,
+          );
+          spans.add(
+            _SpecialNoteSpan(
+              hiSpeedGroup: note.hiSpeedGroup,
+              scrollSpeed: note.scrollSpeed,
+              phiMin: env.$1,
+              phiMax: env.$2,
+            ),
+          );
+        } else {
+          for (int s = 0; s < pts.length - 1; s++) {
+            final a = pts[s];
+            final b = pts[s + 1];
+            if (a.hiSpeedGroup == b.hiSpeedGroup &&
+                (a.scrollSpeed - b.scrollSpeed).abs() < 1e-9) {
+              final env = timeline.visualEnvelopeMs(
+                a.timeMs,
+                b.timeMs,
+                hiSpeedGroup: a.hiSpeedGroup,
+              );
+              spans.add(
+                _SpecialNoteSpan(
+                  hiSpeedGroup: a.hiSpeedGroup,
+                  scrollSpeed: a.scrollSpeed,
+                  phiMin: env.$1,
+                  phiMax: env.$2,
+                ),
+              );
+            } else {
+              final pa = timeline.visualPositionMs(
+                a.timeMs,
+                hiSpeedGroup: a.hiSpeedGroup,
+              );
+              final pb = timeline.visualPositionMs(
+                b.timeMs,
+                hiSpeedGroup: b.hiSpeedGroup,
+              );
+              spans.add(
+                _SpecialNoteSpan(
+                  hiSpeedGroup: a.hiSpeedGroup,
+                  scrollSpeed: a.scrollSpeed,
+                  phiMin: pa,
+                  phiMax: pa,
+                ),
+              );
+              spans.add(
+                _SpecialNoteSpan(
+                  hiSpeedGroup: b.hiSpeedGroup,
+                  scrollSpeed: b.scrollSpeed,
+                  phiMin: pb,
+                  phiMax: pb,
+                ),
+              );
+            }
+          }
+        }
+        specialNotes.add(_SpecialNoteEntry(noteIndex: i, spans: spans));
+      }
     }
 
     double runningMin = double.infinity;
@@ -434,12 +618,17 @@ class SoflanChartIndex {
       sufMin[i] = runningMin;
     }
 
+    final isMonotoneGroup0 =
+        specialNotes.isEmpty && timeline.isNonNegativeForGroup(0);
+
     return SoflanChartIndex._(
       timeline: timeline,
       notePhiMin: phiMin,
       notePhiMax: phiMax,
       suffixPhiMin: sufMin,
       noteCount: n,
+      specialNotes: specialNotes,
+      isMonotoneGroup0: isMonotoneGroup0,
     );
   }
 
@@ -448,22 +637,82 @@ class SoflanChartIndex {
   final Float64List notePhiMax;
   final Float64List suffixPhiMin;
   final int noteCount;
+  final List<_SpecialNoteEntry> _specialNotes;
 
-  /// Returns indices of all notes whose visual envelope intersects `[phiLow, phiHigh]`
-  /// for group 0 (useful for tests & non-monotone reverse Soflan validation).
+  /// `true` when all notes are standard group-0 (`scrollSpeed == 1.0`) and
+  /// group 0 never has negative speed, guaranteeing ascending `timeMs` order
+  /// matches ascending `Z` order with zero per-frame sorting.
+  final bool isMonotoneGroup0;
+
+  int get specialNoteCount => _specialNotes.length;
+
+  /// Invokes [onVisible] for every note index whose visual envelope (across
+  /// group-0 `SFL`/`STP`, per-group `SLA`/`SLP`, Donkama `DCM`, and split
+  /// control points) intersects `[minRelativeVisualMs, maxRelativeVisualMs]`.
+  void forEachVisibleIndex({
+    required double currentTimeMs,
+    required double minRelativeVisualMs,
+    required double maxRelativeVisualMs,
+    required void Function(int noteIdx) onVisible,
+  }) {
+    final nowPhi0 = timeline.visualPositionMs(currentTimeMs);
+    final phiLow0 = nowPhi0 + minRelativeVisualMs;
+    final phiHigh0 = nowPhi0 + maxRelativeVisualMs;
+
+    for (int i = 0; i < noteCount; i++) {
+      if (suffixPhiMin[i] > phiHigh0) break;
+      if (notePhiMax[i] < phiLow0 || notePhiMin[i] > phiHigh0) continue;
+      onVisible(i);
+    }
+
+    for (int s = 0; s < _specialNotes.length; s++) {
+      final entry = _specialNotes[s];
+      final spans = entry.spans;
+      double noteMinRel = double.infinity;
+      double noteMaxRel = double.negativeInfinity;
+      for (int k = 0; k < spans.length; k++) {
+        final sp = spans[k];
+        final nowPhi = sp.hiSpeedGroup == 0
+            ? nowPhi0
+            : timeline.visualPositionMs(
+                currentTimeMs,
+                hiSpeedGroup: sp.hiSpeedGroup,
+              );
+        final rA = sp.scrollSpeed == 1.0
+            ? (sp.phiMin - nowPhi)
+            : (sp.phiMin - nowPhi) * sp.scrollSpeed;
+        final rB = sp.scrollSpeed == 1.0
+            ? (sp.phiMax - nowPhi)
+            : (sp.phiMax - nowPhi) * sp.scrollSpeed;
+        final lo = rA < rB ? rA : rB;
+        final hi = rA > rB ? rA : rB;
+        if (lo < noteMinRel) noteMinRel = lo;
+        if (hi > noteMaxRel) noteMaxRel = hi;
+      }
+      if (noteMaxRel >= minRelativeVisualMs &&
+          noteMinRel <= maxRelativeVisualMs) {
+        onVisible(entry.noteIndex);
+      }
+    }
+  }
+
+  /// Returns sorted indices of all notes whose visual envelope intersects
+  /// `[minRelativeVisualMs, maxRelativeVisualMs]` across all `SLA`/`SLP` groups
+  /// and Donkama `DCM` multipliers.
   List<int> queryVisibleIndices({
     required double currentTimeMs,
     required double minRelativeVisualMs,
     required double maxRelativeVisualMs,
   }) {
-    final nowPhi0 = timeline.visualPositionMs(currentTimeMs);
-    final phiLow = nowPhi0 + minRelativeVisualMs;
-    final phiHigh = nowPhi0 + maxRelativeVisualMs;
     final result = <int>[];
-    for (int i = 0; i < noteCount; i++) {
-      if (suffixPhiMin[i] > phiHigh) break;
-      if (notePhiMax[i] < phiLow || notePhiMin[i] > phiHigh) continue;
-      result.add(i);
+    forEachVisibleIndex(
+      currentTimeMs: currentTimeMs,
+      minRelativeVisualMs: minRelativeVisualMs,
+      maxRelativeVisualMs: maxRelativeVisualMs,
+      onVisible: result.add,
+    );
+    if (_specialNotes.isNotEmpty && result.length > 1) {
+      result.sort();
     }
     return result;
   }

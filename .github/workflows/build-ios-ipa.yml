@@ -131,7 +131,7 @@ jobs:
       - name: Upload ChuniMate-iOS-arm64.ipa artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ChuniMate-iOS-arm64-ipa
+          name: ChuniMate-iOS-arm64-authentic-judge-ipa
           path: |
             ChuniMate-iOS-arm64.ipa
             ChuniMate-iOS-arm64.ipa.sha256
@@ -139,13 +139,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release v2.50-ios-latest
+      - name: Publish GitHub Release v2.50-authentic-judge
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.50-ios-latest
-          name: ChuniMate iOS arm64 (v2.50-ios-latest)
+          tag_name: v2.50-authentic-judge
+          name: ChuniMate iOS arm64 (v2.50-authentic-judge)
           body: |
-            Clean-room native iOS `arm64` build of ChuniMate with statically linked Rust `ChuniCore.xcframework` (all 17 frozen C-ABI symbols verified via `nm -gU`).
+            Clean-room native iOS `arm64` build of ChuniMate (Authentic 1:1 Arcade Judgment Engine) with statically linked Rust `ChuniCore.xcframework` (all 17 frozen C-ABI symbols verified via `nm -gU`).
+            - Preserves previous `v2.50-ios-latest` release without overwriting
             - Unsigned IPA for AltStore / SideStore / TrollStore / Sideloadly
             - Commit: `${{ github.sha }}`
           prerelease: false

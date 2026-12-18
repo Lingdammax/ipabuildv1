@@ -109,12 +109,23 @@ class _GameplayScreenState extends State<GameplayScreen>
   bool _abLoopActive = false;
   bool _usedPracticeTools = false;
 
-  // Tracks already-sounded note IDs to avoid duplicate SFX triggers
-  final Set<int> _soundedNoteIds = <int>{};
+  // Authentic `[OFFSET].ANSWER = -1.0F @ 60Hz = -16.666667ms` Answer Sound lead.
+  static const double _answerOffsetMs = -1000.0 / 60.0;
+
+  // Tracks already-sounded `(noteId, sfxStage, tickSeq)` composite keys so
+  // Flick Stage 1/2 and multi-tick sustains never collide or duplicate SFX.
+  final Set<(int, int, int)> _soundedEventKeys = <(int, int, int)>{};
   final Map<int, NoteType> _noteTypeById = <int, NoteType>{};
   final Map<int, ChartNote> _noteById = <int, ChartNote>{};
-  // Rolling persistent buffer of live JudgeEvents stamped with the render clock
-  // (`bgmMs`) so single-frame `session.step()` outputs keep judge popups,
+  List<double> _answerSoundTimesMs = const <double>[];
+  int _nextAnswerSoundIndex = 0;
+
+  // Live non-JHV FAST/LATE HUD indicator state (Tap/HoldHead/SlideHead/Flick/Air).
+  int _lastHudFastLateDir = 0; // -1=FAST, +1=LATE, 0=none
+  double _lastHudFastLateMs = -9999.0;
+
+  // Rolling persistent buffer of live JudgeEvents stamped with the visual clock
+  // (`visualMs`) so single-frame `session.step()` outputs keep judge popups,
   // starbursts, KeyBeam impulses, and slider LEDs alive for their full window.
   final List<JudgeEvent> _recentPopupEvents = <JudgeEvent>[];
   AutoAirSynthesizer? _autoAirSynth;
@@ -180,6 +191,7 @@ class _GameplayScreenState extends State<GameplayScreen>
         _noteTypeById[n.id] = n.type;
         _noteById[n.id] = n;
       }
+      _answerSoundTimesMs = _buildAnswerSoundTimeline(chart);
 
       // Warm authentic arcade stage/note/FX/bitmap-font textures.
       // Skip disk SVO decode only in headless unit tests (forceCanvasFallback
@@ -229,18 +241,23 @@ class _GameplayScreenState extends State<GameplayScreen>
 
       final startMs = widget.initialStartMs ??
           (_abLoopActive && _abPointA != null ? _abPointA! : 0.0);
+      final timingAMs = _liveSettings.effectivePlayTimingOffsetMs;
 
       widget.controller.audioEngine.applySettings(_liveSettings);
+      widget.controller.audioEngine.audioOffsetMs = timingAMs;
       await widget.controller.audioEngine.playBgm(
         startMs: startMs,
         playbackRate: _liveSettings.playbackRate,
       );
       if (_isStaleBoot(gen)) return;
 
+      final initialVisualMs = startMs - timingAMs;
+      _resetAnswerSoundCursor(initialVisualMs);
+
       setState(() {
         _chart = chart;
-        _currentTimeMs = startMs;
-        _lastHoldTickMs = startMs;
+        _currentTimeMs = initialVisualMs;
+        _lastHoldTickMs = initialVisualMs;
         _loading = false;
       });
       _ticker?.start();
@@ -390,6 +407,10 @@ class _GameplayScreenState extends State<GameplayScreen>
       recentEvents: recentEvents,
       activeNoteIds: activeIds,
       completedNoteIds: completedIds,
+      litSustainNoteIds: activeIds,
+      justiceHeaven: 326,
+      heavenCombo: 48,
+      isAllJusticeCritical: false,
     );
 
     setState(() {
@@ -525,19 +546,121 @@ class _GameplayScreenState extends State<GameplayScreen>
     return bestMs;
   }
 
+  static List<double> _buildAnswerSoundTimeline(CompiledChart chart) {
+    final rawTimes = <double>[];
+    for (final n in chart.notes) {
+      if (n.type == NoteType.damage || n.isDecorativeAirCrush) continue;
+      rawTimes.add(n.timeMs);
+    }
+    if (rawTimes.isEmpty) return const <double>[];
+    rawTimes.sort();
+    final deduped = <double>[rawTimes.first];
+    for (int i = 1; i < rawTimes.length; i++) {
+      if (rawTimes[i] - deduped.last > 1.0) {
+        deduped.add(rawTimes[i]);
+      }
+    }
+    return List<double>.unmodifiable(deduped);
+  }
+
+  void _resetAnswerSoundCursor(double visualMs) {
+    int idx = 0;
+    while (idx < _answerSoundTimesMs.length &&
+        (_answerSoundTimesMs[idx] + _answerOffsetMs) < visualMs) {
+      idx++;
+    }
+    _nextAnswerSoundIndex = idx;
+  }
+
+  /// Triggers authentic Answer Sound (`noteFrame + (-1.0F) <= curFrame`)
+  /// driven strictly by Timing A (`visualMs = rawBgmMs - playTimingOffsetMs`),
+  /// completely decoupled from Timing B (`judgeTimingOffsetMs`).
+  void _stepAnswerSounds(double visualMs) {
+    bool firedThisTick = false;
+    while (_nextAnswerSoundIndex < _answerSoundTimesMs.length) {
+      final triggerMs = _answerSoundTimesMs[_nextAnswerSoundIndex] + _answerOffsetMs;
+      if (visualMs < triggerMs) break;
+      _nextAnswerSoundIndex++;
+      // Skip stale cues after large seeks/stalls; emit at most 1 Answer Sound per tick.
+      if (!firedThisTick && (visualMs - triggerMs) <= 80.0) {
+        firedThisTick = true;
+        widget.controller.audioEngine.triggerSfx(
+          SfxKind.tap,
+          volumeScale: 0.45,
+        );
+      }
+    }
+  }
+
+  /// Normalizes a committed [JudgeEvent] for highway popup rendering so
+  /// `Highway3DPainter` honors authentic 5-tier `JHV` (never shows FAST/LATE)
+  /// and accurately shows FAST/LATE for all non-JHV notes (Tap/HoldHead/
+  /// SlideHead/Flick/Air) using `ev.isFast` / `ev.isLate`.
+  static JudgeEvent _popupEventForHud(JudgeEvent ev, double visualMs) {
+    final double popupDeltaMs;
+    if (ev.isHeaven ||
+        ev.kind == JudgeKind.miss ||
+        (!ev.isFast && !ev.isLate)) {
+      popupDeltaMs = 0.0;
+    } else if (ev.isFast) {
+      if (ev.kind == JudgeKind.justiceCritical) {
+        popupDeltaMs = ev.deltaMs < -JudgeEvent.jhvDeadbandMs
+            ? ev.deltaMs
+            : -(JudgeEvent.jhvDeadbandMs + 1.0);
+      } else {
+        popupDeltaMs = ev.deltaMs < 0.0
+            ? ev.deltaMs
+            : -math.max(ev.deltaMs.abs(), 1.0);
+      }
+    } else {
+      if (ev.kind == JudgeKind.justiceCritical) {
+        popupDeltaMs = ev.deltaMs > JudgeEvent.jhvDeadbandMs
+            ? ev.deltaMs
+            : (JudgeEvent.jhvDeadbandMs + 1.0);
+      } else {
+        popupDeltaMs = ev.deltaMs > 0.0
+            ? ev.deltaMs
+            : math.max(ev.deltaMs.abs(), 1.0);
+      }
+    }
+    return ev.copyWith(timeMs: visualMs, deltaMs: popupDeltaMs);
+  }
+
   Future<void> _createFreshJudgeSession(CompiledChart chart) async {
     _session?.dispose();
-    _soundedNoteIds.clear();
+    _soundedEventKeys.clear();
     _recentPopupEvents.clear();
+    _lastHudFastLateDir = 0;
+    _lastHudFastLateMs = -9999.0;
     _autoAirSynth = AutoAirSynthesizer.fromChart(chart);
+    final timingAMs = _liveSettings.effectivePlayTimingOffsetMs;
+    final timingBMs = _liveSettings.effectiveJudgeTimingOffsetMs;
     _session = await widget.controller.bridge.createSession(
       chart,
       judgeConfig: <String, dynamic>{
+        'diffIdx': chart.diffIdx,
+        'diff_idx': chart.diffIdx,
+        'isCustom': _liveSettings.isCustom,
+        'is_custom': _liveSettings.isCustom,
+        'is120Hz': _liveSettings.is120Hz,
+        'is_120hz': _liveSettings.is120Hz,
+        if (_liveSettings.iniOverrideText != null &&
+            _liveSettings.iniOverrideText!.isNotEmpty) ...<String, dynamic>{
+          'iniOverrideText': _liveSettings.iniOverrideText,
+          'ini_override_text': _liveSettings.iniOverrideText,
+        },
+        // Timing A (`playTimingOffsetMs`): shifts visual + judge + Answer Sound.
+        'playTimingOffsetMs': timingAMs,
+        'play_timing_offset_ms': timingAMs,
+        'audioOffsetMs': timingAMs,
+        'audio_offset_ms': timingAMs,
+        // Timing B (`judgeTimingOffsetMs`): passed ONLY to the judge session.
+        'judgeTimingOffsetMs': timingBMs,
+        'judge_timing_offset_ms': timingBMs,
+        'judgeOffsetMs': timingBMs,
+        'judge_offset_ms': timingBMs,
         'autoPlay': _liveSettings.autoPlay,
-        // `judgeOffsetMs` is already applied once to `nowMs` in `_onTick`
-        // (`judgeMs = bgmMs - _liveSettings.judgeOffsetMs`), so keep 0.0 here
-        // to avoid double-subtracting in DartJudgeSession while matching native FFI.
-        'judgeOffsetMs': 0.0,
+        'auto_play': _liveSettings.autoPlay,
         'skillId': widget.controller.activeProfile.skillId,
       },
     );
@@ -566,8 +689,7 @@ class _GameplayScreenState extends State<GameplayScreen>
         final u = span <= 1e-6
             ? 1.0
             : ((timeMs - a.timeMs) / span).clamp(0.0, 1.0);
-        final t = b.isCurve ? (u * u * (3.0 - 2.0 * u)) : u;
-        return (a.lane + (b.lane - a.lane) * t, a.width + (b.width - a.width) * t);
+        return (a.lane + (b.lane - a.lane) * u, a.width + (b.width - a.width) * u);
       }
     }
     return (pts.last.lane, pts.last.width);
@@ -581,56 +703,154 @@ class _GameplayScreenState extends State<GameplayScreen>
     if (chart == null || session == null) return;
 
     _wallTimeSec = elapsed.inMicroseconds / 1000000.0;
-    final bgmMs = widget.controller.audioEngine.getSynchronizedClockMs();
+
+    // Timing A (`playTimingOffsetMs`) drives visual scrolling & Answer Sound;
+    // Timing B (`judgeTimingOffsetMs`) is applied exclusively inside the judge session.
+    final timingAMs = _liveSettings.effectivePlayTimingOffsetMs;
+    final timingBMs = _liveSettings.effectiveJudgeTimingOffsetMs;
+    final rawBgmMs = widget.controller.audioEngine.getRawBgmClockMs();
+    final visualMs = rawBgmMs - timingAMs;
 
     // Handle A-B loop wraparound in practice mode
     if (_abLoopActive &&
         _abPointA != null &&
         _abPointB != null &&
         _abPointB! > _abPointA! + 250.0 &&
-        bgmMs >= _abPointB!) {
+        visualMs >= _abPointB!) {
       _jumpToMs(_abPointA!);
       return;
     }
 
-    // Read unified input frame (multi-touch slider + 3-mode Air + keyboard + Wi-Fi)
-    final manualFrame = widget.controller.inputCoordinator.step();
-    final judgeMs = bgmMs - _liveSettings.judgeOffsetMs;
+    // Trigger authentic Answer Sound synced to Timing A (`visualMs`).
+    _stepAnswerSounds(visualMs);
 
-    // Auto-Air synthesis when enabled without full AutoPlay:
-    // Ground `sliderMask32` stays 100% player-controlled while Air sensors are
-    // synthesized deterministically for both Native Rust FFI & Dart fallback.
+    // Query 120Hz input substep queue (`List<InputSubstep>`) so intra-frame
+    // rapid 0->1->0 press/release transitions are NEVER lost across FFI.
+    final List<InputSubstep> rawSubsteps =
+        widget.controller.inputCoordinator.stepSubsteps(nowMs: rawBgmMs);
+    final InputFrameState latestManualFrame =
+        widget.controller.inputCoordinator.lastFrame;
+
+    final List<InputSubstep> orderedSubsteps;
+    if (rawSubsteps.isEmpty) {
+      orderedSubsteps = <InputSubstep>[
+        InputSubstep(
+          nowMs: rawBgmMs,
+          sliderMask32: latestManualFrame.sliderMask32,
+          airMask6: latestManualFrame.airMask6,
+          airMotion: latestManualFrame.airMotion,
+        ),
+      ];
+    } else if (rawSubsteps.length == 1) {
+      orderedSubsteps = rawSubsteps;
+    } else {
+      bool isSorted = true;
+      for (int i = 1; i < rawSubsteps.length; i++) {
+        if (rawSubsteps[i].nowMs < rawSubsteps[i - 1].nowMs) {
+          isSorted = false;
+          break;
+        }
+      }
+      orderedSubsteps = isSorted
+          ? rawSubsteps
+          : (List<InputSubstep>.from(rawSubsteps)
+            ..sort((a, b) => a.nowMs.compareTo(b.nowMs)));
+    }
+
+    // Step judge session sequentially per ascending 120Hz substep, merging
+    // Auto-Air per substep while keeping ground `sliderMask32` 100% manual.
     final autoAirActive = _liveSettings.autoAir && !_liveSettings.autoPlay;
-    final AutoAirFrame? autoAirFrame = (autoAirActive && _autoAirSynth != null)
-        ? _autoAirSynth!.step(
-            nowMs: judgeMs,
-            completedNoteIds: _snapshot.completedNoteIds,
-          )
-        : null;
-    final effectiveFrame = autoAirFrame != null
-        ? AutoAirSynthesizer.mergeWithManualFrame(manualFrame, autoAirFrame)
-        : manualFrame;
+    SessionSnapshot latestSnap = _snapshot;
+    final frameStepEvents = <JudgeEvent>[];
+    AutoAirFrame? lastAutoAirFrame;
+    int lastSliderMask32 = latestManualFrame.sliderMask32;
+    int lastAirMask6 = latestManualFrame.airMask6;
+    int lastAirMotion = latestManualFrame.airMotion;
 
-    final snap = session.step(
-      nowMs: judgeMs,
-      sliderMask32: effectiveFrame.sliderMask32,
-      airMask6: effectiveFrame.airMask6,
-      airMotion: effectiveFrame.airMotion,
+    for (final sub in orderedSubsteps) {
+      int stepAirMask6 = sub.airMask6;
+      int stepAirMotion = sub.airMotion;
+      if (autoAirActive && _autoAirSynth != null) {
+        final autoAirNowMs = sub.nowMs - timingAMs - timingBMs;
+        final autoFrame = _autoAirSynth!.step(
+          nowMs: autoAirNowMs,
+          completedNoteIds: latestSnap.completedNoteIds,
+        );
+        lastAutoAirFrame = autoFrame;
+        stepAirMask6 = autoFrame.airMask6;
+        stepAirMotion = autoFrame.airMotion;
+      }
+      lastSliderMask32 = sub.sliderMask32;
+      lastAirMask6 = stepAirMask6;
+      lastAirMotion = stepAirMotion;
+
+      latestSnap = session.step(
+        nowMs: sub.nowMs,
+        sliderMask32: sub.sliderMask32,
+        airMask6: stepAirMask6,
+        airMotion: stepAirMotion,
+      );
+      if (latestSnap.recentEvents.isNotEmpty) {
+        frameStepEvents.addAll(latestSnap.recentEvents);
+      }
+    }
+
+    final effectiveFrame = InputFrameState(
+      sliderMask32: lastSliderMask32,
+      airMask6: lastAirMask6,
+      airMotion: lastAirMotion,
+      cellIntensities: latestManualFrame.cellIntensities,
+      activePointerCount: latestManualFrame.activePointerCount,
     );
 
-    // 1. Trigger authentic low-latency hit SFX & append newly judged notes into
-    //    our persistent rolling popup buffer stamped with the live render clock
-    //    (`bgmMs`), preventing single-frame disappearance & judgeOffset clock drift!
-    for (final ev in snap.recentEvents) {
-      if (_soundedNoteIds.add(ev.noteId)) {
-        final noteType = _noteTypeById[ev.noteId] ??
-            (ev.isAir ? NoteType.airUp : NoteType.tap);
-        widget.controller.audioEngine.triggerHitSfx(noteType, ev.kind);
+    // 1. Trigger authentic low-latency hit SFX using composite `(noteId, sfxStage, tickSeq)`
+    //    dedup and append committed events into our persistent popup buffer:
+    //    - `sfxStage == 1` (Flick Stage 1 touch-down): play Tap SE (0) ONLY, NO popup!
+    //    - `sfxStage == 2` (Flick Stage 2 slash commit): play Slash SE (6) + popup & HUD F/L.
+    //    - `sfxStage == 0` (normal note / sustain tick): normal hit SFX + popup & HUD F/L.
+    final flMode = _liveSettings.effectiveFastLateDisplayMode;
+    for (final ev in frameStepEvents) {
+      final isNewEvent =
+          _soundedEventKeys.add((ev.noteId, ev.sfxStage, ev.tickSeq));
+      if (ev.sfxStage == 1) {
+        if (isNewEvent) {
+          widget.controller.audioEngine.triggerSfx(SfxKind.tap);
+        }
+        continue;
       }
-      _recentPopupEvents.add(ev.copyWith(timeMs: bgmMs));
+
+      if (isNewEvent) {
+        if (ev.sfxStage == 2) {
+          if (ev.kind != JudgeKind.miss) {
+            widget.controller.audioEngine.triggerHitSfx(
+              NoteType.flick,
+              ev.kind,
+            );
+          }
+        } else {
+          final noteType = _noteTypeById[ev.noteId] ??
+              (ev.isAir ? NoteType.airUp : NoteType.tap);
+          widget.controller.audioEngine.triggerHitSfx(noteType, ev.kind);
+        }
+      }
+
+      final hudPopupEv = _popupEventForHud(ev, visualMs);
+      _recentPopupEvents.add(hudPopupEv);
+
+      if (!ev.isHeaven &&
+          ev.kind != JudgeKind.miss &&
+          (ev.isFast || ev.isLate) &&
+          flMode.shouldDisplayFor(
+            ev.kind,
+            hudPopupEv.deltaMs,
+            isHeaven: ev.isHeaven,
+          )) {
+        _lastHudFastLateDir = ev.isFast ? -1 : 1;
+        _lastHudFastLateMs = visualMs;
+      }
     }
     _recentPopupEvents.removeWhere((ev) {
-      final age = bgmMs - ev.timeMs;
+      final age = visualMs - ev.timeMs;
       return age < -50.0 || age > 650.0;
     });
     if (_recentPopupEvents.length > 64) {
@@ -638,12 +858,16 @@ class _GameplayScreenState extends State<GameplayScreen>
     }
 
     // 2. Trigger subtle periodic `holdTick` SFX while actively holding Hold/Slide
+    //    using authoritative `litSustainNoteIds` (with fallback to `activeNoteIds`).
+    final litIds = latestSnap.litSustainNoteIds.isNotEmpty
+        ? latestSnap.litSustainNoteIds
+        : latestSnap.activeNoteIds;
     bool hasActiveHoldOrSlide = false;
     int autoMask16 = 0;
-    int autoAir6 = autoAirFrame?.visualAirMask6 ?? 0;
-    int autoAirDir = autoAirFrame?.visualAirMotion ?? 0;
+    int autoAir6 = lastAutoAirFrame?.visualAirMask6 ?? 0;
+    int autoAirDir = lastAutoAirFrame?.visualAirMotion ?? 0;
 
-    for (final activeId in snap.activeNoteIds) {
+    for (final activeId in litIds) {
       final n = _noteById[activeId];
       if (n == null) continue;
       if (n.type == NoteType.hold ||
@@ -653,7 +877,7 @@ class _GameplayScreenState extends State<GameplayScreen>
         if (_liveSettings.autoPlay) {
           final (double curLane, double curWidth) =
               (n.type == NoteType.slide || n.type == NoteType.slideCurve)
-                  ? _sampleSlideLaneWidthAt(n, judgeMs)
+                  ? _sampleSlideLaneWidthAt(n, visualMs)
                   : (n.lane.toDouble(), n.width.toDouble());
           final startLane = curLane.floor().clamp(0, 15);
           final endLane = (curLane + curWidth).ceil().clamp(1, 16);
@@ -667,8 +891,8 @@ class _GameplayScreenState extends State<GameplayScreen>
       }
     }
 
-    if (hasActiveHoldOrSlide && bgmMs - _lastHoldTickMs >= 125.0) {
-      _lastHoldTickMs = bgmMs;
+    if (hasActiveHoldOrSlide && visualMs - _lastHoldTickMs >= 125.0) {
+      _lastHoldTickMs = visualMs;
       widget.controller.audioEngine.triggerHoldTickSfx(volumeScale: 0.42);
     }
 
@@ -676,7 +900,7 @@ class _GameplayScreenState extends State<GameplayScreen>
     //    Auto-Air & note hits using persistent timed events (full 150ms flash!)
     for (int i = _recentPopupEvents.length - 1; i >= 0; i--) {
       final ev = _recentPopupEvents[i];
-      final age = bgmMs - ev.timeMs;
+      final age = visualMs - ev.timeMs;
       if (age < 0 || age > 150.0 || ev.kind == JudgeKind.miss) continue;
       for (int k = ev.lane; k < ev.lane + ev.width && k < 16; k++) {
         if (k >= 0) autoMask16 |= (1 << k);
@@ -692,12 +916,14 @@ class _GameplayScreenState extends State<GameplayScreen>
       }
     }
 
-    final mergedSnap = snap.copyWith(
+    final mergedSnap = latestSnap.copyWith(
       recentEvents: List<JudgeEvent>.unmodifiable(_recentPopupEvents),
+      activeNoteIds: litIds,
+      litSustainNoteIds: latestSnap.litSustainNoteIds,
     );
 
     setState(() {
-      _currentTimeMs = bgmMs;
+      _currentTimeMs = visualMs;
       _inputFrame = effectiveFrame;
       _snapshot = mergedSnap;
       _autoHighlightLaneMask16 = autoMask16;
@@ -707,7 +933,7 @@ class _GameplayScreenState extends State<GameplayScreen>
 
     // Auto-finish when chart ends (disabled while actively looping an A-B segment)
     final endTimeMs = math.max(chart.durationMs, 3000.0) + 1200.0;
-    if (!_abLoopActive && bgmMs >= endTimeMs) {
+    if (!_abLoopActive && visualMs >= endTimeMs) {
       _completeChart();
     }
   }
@@ -751,8 +977,12 @@ class _GameplayScreenState extends State<GameplayScreen>
     if (chart == null) return;
     final clamped =
         targetMs.clamp(0.0, math.max(1000.0, chart.durationMs)).toDouble();
+    final timingAMs = _liveSettings.effectivePlayTimingOffsetMs;
     await _createFreshJudgeSession(chart);
-    await widget.controller.audioEngine.seekBgm(clamped);
+    await widget.controller.audioEngine.seekBgm(
+      math.max(0.0, clamped + timingAMs),
+    );
+    _resetAnswerSoundCursor(clamped);
     if (!mounted) return;
     setState(() {
       _currentTimeMs = clamped;
@@ -1002,10 +1232,28 @@ class _GameplayScreenState extends State<GameplayScreen>
                 final statsBottom = showStats
                     ? (hudH + 8.0 + (showFastLate ? 116.0 : 78.0))
                     : hudH;
-                final autoAirTop = showStats ? (statsBottom + 8.0) : (hudH + 12.0);
-                final leftDockTop = showAutoAir
+                final showHeavenOrAjc = showStats &&
+                    (_snapshot.isAllJusticeCritical ||
+                        _snapshot.heavenCombo > 0);
+                final showLiveFlFlash = showStats &&
+                    showFastLate &&
+                    _lastHudFastLateDir != 0 &&
+                    (_currentTimeMs - _lastHudFastLateMs) >= 0.0 &&
+                    (_currentTimeMs - _lastHudFastLateMs) <= 450.0;
+
+                double nextLeftY = showStats ? (statsBottom + 8.0) : (hudH + 12.0);
+                final double heavenAjcTop = nextLeftY;
+                if (showHeavenOrAjc) {
+                  nextLeftY += 28.0;
+                }
+                final double liveFlTop = nextLeftY;
+                if (showLiveFlFlash) {
+                  nextLeftY += 26.0;
+                }
+                final double autoAirTop = nextLeftY;
+                final double leftDockTop = showAutoAir
                     ? (autoAirTop + 32.0)
-                    : (showStats ? (statsBottom + 10.0) : (hudH + 8.0));
+                    : (showStats ? (nextLeftY + 2.0) : (hudH + 8.0));
 
                 // Verify dynamically against the 3D highway left rail so the
                 // side dock stays 100% outside all 16 lanes at every aspect ratio.
@@ -1031,6 +1279,101 @@ class _GameplayScreenState extends State<GameplayScreen>
                 return Stack(
                   fit: StackFit.expand,
                   children: [
+                    if (showHeavenOrAjc)
+                      Positioned(
+                        top: heavenAjcTop,
+                        left: 10,
+                        child: SafeArea(
+                          bottom: false,
+                          child: IgnorePointer(
+                            child: ArcadeParallelogramStrip(
+                              key: _snapshot.isAllJusticeCritical
+                                  ? const Key('gameplay_ajc_hud_badge')
+                                  : const Key('gameplay_heaven_combo_hud_badge'),
+                              skewOffset: 7,
+                              color: _snapshot.isAllJusticeCritical
+                                  ? const Color(0xF2FFE100)
+                                  : const Color(0xE60D1C38),
+                              borderColor: _snapshot.isAllJusticeCritical
+                                  ? ArcadeXversePalette.xverseCyan
+                                  : ArcadeXversePalette.xverseGold,
+                              borderWidth: 1.6,
+                              showStripes: false,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 3,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (_snapshot.isAllJusticeCritical) ...[
+                                    const Text(
+                                      'AJC',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 1.2,
+                                        color: ArcadeXversePalette.xverseInk,
+                                      ),
+                                    ),
+                                    if (_snapshot.heavenCombo > 0)
+                                      const SizedBox(width: 6),
+                                  ],
+                                  if (_snapshot.heavenCombo > 0)
+                                    Text(
+                                      'JHV ${_snapshot.heavenCombo}',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 0.8,
+                                        color: _snapshot.isAllJusticeCritical
+                                            ? const Color(0xFF0369A1)
+                                            : const Color(0xFFFFE885),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (showLiveFlFlash)
+                      Positioned(
+                        top: liveFlTop,
+                        left: 10,
+                        child: SafeArea(
+                          bottom: false,
+                          child: IgnorePointer(
+                            child: ArcadeParallelogramStrip(
+                              key: const Key('gameplay_live_fast_late_badge'),
+                              skewOffset: 7,
+                              color: _lastHudFastLateDir < 0
+                                  ? const Color(0xE60B2A3D)
+                                  : const Color(0xE63B0A24),
+                              borderColor: _lastHudFastLateDir < 0
+                                  ? ArcadeXversePalette.xverseCyan
+                                  : ArcadeXversePalette.xverseMagenta,
+                              borderWidth: 1.5,
+                              showStripes: false,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 2.5,
+                              ),
+                              child: Text(
+                                _lastHudFastLateDir < 0 ? 'FAST' : 'LATE',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 1.4,
+                                  color: _lastHudFastLateDir < 0
+                                      ? const Color(0xFF56D4FF)
+                                      : const Color(0xFFFF7A90),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     if (showAutoAir)
                       Positioned(
                         top: autoAirTop,

@@ -348,6 +348,8 @@ class HighwayRenderScratch {
   final Float32List ribbonSliceSpinYR = Float32List(maxRibbonSlices);
   final Float64List ribbonSliceTimeMs = Float64List(maxRibbonSlices);
   final Float32List ribbonSliceV = Float32List(maxRibbonSlices);
+  final List<double> soflanBreakpoints = <double>[];
+  final List<double> soflanSpanTimes = <double>[];
 
   // Smooth per-note visual highlight/dim envelope (0.0=dimmed, 0.5=normal, 1.0=active)
   // preventing 1-frame bright/dark flash on transient touch/judge jitter.
@@ -2005,6 +2007,227 @@ class Highway3DPainter extends CustomPainter {
   bool _isLongNoteDimmed(ChartNote note, bool isActive) =>
       !isActive && currentTimeMs > note.timeMs + 135.0;
 
+  double _pointZ(
+    HighwayProjection proj,
+    SoflanTimeline timeline,
+    double timeMs, {
+    int hiSpeedGroup = 0,
+    double scrollSpeed = 1.0,
+  }) {
+    return proj.visualMsToZ(
+      timeline.relativeVisualMsForPoint(
+        timeMs,
+        currentTimeMs,
+        hiSpeedGroup: hiSpeedGroup,
+        scrollSpeed: scrollSpeed,
+      ),
+    );
+  }
+
+  /// Subdivides a ribbon segment `(t0..t1)` into depth-monotone sub-segments so
+  /// ribbons spanning `SFL`/`SLP` freezes (`0.0x`), speed changes, or reversals
+  /// (`< 0.0x`) obey the Monotone Slice Invariant without ever clipping away
+  /// visible interiors, and cleanly connects split-group / split-DCM vertices.
+  void _forEachMonotoneSpan(
+    HighwayProjection proj,
+    SoflanTimeline timeline, {
+    required double t0,
+    required double l0,
+    required double w0,
+    required int g0,
+    required double s0,
+    required double t1,
+    required double l1,
+    required double w1,
+    required int g1,
+    required double s1,
+    bool isCurve = false,
+    int curveSubSteps = 1,
+    double prevLane = 0.0,
+    double nextLane = 0.0,
+    required void Function(
+      double timeA,
+      double zA,
+      double laneA,
+      double widthA,
+      double timeB,
+      double zB,
+      double laneB,
+      double widthB,
+    ) emit,
+  }) {
+    final dt = t1 - t0;
+    final sameAttrs = g0 == g1 && (s0 - s1).abs() < 1e-9;
+
+    if (dt.abs() <= 1e-6) {
+      emit(
+        t0,
+        _pointZ(proj, timeline, t0, hiSpeedGroup: g0, scrollSpeed: s0),
+        l0.clamp(0.0, 16.0),
+        w0.clamp(1.0, 16.0),
+        t1,
+        _pointZ(proj, timeline, t1, hiSpeedGroup: g1, scrollSpeed: s1),
+        l1.clamp(0.0, 16.0),
+        w1.clamp(1.0, 16.0),
+      );
+      return;
+    }
+
+    double sampleLane(double u) {
+      final raw = isCurve
+          ? _catmullRom(prevLane, l0, l1, nextLane, u)
+          : l0 + (l1 - l0) * u;
+      return raw.clamp(0.0, 16.0);
+    }
+
+    double sampleWidth(double u) => (w0 + (w1 - w0) * u).clamp(1.0, 16.0);
+
+    if (!sameAttrs) {
+      final zStart =
+          _pointZ(proj, timeline, t0, hiSpeedGroup: g0, scrollSpeed: s0);
+      final zEnd =
+          _pointZ(proj, timeline, t1, hiSpeedGroup: g1, scrollSpeed: s1);
+      if (!isCurve || curveSubSteps <= 1) {
+        emit(
+          t0,
+          zStart,
+          l0.clamp(0.0, 16.0),
+          w0.clamp(1.0, 16.0),
+          t1,
+          zEnd,
+          l1.clamp(0.0, 16.0),
+          w1.clamp(1.0, 16.0),
+        );
+        return;
+      }
+      for (int k = 0; k < curveSubSteps; k++) {
+        final u0 = k / curveSubSteps;
+        final u1 = (k + 1) / curveSubSteps;
+        emit(
+          t0 + dt * u0,
+          zStart + (zEnd - zStart) * u0,
+          sampleLane(u0),
+          sampleWidth(u0),
+          t0 + dt * u1,
+          zStart + (zEnd - zStart) * u1,
+          sampleLane(u1),
+          sampleWidth(u1),
+        );
+      }
+      return;
+    }
+
+    // Uniform (hiSpeedGroup, scrollSpeed) across this span.
+    final hasTimelineBreaks = timeline.segmentCountFor(g0) > 1;
+    if (!hasTimelineBreaks) {
+      if (!isCurve || curveSubSteps <= 1) {
+        emit(
+          t0,
+          _pointZ(proj, timeline, t0, hiSpeedGroup: g0, scrollSpeed: s0),
+          l0.clamp(0.0, 16.0),
+          w0.clamp(1.0, 16.0),
+          t1,
+          _pointZ(proj, timeline, t1, hiSpeedGroup: g0, scrollSpeed: s0),
+          l1.clamp(0.0, 16.0),
+          w1.clamp(1.0, 16.0),
+        );
+        return;
+      }
+      for (int k = 0; k < curveSubSteps; k++) {
+        final u0 = k / curveSubSteps;
+        final u1 = (k + 1) / curveSubSteps;
+        final ta = t0 + dt * u0;
+        final tb = t0 + dt * u1;
+        emit(
+          ta,
+          _pointZ(proj, timeline, ta, hiSpeedGroup: g0, scrollSpeed: s0),
+          sampleLane(u0),
+          sampleWidth(u0),
+          tb,
+          _pointZ(proj, timeline, tb, hiSpeedGroup: g0, scrollSpeed: s0),
+          sampleLane(u1),
+          sampleWidth(u1),
+        );
+      }
+      return;
+    }
+
+    // Collect interior SoflanTimeline breakpoints within (t0, t1) for group g0.
+    final bps = scratch.soflanBreakpoints;
+    timeline.collectBreakpointsInRange(t0, t1, bps, hiSpeedGroup: g0);
+    if (bps.isEmpty) {
+      if (!isCurve || curveSubSteps <= 1) {
+        emit(
+          t0,
+          _pointZ(proj, timeline, t0, hiSpeedGroup: g0, scrollSpeed: s0),
+          l0.clamp(0.0, 16.0),
+          w0.clamp(1.0, 16.0),
+          t1,
+          _pointZ(proj, timeline, t1, hiSpeedGroup: g0, scrollSpeed: s0),
+          l1.clamp(0.0, 16.0),
+          w1.clamp(1.0, 16.0),
+        );
+        return;
+      }
+      for (int k = 0; k < curveSubSteps; k++) {
+        final u0 = k / curveSubSteps;
+        final u1 = (k + 1) / curveSubSteps;
+        final ta = t0 + dt * u0;
+        final tb = t0 + dt * u1;
+        emit(
+          ta,
+          _pointZ(proj, timeline, ta, hiSpeedGroup: g0, scrollSpeed: s0),
+          sampleLane(u0),
+          sampleWidth(u0),
+          tb,
+          _pointZ(proj, timeline, tb, hiSpeedGroup: g0, scrollSpeed: s0),
+          sampleLane(u1),
+          sampleWidth(u1),
+        );
+      }
+      return;
+    }
+
+    // Merge uniform curve samples (if any) with Soflan breakpoints into scratch.soflanSpanTimes.
+    final times = scratch.soflanSpanTimes..clear();
+    final steps = (isCurve && curveSubSteps > 1) ? curveSubSteps : 1;
+    for (int k = 0; k <= steps; k++) {
+      times.add(t0 + dt * (k / steps));
+    }
+    for (int b = 0; b < bps.length; b++) {
+      times.add(bps[b]);
+    }
+    if (dt >= 0.0) {
+      times.sort();
+    } else {
+      times.sort((a, b) => b.compareTo(a));
+    }
+
+    double prevT = times[0];
+    double prevU = 0.0;
+    double prevZ =
+        _pointZ(proj, timeline, prevT, hiSpeedGroup: g0, scrollSpeed: s0);
+    double prevL = sampleLane(0.0);
+    double prevW = sampleWidth(0.0);
+    for (int i = 1; i < times.length; i++) {
+      final curT = times[i];
+      if ((curT - prevT).abs() < 1e-5) continue;
+      final curU = ((curT - t0) / dt).clamp(0.0, 1.0);
+      final curZ =
+          _pointZ(proj, timeline, curT, hiSpeedGroup: g0, scrollSpeed: s0);
+      final curL = sampleLane(curU);
+      final curW = sampleWidth(curU);
+      emit(prevT, prevZ, prevL, prevW, curT, curZ, curL, curW);
+      prevT = curT;
+      prevU = curU;
+      prevZ = curZ;
+      prevL = curL;
+      prevW = curW;
+    }
+    // Silence unused-local analyzer check while documenting final progress.
+    assert(prevU >= 0.0);
+  }
+
   void _paintAuthenticNotesPass2(
     Canvas canvas,
     HighwayProjection proj,
@@ -2014,9 +2237,11 @@ class Highway3DPainter extends CustomPainter {
   ) {
     final activeIds = snapshot.activeNoteIds;
     final completedIds = snapshot.completedNoteIds;
-    final nowPhi0 = timeline.visualPositionMs(currentTimeMs);
-    final phiLow0 = nowPhi0 + HighwayProjection.zBot / proj.kz;
-    final phiHigh0 = nowPhi0 + proj.zCover / proj.kz;
+    // Include Air arrow/prism near-fade margin (`safeNearClip - 0.14`) so
+    // fading aerial notes past the judge line are never prematurely culled.
+    final minRelVisualMs =
+        (proj.safeNearClip - 0.14) * HighwayProjection.zFar / proj.kz;
+    final maxRelVisualMs = proj.zCover / proj.kz;
 
     final ribbons = scratch.visRibbons..clear();
     final groundNotes = scratch.visGroundNotes..clear();
@@ -2025,62 +2250,83 @@ class Highway3DPainter extends CustomPainter {
     final volAir = scratch.visVolumetricAir..clear();
 
     final notes = chart.notes;
-    final singleGroup = chart.speedEvents.every((e) => e.hiSpeedGroup == 0);
-    for (int i = 0; i < notes.length; i++) {
-      final note = notes[i];
-      if (note.hiSpeedGroup == 0) {
-        if (singleGroup &&
-            chartIdx.suffixPhiMin[i] > phiHigh0 &&
-            chartIdx.notePhiMin[i] > phiHigh0) {
-          break;
+    chartIdx.forEachVisibleIndex(
+      currentTimeMs: currentTimeMs,
+      minRelativeVisualMs: minRelVisualMs,
+      maxRelativeVisualMs: maxRelVisualMs,
+      onVisible: (int i) {
+        final note = notes[i];
+        // Defense-in-depth: NEVER cull a sustained Hold/Slide/AirHold ribbon
+        // before `currentTimeMs >= note.effectiveEndMs` even if a session
+        // prematurely added its ID to `completedNoteIds`.
+        final isSustained = _isSustainedNote(note);
+        if (completedIds.contains(note.id) &&
+            (!isSustained || currentTimeMs >= note.effectiveEndMs)) {
+          return;
         }
-        if (chartIdx.notePhiMax[i] < phiLow0 ||
-            chartIdx.notePhiMin[i] > phiHigh0) {
-          continue;
+
+        switch (note.type) {
+          case NoteType.hold:
+          case NoteType.slide:
+          case NoteType.slideCurve:
+            ribbons.add(note);
+            groundNotes.add(note);
+            break;
+          case NoteType.airHold:
+            airHolds.add(note);
+            groundNotes.add(note);
+            break;
+          case NoteType.airAction:
+            if (note.isAirCrush) {
+              airCrushes.add(note);
+            } else {
+              volAir.add(note);
+            }
+            break;
+          case NoteType.airUp:
+          case NoteType.airDown:
+          case NoteType.airUpLeft:
+          case NoteType.airUpRight:
+          case NoteType.airDownLeft:
+          case NoteType.airDownRight:
+            volAir.add(note);
+            break;
+          case NoteType.tap:
+          case NoteType.exTap:
+          case NoteType.flick:
+          case NoteType.damage:
+            groundNotes.add(note);
+            break;
         }
-      }
-      // Defense-in-depth: NEVER cull a sustained Hold/Slide/AirHold ribbon
-      // before `currentTimeMs >= note.effectiveEndMs` even if a session
-      // prematurely added its ID to `completedNoteIds`.
-      final isSustained = _isSustainedNote(note);
-      if (completedIds.contains(note.id) &&
-          (!isSustained || currentTimeMs >= note.effectiveEndMs)) {
-        continue;
+      },
+    );
+
+    // Under multi-group `SLA`/`SLP`, Donkama `DCM` overtaking, or reverse
+    // Soflan (`speed < 0`), `timeMs` order no longer guarantees far-to-near `Z`
+    // order. Sort ascending by relative visual depth so reverse iteration paints
+    // strictly far -> near! (Zero overhead on standard monotone charts.)
+    if (!chartIdx.isMonotoneGroup0) {
+      int compareByAscDepth(ChartNote a, ChartNote b) {
+        final za = timeline.relativeVisualMsForPoint(
+          a.timeMs,
+          currentTimeMs,
+          hiSpeedGroup: a.hiSpeedGroup,
+          scrollSpeed: a.scrollSpeed,
+        );
+        final zb = timeline.relativeVisualMsForPoint(
+          b.timeMs,
+          currentTimeMs,
+          hiSpeedGroup: b.hiSpeedGroup,
+          scrollSpeed: b.scrollSpeed,
+        );
+        final c = za.compareTo(zb);
+        if (c != 0) return c;
+        final tc = a.timeMs.compareTo(b.timeMs);
+        return tc != 0 ? tc : a.id.compareTo(b.id);
       }
 
-      switch (note.type) {
-        case NoteType.hold:
-        case NoteType.slide:
-        case NoteType.slideCurve:
-          ribbons.add(note);
-          groundNotes.add(note);
-          break;
-        case NoteType.airHold:
-          airHolds.add(note);
-          groundNotes.add(note);
-          break;
-        case NoteType.airAction:
-          if (note.isAirCrush) {
-            airCrushes.add(note);
-          } else {
-            volAir.add(note);
-          }
-          break;
-        case NoteType.airUp:
-        case NoteType.airDown:
-        case NoteType.airUpLeft:
-        case NoteType.airUpRight:
-        case NoteType.airDownLeft:
-        case NoteType.airDownRight:
-          volAir.add(note);
-          break;
-        case NoteType.tap:
-        case NoteType.exTap:
-        case NoteType.flick:
-        case NoteType.damage:
-          groundNotes.add(note);
-          break;
-      }
+      if (groundNotes.length > 1) groundNotes.sort(compareByAscDepth);
+      if (volAir.length > 1) volAir.sort(compareByAscDepth);
     }
 
     final airRibbonDensity =
@@ -2350,41 +2596,13 @@ class Highway3DPainter extends CustomPainter {
     NoteTextureAtlas atlas, {
     required bool isActive,
   }) {
-    final zHead = proj.visualMsToZ(
-      timeline.relativeVisualMs(
-        note.timeMs,
-        currentTimeMs,
-        hiSpeedGroup: note.hiSpeedGroup,
-      ),
-    );
-    final zTail = proj.visualMsToZ(
-      timeline.relativeVisualMs(
-        note.effectiveEndMs,
-        currentTimeMs,
-        hiSpeedGroup: note.hiSpeedGroup,
-      ),
-    );
+    final pts = note.slidePoints;
+    final gHead = pts.isNotEmpty ? pts.first.hiSpeedGroup : note.hiSpeedGroup;
+    final sHead = pts.isNotEmpty ? pts.first.scrollSpeed : note.scrollSpeed;
+    final gTail = pts.length >= 2 ? pts.last.hiSpeedGroup : note.hiSpeedGroup;
+    final sTail = pts.length >= 2 ? pts.last.scrollSpeed : note.scrollSpeed;
     final isDimmed = _isLongNoteDimmed(note, isActive);
-    final clipped = proj.clipSegment(
-      z0: zHead,
-      lane0: note.lane.toDouble(),
-      width0: note.width.toDouble(),
-      z1: zTail,
-      lane1: note.lane.toDouble(),
-      width1: note.width.toDouble(),
-      minZ: isActive ? 0.0 : proj.safeNearClip,
-    );
-    if (clipped == null || (clipped.z1 - clipped.z0).abs() < 1e-5) return;
-
-    final zStart = math.min(clipped.z0, clipped.z1);
-    scratch.lastRenderedRibbonNoteIds.add(note.id);
-    if (isActive) scratch.lastActiveRibbonNoteIds.add(note.id);
-    if (isDimmed) scratch.lastDimmedRibbonNoteIds.add(note.id);
-    scratch.lastRibbonLeadingEdge[note.id] = (
-      zNorm: zStart,
-      lane: clipped.lane0,
-      width: clipped.width0,
-    );
+    final minClipZ = isActive ? 0.0 : proj.safeNearClip;
 
     final energy = scratch.smoothRibbonEnergy(
       note.id,
@@ -2404,132 +2622,202 @@ class Highway3DPainter extends CustomPainter {
       activeArgb: 0xEBFFFCE0,
     );
 
-    // Recover exact note-local timestamps at the clipped endpoints so UV V is
-    // 100% locked to the note's own body (0 Hz strobe at every note speed).
-    final dzRaw = zTail - zHead;
-    double segTime0 = note.timeMs;
-    double segTime1 = note.effectiveEndMs;
-    if (dzRaw.abs() > 1e-7) {
-      final tClip0 = ((clipped.z0 - zHead) / dzRaw).clamp(0.0, 1.0);
-      final tClip1 = ((clipped.z1 - zHead) / dzRaw).clamp(0.0, 1.0);
-      segTime0 = note.timeMs + (note.effectiveEndMs - note.timeMs) * tClip0;
-      segTime1 = note.timeMs + (note.effectiveEndMs - note.timeMs) * tClip1;
-    }
-
-    // Smooth subdivision count (never snaps 4->2->1 abruptly) into ONE
-    // continuous zero-seam indexed triangle strip!
-    final steps = ((clipped.z1 - clipped.z0).abs() / 0.065)
-        .ceil()
-        .clamp(2, 16);
-    final sliceCount = steps + 1;
-    final leftL = clipped.lane0 + 0.04;
-    final rightL = clipped.lane0 + clipped.width0 - 0.04;
+    final holdImg = atlas.holdJoint;
     final sliceXL = scratch.ribbonSliceXL;
     final sliceYL = scratch.ribbonSliceYL;
     final sliceXR = scratch.ribbonSliceXR;
     final sliceYR = scratch.ribbonSliceYR;
     final sliceT = scratch.ribbonSliceTimeMs;
 
-    for (int i = 0; i < sliceCount; i++) {
-      final f = i / steps;
-      final z = clipped.z0 + (clipped.z1 - clipped.z0) * f;
-      final pL = proj.projectGround(leftL, z);
-      final pR = proj.projectGround(rightL, z);
-      sliceXL[i] = pL.x;
-      sliceYL[i] = pL.y;
-      sliceXR[i] = pR.x;
-      sliceYR[i] = pR.y;
-      sliceT[i] = segTime0 + (segTime1 - segTime0) * f;
-    }
+    bool renderedAny = false;
+    double bestLeadZ = double.infinity;
+    double bestLeadLane = note.lane.toDouble();
+    double bestLeadWidth = note.width.toDouble();
 
-    final holdImg = atlas.holdJoint;
-    if (holdImg != null) {
-      final imgW = holdImg.width.toDouble();
-      final imgH = holdImg.height.toDouble();
-      final sliceV = scratch.ribbonSliceV;
-      for (int i = 0; i < sliceCount; i++) {
-        sliceV[i] = computeNoteAnchoredRibbonV(
-          sampleTimeMs: sliceT[i],
-          noteStartMs: note.timeMs,
-          noteEndMs: note.effectiveEndMs,
-          texHeight: imgH,
-          vHeadRatio: 0.91,
-          vTailRatio: 0.12,
-        );
-      }
-      _drawTexturedRibbonStrip(
-        canvas,
-        holdImg,
-        sliceCount: sliceCount,
-        uLeft: 0.5,
-        uRight: imgW - 0.5,
-        sliceXL: sliceXL,
-        sliceYL: sliceYL,
-        sliceXR: sliceXR,
-        sliceYR: sliceYR,
-        sliceV: sliceV,
-        argb: ribbonArgb,
+    void paintHoldSubSpan(
+      double timeA,
+      double zA,
+      double laneA,
+      double widthA,
+      double timeB,
+      double zB,
+      double laneB,
+      double widthB,
+    ) {
+      final clipped = proj.clipSegment(
+        z0: zA,
+        lane0: laneA,
+        width0: widthA,
+        z1: zB,
+        lane1: laneB,
+        width1: widthB,
+        minZ: minClipZ,
       );
+      if (clipped == null || (clipped.z1 - clipped.z0).abs() < 1e-5) return;
 
-      // Soft active edge aura (`chu_notes_slidejoint_effect_v10.dds`, bright at
-      // left/right borders and transparent in the center) — illuminates edges
-      // cleanly when held without blowing out or strobing the ribbon interior!
-      if (energy > 0.52 && atlas.slideJointEffect != null) {
-        final effImg = atlas.slideJointEffect!;
-        final auraStrength = ((energy - 0.52) / 0.48).clamp(0.0, 1.0);
+      renderedAny = true;
+      final segLeadZ = math.min(clipped.z0, clipped.z1);
+      if (segLeadZ < bestLeadZ) {
+        bestLeadZ = segLeadZ;
+        bestLeadLane = clipped.lane0;
+        bestLeadWidth = clipped.width0;
+      }
+
+      // Recover exact note-local timestamps at the clipped endpoints so UV V is
+      // 100% locked to the note's own body (0 Hz strobe at every note speed).
+      final dzRaw = zB - zA;
+      double segTime0 = timeA;
+      double segTime1 = timeB;
+      if (dzRaw.abs() > 1e-7) {
+        final tClip0 = ((clipped.z0 - zA) / dzRaw).clamp(0.0, 1.0);
+        final tClip1 = ((clipped.z1 - zA) / dzRaw).clamp(0.0, 1.0);
+        segTime0 = timeA + (timeB - timeA) * tClip0;
+        segTime1 = timeA + (timeB - timeA) * tClip1;
+      }
+
+      // Smooth subdivision count (never snaps 4->2->1 abruptly) into ONE
+      // continuous zero-seam indexed triangle strip!
+      final steps = ((clipped.z1 - clipped.z0).abs() / 0.065)
+          .ceil()
+          .clamp(2, 16);
+      final sliceCount = steps + 1;
+      final leftL = clipped.lane0 + 0.04;
+      final rightL = clipped.lane0 + clipped.width0 - 0.04;
+
+      for (int i = 0; i < sliceCount; i++) {
+        final f = i / steps;
+        final z = clipped.z0 + (clipped.z1 - clipped.z0) * f;
+        final pL = proj.projectGround(leftL, z);
+        final pR = proj.projectGround(rightL, z);
+        sliceXL[i] = pL.x;
+        sliceYL[i] = pL.y;
+        sliceXR[i] = pR.x;
+        sliceYR[i] = pR.y;
+        sliceT[i] = segTime0 + (segTime1 - segTime0) * f;
+      }
+
+      if (holdImg != null) {
+        final imgW = holdImg.width.toDouble();
+        final imgH = holdImg.height.toDouble();
+        final sliceV = scratch.ribbonSliceV;
+        for (int i = 0; i < sliceCount; i++) {
+          sliceV[i] = computeNoteAnchoredRibbonV(
+            sampleTimeMs: sliceT[i],
+            noteStartMs: note.timeMs,
+            noteEndMs: note.effectiveEndMs,
+            texHeight: imgH,
+            vHeadRatio: 0.91,
+            vTailRatio: 0.12,
+          );
+        }
         _drawTexturedRibbonStrip(
           canvas,
-          effImg,
+          holdImg,
           sliceCount: sliceCount,
           uLeft: 0.5,
-          uRight: effImg.width - 0.5,
+          uRight: imgW - 0.5,
           sliceXL: sliceXL,
           sliceYL: sliceYL,
           sliceXR: sliceXR,
           sliceYR: sliceYR,
-          constantV: effImg.height * 0.5,
-          argb: _argbWithAlpha(0x00FFF2B2, 0.38 * auraStrength),
-          blendMode: BlendMode.plus,
+          sliceV: sliceV,
+          argb: ribbonArgb,
         );
+
+        // Soft active edge aura (`chu_notes_slidejoint_effect_v10.dds`, bright at
+        // left/right borders and transparent in the center) — illuminates edges
+        // cleanly when held without blowing out or strobing the ribbon interior!
+        if (energy > 0.52 && atlas.slideJointEffect != null) {
+          final effImg = atlas.slideJointEffect!;
+          final auraStrength = ((energy - 0.52) / 0.48).clamp(0.0, 1.0);
+          _drawTexturedRibbonStrip(
+            canvas,
+            effImg,
+            sliceCount: sliceCount,
+            uLeft: 0.5,
+            uRight: effImg.width - 0.5,
+            sliceXL: sliceXL,
+            sliceYL: sliceYL,
+            sliceXR: sliceXR,
+            sliceYR: sliceYR,
+            constantV: effImg.height * 0.5,
+            argb: _argbWithAlpha(0x00FFF2B2, 0.38 * auraStrength),
+            blendMode: BlendMode.plus,
+          );
+        }
+      } else {
+        // Vector fallback if `holdJoint` DDS failed to load while SVOs loaded.
+        final fillColor = Color(
+          _ribbonStateArgb(
+            energy,
+            dimmedArgb: 0x589E9272,
+            normalArgb: ChuniColors.noteHold.withValues(alpha: 0.68).toARGB32(),
+            activeArgb: ChuniColors.noteHold.withValues(alpha: 0.86).toARGB32(),
+          ),
+        );
+        scratch.fillPaint
+          ..shader = null
+          ..blendMode = BlendMode.srcOver
+          ..color = fillColor;
+        final path = scratch.scratchPath..reset();
+        path.moveTo(sliceXL[0], sliceYL[0]);
+        for (int i = 1; i < sliceCount; i++) {
+          path.lineTo(sliceXL[i], sliceYL[i]);
+        }
+        for (int i = sliceCount - 1; i >= 0; i--) {
+          path.lineTo(sliceXR[i], sliceYR[i]);
+        }
+        path.close();
+        canvas.drawPath(path, scratch.fillPaint);
       }
-    } else {
-      // Vector fallback if `holdJoint` DDS failed to load while SVOs loaded.
-      final fillColor = Color(
-        _ribbonStateArgb(
-          energy,
-          dimmedArgb: 0x589E9272,
-          normalArgb: ChuniColors.noteHold.withValues(alpha: 0.68).toARGB32(),
-          activeArgb: ChuniColors.noteHold.withValues(alpha: 0.86).toARGB32(),
-        ),
+
+      // Crisp continuous arcade side rails matching `Melodiniq ULTIMA 16`.
+      _strokeRibbonSideRails(
+        canvas,
+        sliceCount: sliceCount,
+        sliceXL: sliceXL,
+        sliceYL: sliceYL,
+        sliceXR: sliceXR,
+        sliceYR: sliceYR,
+        argb: railArgb,
       );
-      scratch.fillPaint
-        ..shader = null
-        ..blendMode = BlendMode.srcOver
-        ..color = fillColor;
-      final path = scratch.scratchPath..reset();
-      path.moveTo(sliceXL[0], sliceYL[0]);
-      for (int i = 1; i < sliceCount; i++) {
-        path.lineTo(sliceXL[i], sliceYL[i]);
-      }
-      for (int i = sliceCount - 1; i >= 0; i--) {
-        path.lineTo(sliceXR[i], sliceYR[i]);
-      }
-      path.close();
-      canvas.drawPath(path, scratch.fillPaint);
     }
 
-    // Crisp continuous arcade side rails matching `Melodiniq ULTIMA 16`.
-    _strokeRibbonSideRails(
-      canvas,
-      sliceCount: sliceCount,
-      sliceXL: sliceXL,
-      sliceYL: sliceYL,
-      sliceXR: sliceXR,
-      sliceYR: sliceYR,
-      argb: railArgb,
+    _forEachMonotoneSpan(
+      proj,
+      timeline,
+      t0: note.timeMs,
+      l0: note.lane.toDouble(),
+      w0: note.width.toDouble(),
+      g0: gHead,
+      s0: sHead,
+      t1: note.effectiveEndMs,
+      l1: note.lane.toDouble(),
+      w1: note.width.toDouble(),
+      g1: gTail,
+      s1: sTail,
+      emit: paintHoldSubSpan,
+    );
+
+    if (!renderedAny) return;
+
+    scratch.lastRenderedRibbonNoteIds.add(note.id);
+    if (isActive) scratch.lastActiveRibbonNoteIds.add(note.id);
+    if (isDimmed) scratch.lastDimmedRibbonNoteIds.add(note.id);
+    scratch.lastRibbonLeadingEdge[note.id] = (
+      zNorm: bestLeadZ,
+      lane: bestLeadLane,
+      width: bestLeadWidth,
     );
 
     // Hold End cap (`ntt_holdend_<WW>.svo`, or crisp metallic fallback if SVO absent)
+    final zTail = _pointZ(
+      proj,
+      timeline,
+      note.effectiveEndMs,
+      hiSpeedGroup: gTail,
+      scrollSpeed: sTail,
+    );
     if (proj.isZVisible(zTail)) {
       final tailTex = atlas.resolveNoteTexture('holdend', note.width) ??
           atlas.resolveNoteTexture('hold', note.width);
@@ -2865,29 +3153,20 @@ class Highway3DPainter extends CustomPainter {
     }
 
     if (pts.length < 2) {
-      final z0 = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.timeMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
-      );
-      final z1 = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.effectiveEndMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
-      );
-      appendSegment(
-        note.timeMs,
-        z0,
-        note.lane.toDouble(),
-        note.width.toDouble(),
-        note.effectiveEndMs,
-        z1,
-        note.lane.toDouble(),
-        note.width.toDouble(),
+      _forEachMonotoneSpan(
+        proj,
+        timeline,
+        t0: note.timeMs,
+        l0: note.lane.toDouble(),
+        w0: note.width.toDouble(),
+        g0: note.hiSpeedGroup,
+        s0: note.scrollSpeed,
+        t1: note.effectiveEndMs,
+        l1: note.lane.toDouble(),
+        w1: note.width.toDouble(),
+        g1: note.hiSpeedGroup,
+        s1: note.scrollSpeed,
+        emit: appendSegment,
       );
       flushStrip();
     } else {
@@ -2901,44 +3180,25 @@ class Highway3DPainter extends CustomPainter {
         final pPrev = s > 0 ? pts[s - 1] : p0;
         final pNext = s + 2 < pts.length ? pts[s + 2] : p1;
 
-        for (int k = 0; k < subSteps; k++) {
-          final t0 = k / subSteps;
-          final t1 = (k + 1) / subSteps;
-          final timeA = p0.timeMs + (p1.timeMs - p0.timeMs) * t0;
-          final timeB = p0.timeMs + (p1.timeMs - p0.timeMs) * t1;
-          final zA = proj.visualMsToZ(
-            timeline.relativeVisualMs(
-              timeA,
-              currentTimeMs,
-              hiSpeedGroup: note.hiSpeedGroup,
-            ),
-          );
-          final zB = proj.visualMsToZ(
-            timeline.relativeVisualMs(
-              timeB,
-              currentTimeMs,
-              hiSpeedGroup: note.hiSpeedGroup,
-            ),
-          );
-          final laneA = isCurve
-              ? _catmullRom(pPrev.lane, p0.lane, p1.lane, pNext.lane, t0)
-              : p0.lane + (p1.lane - p0.lane) * t0;
-          final laneB = isCurve
-              ? _catmullRom(pPrev.lane, p0.lane, p1.lane, pNext.lane, t1)
-              : p0.lane + (p1.lane - p0.lane) * t1;
-          final wA = p0.width + (p1.width - p0.width) * t0;
-          final wB = p0.width + (p1.width - p0.width) * t1;
-          appendSegment(
-            timeA,
-            zA,
-            laneA.clamp(0.0, 16.0),
-            wA.clamp(1.0, 16.0),
-            timeB,
-            zB,
-            laneB.clamp(0.0, 16.0),
-            wB.clamp(1.0, 16.0),
-          );
-        }
+        _forEachMonotoneSpan(
+          proj,
+          timeline,
+          t0: p0.timeMs,
+          l0: p0.lane,
+          w0: p0.width,
+          g0: p0.hiSpeedGroup,
+          s0: p0.scrollSpeed,
+          t1: p1.timeMs,
+          l1: p1.lane,
+          w1: p1.width,
+          g1: p1.hiSpeedGroup,
+          s1: p1.scrollSpeed,
+          isCurve: isCurve,
+          curveSubSteps: subSteps,
+          prevLane: pPrev.lane,
+          nextLane: pNext.lane,
+          emit: appendSegment,
+        );
       }
       flushStrip();
 
@@ -2946,12 +3206,12 @@ class Highway3DPainter extends CustomPainter {
       // curve control points flow smoothly through the luminous cyan ribbon
       // without stamping chunky stacked blue bars across the highway!
       final endPt = pts.last;
-      final zEnd = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          endPt.timeMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
+      final zEnd = _pointZ(
+        proj,
+        timeline,
+        endPt.timeMs,
+        hiSpeedGroup: endPt.hiSpeedGroup,
+        scrollSpeed: endPt.scrollSpeed,
       );
       if (proj.isZVisible(zEnd)) {
         final endTex = atlas.resolveNoteTexture('slideend', endPt.width.round()) ??
@@ -3066,12 +3326,12 @@ class Highway3DPainter extends CustomPainter {
     NoteTextureAtlas atlas, {
     required bool isActive,
   }) {
-    double z = proj.visualMsToZ(
-      timeline.relativeVisualMs(
-        note.timeMs,
-        currentTimeMs,
-        hiSpeedGroup: note.hiSpeedGroup,
-      ),
+    double z = _pointZ(
+      proj,
+      timeline,
+      note.timeMs,
+      hiSpeedGroup: note.hiSpeedGroup,
+      scrollSpeed: note.scrollSpeed,
     );
     double drawLane = note.lane.toDouble();
     double drawWidth = note.width.toDouble();
@@ -3083,12 +3343,18 @@ class Highway3DPainter extends CustomPainter {
             note.type == NoteType.slideCurve ||
             note.type == NoteType.airHold) &&
         z < 0.0) {
-      final zTail = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.effectiveEndMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
+      final tailGroup = note.slidePoints.isNotEmpty
+          ? note.slidePoints.last.hiSpeedGroup
+          : note.hiSpeedGroup;
+      final tailSpeed = note.slidePoints.isNotEmpty
+          ? note.slidePoints.last.scrollSpeed
+          : note.scrollSpeed;
+      final zTail = _pointZ(
+        proj,
+        timeline,
+        note.effectiveEndMs,
+        hiSpeedGroup: tailGroup,
+        scrollSpeed: tailSpeed,
       );
       if (zTail >= 0.0) {
         z = 0.0;
@@ -3585,27 +3851,21 @@ class Highway3DPainter extends CustomPainter {
 
     final pts = note.slidePoints;
     if (pts.length < 2) {
-      final z0 = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.timeMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
-      );
-      final z1 = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.effectiveEndMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
-      );
-      drawShadowSeg(
-        z0,
-        note.lane.toDouble(),
-        note.width.toDouble(),
-        z1,
-        note.lane.toDouble(),
-        note.width.toDouble(),
+      _forEachMonotoneSpan(
+        proj,
+        timeline,
+        t0: note.timeMs,
+        l0: note.lane.toDouble(),
+        w0: note.width.toDouble(),
+        g0: note.hiSpeedGroup,
+        s0: note.scrollSpeed,
+        t1: note.effectiveEndMs,
+        l1: note.lane.toDouble(),
+        w1: note.width.toDouble(),
+        g1: note.hiSpeedGroup,
+        s1: note.scrollSpeed,
+        emit: (_, zA, lA, wA, _, zB, lB, wB) =>
+            drawShadowSeg(zA, lA, wA, zB, lB, wB),
       );
     } else {
       for (int s = 0; s < pts.length - 1; s++) {
@@ -3615,40 +3875,26 @@ class Highway3DPainter extends CustomPainter {
         final subSteps = isCurve ? 6 : 1;
         final pPrev = s > 0 ? pts[s - 1] : p0;
         final pNext = s + 2 < pts.length ? pts[s + 2] : p1;
-        for (int k = 0; k < subSteps; k++) {
-          final t0 = k / subSteps;
-          final t1 = (k + 1) / subSteps;
-          final zA = proj.visualMsToZ(
-            timeline.relativeVisualMs(
-              p0.timeMs + (p1.timeMs - p0.timeMs) * t0,
-              currentTimeMs,
-              hiSpeedGroup: note.hiSpeedGroup,
-            ),
-          );
-          final zB = proj.visualMsToZ(
-            timeline.relativeVisualMs(
-              p0.timeMs + (p1.timeMs - p0.timeMs) * t1,
-              currentTimeMs,
-              hiSpeedGroup: note.hiSpeedGroup,
-            ),
-          );
-          final lA = isCurve
-              ? _catmullRom(pPrev.lane, p0.lane, p1.lane, pNext.lane, t0)
-              : p0.lane + (p1.lane - p0.lane) * t0;
-          final lB = isCurve
-              ? _catmullRom(pPrev.lane, p0.lane, p1.lane, pNext.lane, t1)
-              : p0.lane + (p1.lane - p0.lane) * t1;
-          final wA = p0.width + (p1.width - p0.width) * t0;
-          final wB = p0.width + (p1.width - p0.width) * t1;
-          drawShadowSeg(
-            zA,
-            lA.clamp(0.0, 16.0),
-            wA.clamp(1.0, 16.0),
-            zB,
-            lB.clamp(0.0, 16.0),
-            wB.clamp(1.0, 16.0),
-          );
-        }
+        _forEachMonotoneSpan(
+          proj,
+          timeline,
+          t0: p0.timeMs,
+          l0: p0.lane,
+          w0: p0.width,
+          g0: p0.hiSpeedGroup,
+          s0: p0.scrollSpeed,
+          t1: p1.timeMs,
+          l1: p1.lane,
+          w1: p1.width,
+          g1: p1.hiSpeedGroup,
+          s1: p1.scrollSpeed,
+          isCurve: isCurve,
+          curveSubSteps: subSteps,
+          prevLane: pPrev.lane,
+          nextLane: pNext.lane,
+          emit: (_, zA, lA, wA, _, zB, lB, wB) =>
+              drawShadowSeg(zA, lA, wA, zB, lB, wB),
+        );
       }
     }
   }
@@ -3971,29 +4217,20 @@ class Highway3DPainter extends CustomPainter {
 
     final pts = note.slidePoints;
     if (pts.length < 2) {
-      final z0 = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.timeMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
-      );
-      final z1 = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.effectiveEndMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
-      );
-      drawAirSegment(
-        note.timeMs,
-        z0,
-        note.lane.toDouble(),
-        note.width.toDouble(),
-        note.effectiveEndMs,
-        z1,
-        note.lane.toDouble(),
-        note.width.toDouble(),
+      _forEachMonotoneSpan(
+        proj,
+        timeline,
+        t0: note.timeMs,
+        l0: note.lane.toDouble(),
+        w0: note.width.toDouble(),
+        g0: note.hiSpeedGroup,
+        s0: note.scrollSpeed,
+        t1: note.effectiveEndMs,
+        l1: note.lane.toDouble(),
+        w1: note.width.toDouble(),
+        g1: note.hiSpeedGroup,
+        s1: note.scrollSpeed,
+        emit: drawAirSegment,
       );
     } else {
       for (int s = 0; s < pts.length - 1; s++) {
@@ -4004,44 +4241,25 @@ class Highway3DPainter extends CustomPainter {
         final subSteps = isCurve ? (dtSeg < 35.0 ? 2 : 8) : 2;
         final pPrev = s > 0 ? pts[s - 1] : p0;
         final pNext = s + 2 < pts.length ? pts[s + 2] : p1;
-        for (int k = 0; k < subSteps; k++) {
-          final t0 = k / subSteps;
-          final t1 = (k + 1) / subSteps;
-          final timeA = p0.timeMs + (p1.timeMs - p0.timeMs) * t0;
-          final timeB = p0.timeMs + (p1.timeMs - p0.timeMs) * t1;
-          final zA = proj.visualMsToZ(
-            timeline.relativeVisualMs(
-              timeA,
-              currentTimeMs,
-              hiSpeedGroup: note.hiSpeedGroup,
-            ),
-          );
-          final zB = proj.visualMsToZ(
-            timeline.relativeVisualMs(
-              timeB,
-              currentTimeMs,
-              hiSpeedGroup: note.hiSpeedGroup,
-            ),
-          );
-          final laneA = isCurve
-              ? _catmullRom(pPrev.lane, p0.lane, p1.lane, pNext.lane, t0)
-              : p0.lane + (p1.lane - p0.lane) * t0;
-          final laneB = isCurve
-              ? _catmullRom(pPrev.lane, p0.lane, p1.lane, pNext.lane, t1)
-              : p0.lane + (p1.lane - p0.lane) * t1;
-          final wA = p0.width + (p1.width - p0.width) * t0;
-          final wB = p0.width + (p1.width - p0.width) * t1;
-          drawAirSegment(
-            timeA,
-            zA,
-            laneA.clamp(0.0, 16.0),
-            wA.clamp(1.0, 16.0),
-            timeB,
-            zB,
-            laneB.clamp(0.0, 16.0),
-            wB.clamp(1.0, 16.0),
-          );
-        }
+        _forEachMonotoneSpan(
+          proj,
+          timeline,
+          t0: p0.timeMs,
+          l0: p0.lane,
+          w0: p0.width,
+          g0: p0.hiSpeedGroup,
+          s0: p0.scrollSpeed,
+          t1: p1.timeMs,
+          l1: p1.lane,
+          w1: p1.width,
+          g1: p1.hiSpeedGroup,
+          s1: p1.scrollSpeed,
+          isCurve: isCurve,
+          curveSubSteps: subSteps,
+          prevLane: pPrev.lane,
+          nextLane: pNext.lane,
+          emit: drawAirSegment,
+        );
       }
     }
 
@@ -4133,12 +4351,12 @@ class Highway3DPainter extends CustomPainter {
 
     // Point-only AirCrush fallback (zero duration): light translucent floating bar
     if (note.effectiveEndMs <= note.timeMs + 1.0) {
-      final z = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.timeMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
+      final z = _pointZ(
+        proj,
+        timeline,
+        note.timeMs,
+        hiSpeedGroup: note.hiSpeedGroup,
+        scrollSpeed: note.scrollSpeed,
       );
       if (!proj.isZVisible(z)) return;
       final aL = proj.projectAir(note.lane.toDouble(), z, heightUnits: 1.02);
@@ -4310,72 +4528,82 @@ class Highway3DPainter extends CustomPainter {
 
     final pts = note.slidePoints;
     if (pts.length < 2) {
-      final z0 = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.timeMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
-      );
-      final z1 = proj.visualMsToZ(
-        timeline.relativeVisualMs(
-          note.effectiveEndMs,
-          currentTimeMs,
-          hiSpeedGroup: note.hiSpeedGroup,
-        ),
-      );
-      drawCrushSegment(
-        note.timeMs,
-        z0,
-        note.lane.toDouble(),
-        note.width.toDouble(),
-        note.effectiveEndMs,
-        z1,
-        note.lane.toDouble(),
-        note.width.toDouble(),
+      _forEachMonotoneSpan(
+        proj,
+        timeline,
+        t0: note.timeMs,
+        l0: note.lane.toDouble(),
+        w0: note.width.toDouble(),
+        g0: note.hiSpeedGroup,
+        s0: note.scrollSpeed,
+        t1: note.effectiveEndMs,
+        l1: note.lane.toDouble(),
+        w1: note.width.toDouble(),
+        g1: note.hiSpeedGroup,
+        s1: note.scrollSpeed,
+        emit: drawCrushSegment,
       );
     } else {
       for (int s = 0; s < pts.length - 1; s++) {
         final p0 = pts[s];
         final p1 = pts[s + 1];
-        final zA = proj.visualMsToZ(
-          timeline.relativeVisualMs(
-            p0.timeMs,
-            currentTimeMs,
-            hiSpeedGroup: note.hiSpeedGroup,
-          ),
-        );
-        final zB = proj.visualMsToZ(
-          timeline.relativeVisualMs(
-            p1.timeMs,
-            currentTimeMs,
-            hiSpeedGroup: note.hiSpeedGroup,
-          ),
-        );
-        drawCrushSegment(
-          p0.timeMs,
-          zA,
-          p0.lane,
-          p0.width,
-          p1.timeMs,
-          zB,
-          p1.lane,
-          p1.width,
+        _forEachMonotoneSpan(
+          proj,
+          timeline,
+          t0: p0.timeMs,
+          l0: p0.lane,
+          w0: p0.width,
+          g0: p0.hiSpeedGroup,
+          s0: p0.scrollSpeed,
+          t1: p1.timeMs,
+          l1: p1.lane,
+          w1: p1.width,
+          g1: p1.hiSpeedGroup,
+          s1: p1.scrollSpeed,
+          emit: drawCrushSegment,
         );
       }
     }
 
     // Scorable AirCrush floating cross-bars (thin & clear, never opaque blocks)
     if (!isDecorative && note.tickTimesMs.isNotEmpty) {
+      final hasSplitPts = pts.length >= 2 &&
+          (pts.first.hiSpeedGroup != pts.last.hiSpeedGroup ||
+              (pts.first.scrollSpeed - pts.last.scrollSpeed).abs() >= 1e-9);
+      final double splitZ0 = hasSplitPts
+          ? _pointZ(
+              proj,
+              timeline,
+              pts.first.timeMs,
+              hiSpeedGroup: pts.first.hiSpeedGroup,
+              scrollSpeed: pts.first.scrollSpeed,
+            )
+          : 0.0;
+      final double splitZ1 = hasSplitPts
+          ? _pointZ(
+              proj,
+              timeline,
+              pts.last.timeMs,
+              hiSpeedGroup: pts.last.hiSpeedGroup,
+              scrollSpeed: pts.last.scrollSpeed,
+            )
+          : 0.0;
+      final double splitSpan =
+          hasSplitPts ? math.max(1e-6, pts.last.timeMs - pts.first.timeMs) : 1.0;
+
       for (int i = 0; i < note.tickTimesMs.length; i++) {
         final tMs = note.tickTimesMs[i];
-        final zT = proj.visualMsToZ(
-          timeline.relativeVisualMs(
-            tMs,
-            currentTimeMs,
-            hiSpeedGroup: note.hiSpeedGroup,
-          ),
-        );
+        final zT = hasSplitPts
+            ? splitZ0 +
+                (splitZ1 - splitZ0) *
+                    ((tMs - pts.first.timeMs) / splitSpan).clamp(0.0, 1.0)
+            : _pointZ(
+                proj,
+                timeline,
+                tMs,
+                hiSpeedGroup: note.hiSpeedGroup,
+                scrollSpeed: note.scrollSpeed,
+              );
         if (!proj.isZVisible(zT)) continue;
         final (tLane, tWidth) = _sampleSlideSpanAt(note, tMs);
         final pL = proj.projectAir(tLane + 0.08, zT, heightUnits: 1.07);
@@ -4399,12 +4627,12 @@ class Highway3DPainter extends CustomPainter {
     NoteTextureAtlas atlas, {
     double densityScale = 1.0,
   }) {
-    final z = proj.visualMsToZ(
-      timeline.relativeVisualMs(
-        note.timeMs,
-        currentTimeMs,
-        hiSpeedGroup: note.hiSpeedGroup,
-      ),
+    final z = _pointZ(
+      proj,
+      timeline,
+      note.timeMs,
+      hiSpeedGroup: note.hiSpeedGroup,
+      scrollSpeed: note.scrollSpeed,
     );
     // Keep unhit AirAction smoothly visible past judge line during late window
     // instead of popping out abruptly at +11ms (`safeNearClip`).
@@ -4527,12 +4755,12 @@ class Highway3DPainter extends CustomPainter {
     NoteTextureAtlas atlas, {
     double densityScale = 1.0,
   }) {
-    final z = proj.visualMsToZ(
-      timeline.relativeVisualMs(
-        note.timeMs,
-        currentTimeMs,
-        hiSpeedGroup: note.hiSpeedGroup,
-      ),
+    final z = _pointZ(
+      proj,
+      timeline,
+      note.timeMs,
+      hiSpeedGroup: note.hiSpeedGroup,
+      scrollSpeed: note.scrollSpeed,
     );
     final minAirZ = proj.safeNearClip - 0.14;
     if (z < minAirZ || z > proj.maxVisibleZ) return;
@@ -5504,99 +5732,74 @@ class Highway3DPainter extends CustomPainter {
   ) {
     final activeIds = snapshot.activeNoteIds;
     final completedIds = snapshot.completedNoteIds;
-    final nowPhi0 = timeline.visualPositionMs(currentTimeMs);
-    final phiLow0 = nowPhi0 + HighwayProjection.zBot / proj.kz;
-    final phiHigh0 = nowPhi0 + proj.zCover / proj.kz;
+    final minRelVisualMs =
+        (proj.safeNearClip - 0.14) * HighwayProjection.zFar / proj.kz;
+    final maxRelVisualMs = proj.zCover / proj.kz;
 
     final notes = chart.notes;
-    final singleGroup = chart.speedEvents.every((e) => e.hiSpeedGroup == 0);
 
     // Lightweight first pass to count concurrent visible aerial trails & arrows
     // for zero-GC stack-density alpha attenuation.
     int visibleAirRibbons = 0;
     int visibleVolAir = 0;
-    for (int i = 0; i < notes.length; i++) {
-      final note = notes[i];
-      if (note.hiSpeedGroup == 0) {
-        if (singleGroup &&
-            chartIdx.suffixPhiMin[i] > phiHigh0 &&
-            chartIdx.notePhiMin[i] > phiHigh0) {
-          break;
+    chartIdx.forEachVisibleIndex(
+      currentTimeMs: currentTimeMs,
+      minRelativeVisualMs: minRelVisualMs,
+      maxRelativeVisualMs: maxRelVisualMs,
+      onVisible: (int i) {
+        final note = notes[i];
+        final isSustained = _isSustainedNote(note);
+        if (completedIds.contains(note.id) &&
+            (!isSustained || currentTimeMs >= note.effectiveEndMs)) {
+          return;
         }
-        if (chartIdx.notePhiMax[i] < phiLow0 ||
-            chartIdx.notePhiMin[i] > phiHigh0) {
-          continue;
+        if (note.type == NoteType.airHold || note.isAirCrush) {
+          visibleAirRibbons++;
+        } else if (note.isAirNote) {
+          visibleVolAir++;
         }
-      }
-      final isSustained = _isSustainedNote(note);
-      if (completedIds.contains(note.id) &&
-          (!isSustained || currentTimeMs >= note.effectiveEndMs)) {
-        continue;
-      }
-      if (note.type == NoteType.airHold || note.isAirCrush) {
-        visibleAirRibbons++;
-      } else if (note.isAirNote) {
-        visibleVolAir++;
-      }
-    }
+      },
+    );
     final airRibbonDensity = _airRibbonDensityScale(visibleAirRibbons);
     final airArrowDensity = _airArrowDensityScale(visibleVolAir);
 
-    for (int i = 0; i < notes.length; i++) {
-      final note = notes[i];
-      if (note.hiSpeedGroup == 0) {
-        if (singleGroup &&
-            chartIdx.suffixPhiMin[i] > phiHigh0 &&
-            chartIdx.notePhiMin[i] > phiHigh0) {
-          break;
+    chartIdx.forEachVisibleIndex(
+      currentTimeMs: currentTimeMs,
+      minRelativeVisualMs: minRelVisualMs,
+      maxRelativeVisualMs: maxRelVisualMs,
+      onVisible: (int i) {
+        final note = notes[i];
+        final isSustained = _isSustainedNote(note);
+        if (completedIds.contains(note.id) &&
+            (!isSustained || currentTimeMs >= note.effectiveEndMs)) {
+          return;
         }
-        if (chartIdx.notePhiMax[i] < phiLow0 ||
-            chartIdx.notePhiMin[i] > phiHigh0) {
-          continue;
-        }
-      }
-      final isSustained = _isSustainedNote(note);
-      if (completedIds.contains(note.id) &&
-          (!isSustained || currentTimeMs >= note.effectiveEndMs)) {
-        continue;
-      }
 
-      final isActive = activeIds.contains(note.id);
-      switch (note.type) {
-        case NoteType.hold:
-          _emitHoldRibbon(batch, proj, timeline, note, isActive: isActive);
-          _emitGroundHeadIfVisible(
-            batch,
-            proj,
-            timeline,
-            note,
-            isActive: isActive,
-          );
-          break;
-        case NoteType.slide:
-        case NoteType.slideCurve:
-          _emitSlideRibbon(batch, proj, timeline, note, isActive: isActive);
-          _emitGroundHeadIfVisible(
-            batch,
-            proj,
-            timeline,
-            note,
-            isActive: isActive,
-          );
-          break;
-        case NoteType.airHold:
-          _emitAirHold(
-            batch,
-            proj,
-            timeline,
-            note,
-            isActive: isActive,
-            densityScale: airRibbonDensity,
-          );
-          break;
-        case NoteType.airAction:
-          if (note.isAirCrush) {
-            _emitAirCrush(
+        final isActive = activeIds.contains(note.id);
+        switch (note.type) {
+          case NoteType.hold:
+            _emitHoldRibbon(batch, proj, timeline, note, isActive: isActive);
+            _emitGroundHeadIfVisible(
+              batch,
+              proj,
+              timeline,
+              note,
+              isActive: isActive,
+            );
+            break;
+          case NoteType.slide:
+          case NoteType.slideCurve:
+            _emitSlideRibbon(batch, proj, timeline, note, isActive: isActive);
+            _emitGroundHeadIfVisible(
+              batch,
+              proj,
+              timeline,
+              note,
+              isActive: isActive,
+            );
+            break;
+          case NoteType.airHold:
+            _emitAirHold(
               batch,
               proj,
               timeline,
@@ -5604,38 +5807,50 @@ class Highway3DPainter extends CustomPainter {
               isActive: isActive,
               densityScale: airRibbonDensity,
             );
-          } else {
-            _emitAirActionPrism(
+            break;
+          case NoteType.airAction:
+            if (note.isAirCrush) {
+              _emitAirCrush(
+                batch,
+                proj,
+                timeline,
+                note,
+                isActive: isActive,
+                densityScale: airRibbonDensity,
+              );
+            } else {
+              _emitAirActionPrism(
+                batch,
+                proj,
+                timeline,
+                note,
+                densityScale: airArrowDensity,
+              );
+            }
+            break;
+          case NoteType.airUp:
+          case NoteType.airDown:
+          case NoteType.airUpLeft:
+          case NoteType.airUpRight:
+          case NoteType.airDownLeft:
+          case NoteType.airDownRight:
+            _emitVolumetricAirArrow(
               batch,
               proj,
               timeline,
               note,
               densityScale: airArrowDensity,
             );
-          }
-          break;
-        case NoteType.airUp:
-        case NoteType.airDown:
-        case NoteType.airUpLeft:
-        case NoteType.airUpRight:
-        case NoteType.airDownLeft:
-        case NoteType.airDownRight:
-          _emitVolumetricAirArrow(
-            batch,
-            proj,
-            timeline,
-            note,
-            densityScale: airArrowDensity,
-          );
-          break;
-        case NoteType.tap:
-        case NoteType.exTap:
-        case NoteType.flick:
-        case NoteType.damage:
-          _emitGroundHeadIfVisible(batch, proj, timeline, note);
-          break;
-      }
-    }
+            break;
+          case NoteType.tap:
+          case NoteType.exTap:
+          case NoteType.flick:
+          case NoteType.damage:
+            _emitGroundHeadIfVisible(batch, proj, timeline, note);
+            break;
+        }
+      },
+    );
   }
 
   void _emitHoldRibbon(
@@ -5645,57 +5860,94 @@ class Highway3DPainter extends CustomPainter {
     ChartNote note, {
     required bool isActive,
   }) {
-    final zHead = proj.visualMsToZ(
-      timeline.relativeVisualMs(note.timeMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup),
-    );
-    final zTail = proj.visualMsToZ(
-      timeline.relativeVisualMs(note.effectiveEndMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup),
-    );
+    final pts = note.slidePoints;
+    final gHead = pts.isNotEmpty ? pts.first.hiSpeedGroup : note.hiSpeedGroup;
+    final sHead = pts.isNotEmpty ? pts.first.scrollSpeed : note.scrollSpeed;
+    final gTail = pts.length >= 2 ? pts.last.hiSpeedGroup : note.hiSpeedGroup;
+    final sTail = pts.length >= 2 ? pts.last.scrollSpeed : note.scrollSpeed;
     final isDimmed = _isLongNoteDimmed(note, isActive);
-    final effHeadZ = (isActive && zHead < 0.0 && zTail >= 0.0) ? 0.0 : zHead;
-    final clipped = proj.clipSegment(
-      z0: effHeadZ,
-      lane0: note.lane.toDouble(),
-      width0: note.width.toDouble(),
-      z1: zTail,
-      lane1: note.lane.toDouble(),
-      width1: note.width.toDouble(),
-      minZ: isActive ? 0.0 : proj.safeNearClip,
-    );
-    if (clipped == null || (clipped.z1 - clipped.z0).abs() < 1e-5) return;
+    final minClipZ = isActive ? 0.0 : proj.safeNearClip;
+    final bodyArgb = isDimmed
+        ? const Color(0xFF9E9272).withValues(alpha: 0.28).toARGB32()
+        : ChuniColors.noteHold.withValues(alpha: isActive ? 0.86 : 0.58).toARGB32();
 
-    final zStart = math.min(clipped.z0, clipped.z1);
-    final zEnd = math.max(clipped.z0, clipped.z1);
+    bool renderedAny = false;
+    double bestLeadZ = double.infinity;
+    double bestLeadLane = note.lane.toDouble();
+    double bestLeadWidth = note.width.toDouble();
+
+    _forEachMonotoneSpan(
+      proj,
+      timeline,
+      t0: note.timeMs,
+      l0: note.lane.toDouble(),
+      w0: note.width.toDouble(),
+      g0: gHead,
+      s0: sHead,
+      t1: note.effectiveEndMs,
+      l1: note.lane.toDouble(),
+      w1: note.width.toDouble(),
+      g1: gTail,
+      s1: sTail,
+      emit: (_, zA, lA, wA, _, zB, lB, wB) {
+        final clipped = proj.clipSegment(
+          z0: zA,
+          lane0: lA,
+          width0: wA,
+          z1: zB,
+          lane1: lB,
+          width1: wB,
+          minZ: minClipZ,
+        );
+        if (clipped == null || (clipped.z1 - clipped.z0).abs() < 1e-5) return;
+
+        renderedAny = true;
+        final zStart = math.min(clipped.z0, clipped.z1);
+        final zEnd = math.max(clipped.z0, clipped.z1);
+        if (zStart < bestLeadZ) {
+          bestLeadZ = zStart;
+          bestLeadLane = clipped.lane0;
+          bestLeadWidth = clipped.width0;
+        }
+
+        final steps =
+            math.max(2, proj.perspectiveSubdivisions(clipped.z0, clipped.z1));
+        final leftL = clipped.lane0 + 0.08;
+        final rightL = clipped.lane0 + clipped.width0 - 0.08;
+
+        for (int s = 0; s < steps; s++) {
+          final za = zStart + (zEnd - zStart) * (s / steps);
+          final zb = zStart + (zEnd - zStart) * ((s + 1) / steps);
+          final key = ZeroGcQuadBatch.packSortKey(
+            layerId: _layerRibbons,
+            worldZ: HighwayProjection.normToWorldZ((za + zb) * 0.5),
+          );
+          final aL = proj.projectGround(leftL, za);
+          final aR = proj.projectGround(rightL, za);
+          final bL = proj.projectGround(leftL, zb);
+          final bR = proj.projectGround(rightL, zb);
+          batch.addQuad(
+            bL.x, bL.y, bR.x, bR.y, aR.x, aR.y, aL.x, aL.y,
+            bodyArgb,
+            sortKey16: key,
+          );
+        }
+      },
+    );
+
+    if (!renderedAny) return;
     scratch.lastRenderedRibbonNoteIds.add(note.id);
     if (isActive) scratch.lastActiveRibbonNoteIds.add(note.id);
     if (isDimmed) scratch.lastDimmedRibbonNoteIds.add(note.id);
     scratch.lastRibbonLeadingEdge[note.id] = (
-      zNorm: zStart,
-      lane: clipped.lane0,
-      width: clipped.width0,
+      zNorm: bestLeadZ,
+      lane: bestLeadLane,
+      width: bestLeadWidth,
     );
 
-    final steps = math.max(2, proj.perspectiveSubdivisions(clipped.z0, clipped.z1));
-    final bodyArgb = isDimmed
-        ? const Color(0xFF9E9272).withValues(alpha: 0.28).toARGB32()
-        : ChuniColors.noteHold.withValues(alpha: isActive ? 0.86 : 0.58).toARGB32();
-    final leftL = clipped.lane0 + 0.08;
-    final rightL = clipped.lane0 + clipped.width0 - 0.08;
-
-    for (int s = 0; s < steps; s++) {
-      final za = zStart + (zEnd - zStart) * (s / steps);
-      final zb = zStart + (zEnd - zStart) * ((s + 1) / steps);
-      final key = ZeroGcQuadBatch.packSortKey(
-        layerId: _layerRibbons,
-        worldZ: HighwayProjection.normToWorldZ((za + zb) * 0.5),
-      );
-      final aL = proj.projectGround(leftL, za);
-      final aR = proj.projectGround(rightL, za);
-      final bL = proj.projectGround(leftL, zb);
-      final bR = proj.projectGround(rightL, zb);
-      batch.addQuad(bL.x, bL.y, bR.x, bR.y, aR.x, aR.y, aL.x, aL.y, bodyArgb, sortKey16: key);
-    }
-    if (isActive && zHead <= 0.0 && zTail >= 0.0) {
+    if (isActive &&
+        currentTimeMs >= note.timeMs &&
+        currentTimeMs <= note.effectiveEndMs) {
       _addNoteBarQuad(
         batch, proj,
         lane: note.lane.toDouble(), width: note.width.toDouble(), z: 0.0, halfThickPx: 5.5,
@@ -5771,9 +6023,22 @@ class Highway3DPainter extends CustomPainter {
     }
 
     if (pts.length < 2) {
-      final z0 = proj.visualMsToZ(timeline.relativeVisualMs(note.timeMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
-      final z1 = proj.visualMsToZ(timeline.relativeVisualMs(note.effectiveEndMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
-      emitSeg(z0, note.lane.toDouble(), note.width.toDouble(), z1, note.lane.toDouble(), note.width.toDouble());
+      _forEachMonotoneSpan(
+        proj,
+        timeline,
+        t0: note.timeMs,
+        l0: note.lane.toDouble(),
+        w0: note.width.toDouble(),
+        g0: note.hiSpeedGroup,
+        s0: note.scrollSpeed,
+        t1: note.effectiveEndMs,
+        l1: note.lane.toDouble(),
+        w1: note.width.toDouble(),
+        g1: note.hiSpeedGroup,
+        s1: note.scrollSpeed,
+        emit: (_, zA, lA, wA, _, zB, lB, wB) =>
+            emitSeg(zA, lA, wA, zB, lB, wB),
+      );
     } else {
       for (int s = 0; s < pts.length - 1; s++) {
         final p0 = pts[s];
@@ -5785,30 +6050,26 @@ class Highway3DPainter extends CustomPainter {
         final pPrev = s > 0 ? pts[s - 1] : p0;
         final pNext = s + 2 < pts.length ? pts[s + 2] : p1;
 
-        for (int k = 0; k < subSteps; k++) {
-          final t0 = k / subSteps;
-          final t1 = (k + 1) / subSteps;
-          final timeA = p0.timeMs + (p1.timeMs - p0.timeMs) * t0;
-          final timeB = p0.timeMs + (p1.timeMs - p0.timeMs) * t1;
-          final zA = proj.visualMsToZ(timeline.relativeVisualMs(timeA, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
-          final zB = proj.visualMsToZ(timeline.relativeVisualMs(timeB, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
-          final laneA = isCurve
-              ? _catmullRom(pPrev.lane, p0.lane, p1.lane, pNext.lane, t0)
-              : p0.lane + (p1.lane - p0.lane) * t0;
-          final laneB = isCurve
-              ? _catmullRom(pPrev.lane, p0.lane, p1.lane, pNext.lane, t1)
-              : p0.lane + (p1.lane - p0.lane) * t1;
-          final wA = p0.width + (p1.width - p0.width) * t0;
-          final wB = p0.width + (p1.width - p0.width) * t1;
-          emitSeg(
-            zA,
-            laneA.clamp(0.0, 16.0),
-            wA.clamp(1.0, 16.0),
-            zB,
-            laneB.clamp(0.0, 16.0),
-            wB.clamp(1.0, 16.0),
-          );
-        }
+        _forEachMonotoneSpan(
+          proj,
+          timeline,
+          t0: p0.timeMs,
+          l0: p0.lane,
+          w0: p0.width,
+          g0: p0.hiSpeedGroup,
+          s0: p0.scrollSpeed,
+          t1: p1.timeMs,
+          l1: p1.lane,
+          w1: p1.width,
+          g1: p1.hiSpeedGroup,
+          s1: p1.scrollSpeed,
+          isCurve: isCurve,
+          curveSubSteps: subSteps,
+          prevLane: pPrev.lane,
+          nextLane: pNext.lane,
+          emit: (_, zA, lA, wA, _, zB, lB, wB) =>
+              emitSeg(zA, lA, wA, zB, lB, wB),
+        );
       }
     }
 
@@ -5850,8 +6111,12 @@ class Highway3DPainter extends CustomPainter {
     ChartNote note, {
     bool isActive = false,
   }) {
-    double z = proj.visualMsToZ(
-      timeline.relativeVisualMs(note.timeMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup),
+    double z = _pointZ(
+      proj,
+      timeline,
+      note.timeMs,
+      hiSpeedGroup: note.hiSpeedGroup,
+      scrollSpeed: note.scrollSpeed,
     );
     double drawLane = note.lane.toDouble();
     double drawWidth = note.width.toDouble();
@@ -5862,8 +6127,18 @@ class Highway3DPainter extends CustomPainter {
             note.type == NoteType.slide ||
             note.type == NoteType.slideCurve) &&
         z < 0.0) {
-      final zTail = proj.visualMsToZ(
-        timeline.relativeVisualMs(note.effectiveEndMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup),
+      final tailGroup = note.slidePoints.isNotEmpty
+          ? note.slidePoints.last.hiSpeedGroup
+          : note.hiSpeedGroup;
+      final tailSpeed = note.slidePoints.isNotEmpty
+          ? note.slidePoints.last.scrollSpeed
+          : note.scrollSpeed;
+      final zTail = _pointZ(
+        proj,
+        timeline,
+        note.effectiveEndMs,
+        hiSpeedGroup: tailGroup,
+        scrollSpeed: tailSpeed,
       );
       if (zTail >= 0.0) {
         z = 0.0;
@@ -5917,58 +6192,128 @@ class Highway3DPainter extends CustomPainter {
     required bool isActive,
     double densityScale = 1.0,
   }) {
-    final z0 = proj.visualMsToZ(timeline.relativeVisualMs(note.timeMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
-    final z1 = proj.visualMsToZ(timeline.relativeVisualMs(note.effectiveEndMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
     final isDimmed = !isActive && currentTimeMs > note.timeMs + 165.0;
-    final seg = proj.clipSegment(
-      z0: (isActive && z0 < 0.0 && z1 >= 0.0) ? 0.0 : z0,
-      lane0: note.lane.toDouble(),
-      width0: note.width.toDouble(),
-      z1: z1,
-      lane1: note.lane.toDouble(),
-      width1: note.width.toDouble(),
-      minZ: isActive ? 0.0 : proj.safeNearClip,
-    );
-    if (seg == null) return;
-    final zStart = math.min(seg.z0, seg.z1);
+    final minClipZ = isActive ? 0.0 : proj.safeNearClip;
+    final baseColor = isDimmed ? const Color(0xFF709080) : ChuniColors.noteAirUp;
+    bool renderedAny = false;
+    double bestLeadZ = double.infinity;
+    double bestLeadLane = note.lane.toDouble();
+    double bestLeadWidth = note.width.toDouble();
+
+    void emitAirHoldSeg(
+      double _,
+      double zA,
+      double lA,
+      double wA,
+      double _,
+      double zB,
+      double lB,
+      double wB,
+    ) {
+      final seg = proj.clipSegment(
+        z0: zA,
+        lane0: lA,
+        width0: wA,
+        z1: zB,
+        lane1: lB,
+        width1: wB,
+        minZ: minClipZ,
+      );
+      if (seg == null) return;
+      renderedAny = true;
+      final zStart = math.min(seg.z0, seg.z1);
+      if (zStart < bestLeadZ) {
+        bestLeadZ = zStart;
+        bestLeadLane = seg.z0 <= seg.z1 ? seg.lane0 : seg.lane1;
+        bestLeadWidth = seg.z0 <= seg.z1 ? seg.width0 : seg.width1;
+      }
+      final midZ = (seg.z0 + seg.z1) * 0.5;
+      final segDensity = densityScale * _airFarZAttenuation(midZ);
+      final c0 = seg.lane0 + seg.width0 * 0.5;
+      final c1 = seg.lane1 + seg.width1 * 0.5;
+      final airA = proj.projectAir(c0, seg.z0, heightUnits: 1.0);
+      final airB = proj.projectAir(c1, seg.z1, heightUnits: 1.0);
+      final grA = proj.projectGround(c0, seg.z0);
+      final grB = proj.projectGround(c1, seg.z1);
+      final key = ZeroGcQuadBatch.packSortKey(
+        layerId: _layerAirCurtains,
+        worldZ: HighwayProjection.normToWorldZ(midZ),
+      );
+      final curtainAlpha =
+          (isActive ? 0.25 : (isDimmed ? 0.10 : 0.19)) * segDensity;
+      batch.addGradientQuad(
+        airB.x, airB.y, airA.x, airA.y, grA.x, grA.y, grB.x, grB.y,
+        baseColor.withValues(alpha: curtainAlpha).toARGB32(),
+        baseColor.withValues(alpha: 0.03 * segDensity).toARGB32(),
+        sortKey16: key,
+      );
+      final aL = proj.projectAir(seg.lane0 + 0.14, seg.z0, heightUnits: 1.0);
+      final aR = proj.projectAir(seg.lane0 + seg.width0 - 0.14, seg.z0, heightUnits: 1.0);
+      final bL = proj.projectAir(seg.lane1 + 0.14, seg.z1, heightUnits: 1.0);
+      final bR = proj.projectAir(seg.lane1 + seg.width1 - 0.14, seg.z1, heightUnits: 1.0);
+      final bodyAlpha =
+          (isActive ? 0.40 : (isDimmed ? 0.17 : 0.33)) * segDensity;
+      batch.addQuad(
+        bL.x, bL.y, bR.x, bR.y, aR.x, aR.y, aL.x, aL.y,
+        baseColor.withValues(alpha: bodyAlpha).toARGB32(),
+        sortKey16: key,
+      );
+    }
+
+    final pts = note.slidePoints;
+    if (pts.length < 2) {
+      _forEachMonotoneSpan(
+        proj,
+        timeline,
+        t0: note.timeMs,
+        l0: note.lane.toDouble(),
+        w0: note.width.toDouble(),
+        g0: note.hiSpeedGroup,
+        s0: note.scrollSpeed,
+        t1: note.effectiveEndMs,
+        l1: note.lane.toDouble(),
+        w1: note.width.toDouble(),
+        g1: note.hiSpeedGroup,
+        s1: note.scrollSpeed,
+        emit: emitAirHoldSeg,
+      );
+    } else {
+      for (int s = 0; s < pts.length - 1; s++) {
+        final p0 = pts[s];
+        final p1 = pts[s + 1];
+        final isCurve = p0.isCurve || p1.isCurve;
+        final pPrev = s > 0 ? pts[s - 1] : p0;
+        final pNext = s + 2 < pts.length ? pts[s + 2] : p1;
+        _forEachMonotoneSpan(
+          proj,
+          timeline,
+          t0: p0.timeMs,
+          l0: p0.lane,
+          w0: p0.width,
+          g0: p0.hiSpeedGroup,
+          s0: p0.scrollSpeed,
+          t1: p1.timeMs,
+          l1: p1.lane,
+          w1: p1.width,
+          g1: p1.hiSpeedGroup,
+          s1: p1.scrollSpeed,
+          isCurve: isCurve,
+          curveSubSteps: isCurve ? 4 : 1,
+          prevLane: pPrev.lane,
+          nextLane: pNext.lane,
+          emit: emitAirHoldSeg,
+        );
+      }
+    }
+
+    if (!renderedAny) return;
     scratch.lastRenderedRibbonNoteIds.add(note.id);
     if (isActive) scratch.lastActiveRibbonNoteIds.add(note.id);
     if (isDimmed) scratch.lastDimmedRibbonNoteIds.add(note.id);
     scratch.lastRibbonLeadingEdge[note.id] = (
-      zNorm: zStart,
-      lane: seg.lane0,
-      width: seg.width0,
-    );
-    final midZ = (seg.z0 + seg.z1) * 0.5;
-    final segDensity = densityScale * _airFarZAttenuation(midZ);
-    final c = seg.lane0 + seg.width0 * 0.5;
-    final airA = proj.projectAir(c, seg.z0, heightUnits: 1.0);
-    final airB = proj.projectAir(c, seg.z1, heightUnits: 1.0);
-    final grA = proj.projectGround(c, seg.z0);
-    final grB = proj.projectGround(c, seg.z1);
-    final key = ZeroGcQuadBatch.packSortKey(
-      layerId: _layerAirCurtains,
-      worldZ: HighwayProjection.normToWorldZ(midZ),
-    );
-    final baseColor = isDimmed ? const Color(0xFF709080) : ChuniColors.noteAirUp;
-    final curtainAlpha =
-        (isActive ? 0.25 : (isDimmed ? 0.10 : 0.19)) * segDensity;
-    batch.addGradientQuad(
-      airB.x, airB.y, airA.x, airA.y, grA.x, grA.y, grB.x, grB.y,
-      baseColor.withValues(alpha: curtainAlpha).toARGB32(),
-      baseColor.withValues(alpha: 0.03 * segDensity).toARGB32(),
-      sortKey16: key,
-    );
-    final aL = proj.projectAir(seg.lane0 + 0.14, seg.z0, heightUnits: 1.0);
-    final aR = proj.projectAir(seg.lane0 + seg.width0 - 0.14, seg.z0, heightUnits: 1.0);
-    final bL = proj.projectAir(seg.lane1 + 0.14, seg.z1, heightUnits: 1.0);
-    final bR = proj.projectAir(seg.lane1 + seg.width1 - 0.14, seg.z1, heightUnits: 1.0);
-    final bodyAlpha =
-        (isActive ? 0.40 : (isDimmed ? 0.17 : 0.33)) * segDensity;
-    batch.addQuad(
-      bL.x, bL.y, bR.x, bR.y, aR.x, aR.y, aL.x, aL.y,
-      baseColor.withValues(alpha: bodyAlpha).toARGB32(),
-      sortKey16: key,
+      zNorm: bestLeadZ,
+      lane: bestLeadLane,
+      width: bestLeadWidth,
     );
   }
 
@@ -5980,34 +6325,83 @@ class Highway3DPainter extends CustomPainter {
     required bool isActive,
     double densityScale = 1.0,
   }) {
-    final z0 = proj.visualMsToZ(timeline.relativeVisualMs(note.timeMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
-    final z1 = proj.visualMsToZ(timeline.relativeVisualMs(note.effectiveEndMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
-    final seg = proj.clipSegment(
-      z0: (isActive && z0 < 0.0 && z1 >= 0.0) ? 0.0 : z0,
-      lane0: note.lane.toDouble(),
-      width0: note.width.toDouble(),
-      z1: z1,
-      lane1: note.slidePoints.length >= 2 ? note.slidePoints.last.lane : note.lane.toDouble(),
-      width1: note.slidePoints.length >= 2 ? note.slidePoints.last.width : note.width.toDouble(),
-      minZ: isActive ? 0.0 : proj.safeNearClip,
-    );
-    if (seg == null) return;
-    final midZ = (seg.z0 + seg.z1) * 0.5;
-    final alpha = (note.isDecorativeAirCrush ? 0.24 : 0.30) *
-        densityScale *
-        _airFarZAttenuation(midZ);
-    final aL = proj.projectAir(seg.lane0 + 0.12, seg.z0, heightUnits: 1.04);
-    final aR = proj.projectAir(seg.lane0 + seg.width0 - 0.12, seg.z0, heightUnits: 1.04);
-    final bL = proj.projectAir(seg.lane1 + 0.12, seg.z1, heightUnits: 1.04);
-    final bR = proj.projectAir(seg.lane1 + seg.width1 - 0.12, seg.z1, heightUnits: 1.04);
-    batch.addQuad(
-      bL.x, bL.y, bR.x, bR.y, aR.x, aR.y, aL.x, aL.y,
-      ChuniColors.noteAirAction.withValues(alpha: alpha).toARGB32(),
-      sortKey16: ZeroGcQuadBatch.packSortKey(
-        layerId: _layerAirCurtains,
-        worldZ: HighwayProjection.normToWorldZ(midZ),
-      ),
-    );
+    final minClipZ = isActive ? 0.0 : proj.safeNearClip;
+    final baseAlpha = note.isDecorativeAirCrush ? 0.24 : 0.30;
+
+    void emitCrushSeg(
+      double _,
+      double zA,
+      double lA,
+      double wA,
+      double _,
+      double zB,
+      double lB,
+      double wB,
+    ) {
+      final seg = proj.clipSegment(
+        z0: zA,
+        lane0: lA,
+        width0: wA,
+        z1: zB,
+        lane1: lB,
+        width1: wB,
+        minZ: minClipZ,
+      );
+      if (seg == null) return;
+      final midZ = (seg.z0 + seg.z1) * 0.5;
+      final alpha = baseAlpha * densityScale * _airFarZAttenuation(midZ);
+      final aL = proj.projectAir(seg.lane0 + 0.12, seg.z0, heightUnits: 1.04);
+      final aR = proj.projectAir(seg.lane0 + seg.width0 - 0.12, seg.z0, heightUnits: 1.04);
+      final bL = proj.projectAir(seg.lane1 + 0.12, seg.z1, heightUnits: 1.04);
+      final bR = proj.projectAir(seg.lane1 + seg.width1 - 0.12, seg.z1, heightUnits: 1.04);
+      batch.addQuad(
+        bL.x, bL.y, bR.x, bR.y, aR.x, aR.y, aL.x, aL.y,
+        ChuniColors.noteAirAction.withValues(alpha: alpha).toARGB32(),
+        sortKey16: ZeroGcQuadBatch.packSortKey(
+          layerId: _layerAirCurtains,
+          worldZ: HighwayProjection.normToWorldZ(midZ),
+        ),
+      );
+    }
+
+    final pts = note.slidePoints;
+    if (pts.length < 2) {
+      _forEachMonotoneSpan(
+        proj,
+        timeline,
+        t0: note.timeMs,
+        l0: note.lane.toDouble(),
+        w0: note.width.toDouble(),
+        g0: note.hiSpeedGroup,
+        s0: note.scrollSpeed,
+        t1: note.effectiveEndMs,
+        l1: note.lane.toDouble(),
+        w1: note.width.toDouble(),
+        g1: note.hiSpeedGroup,
+        s1: note.scrollSpeed,
+        emit: emitCrushSeg,
+      );
+    } else {
+      for (int s = 0; s < pts.length - 1; s++) {
+        final p0 = pts[s];
+        final p1 = pts[s + 1];
+        _forEachMonotoneSpan(
+          proj,
+          timeline,
+          t0: p0.timeMs,
+          l0: p0.lane,
+          w0: p0.width,
+          g0: p0.hiSpeedGroup,
+          s0: p0.scrollSpeed,
+          t1: p1.timeMs,
+          l1: p1.lane,
+          w1: p1.width,
+          g1: p1.hiSpeedGroup,
+          s1: p1.scrollSpeed,
+          emit: emitCrushSeg,
+        );
+      }
+    }
   }
 
   void _emitAirActionPrism(
@@ -6017,7 +6411,13 @@ class Highway3DPainter extends CustomPainter {
     ChartNote note, {
     double densityScale = 1.0,
   }) {
-    final z = proj.visualMsToZ(timeline.relativeVisualMs(note.timeMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
+    final z = _pointZ(
+      proj,
+      timeline,
+      note.timeMs,
+      hiSpeedGroup: note.hiSpeedGroup,
+      scrollSpeed: note.scrollSpeed,
+    );
     final minAirZ = proj.safeNearClip - 0.14;
     if (z < minAirZ || z > proj.maxVisibleZ) return;
     final fadeAlpha = z < proj.safeNearClip
@@ -6044,7 +6444,13 @@ class Highway3DPainter extends CustomPainter {
     ChartNote note, {
     double densityScale = 1.0,
   }) {
-    final z = proj.visualMsToZ(timeline.relativeVisualMs(note.timeMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup));
+    final z = _pointZ(
+      proj,
+      timeline,
+      note.timeMs,
+      hiSpeedGroup: note.hiSpeedGroup,
+      scrollSpeed: note.scrollSpeed,
+    );
     final minAirZ = proj.safeNearClip - 0.14;
     if (z < minAirZ || z > proj.maxVisibleZ) return;
     final fadeAlpha = z < proj.safeNearClip
@@ -6097,17 +6503,28 @@ class Highway3DPainter extends CustomPainter {
     final atlas = textureAtlas;
     if (atlas == null || !atlas.hasAnyTexture) return;
     final completedIds = snapshot.completedNoteIds;
-    for (int i = chart.notes.length - 1; i >= 0; i--) {
-      final note = chart.notes[i];
-      if (completedIds.contains(note.id) &&
-          (!_isSustainedNote(note) || currentTimeMs >= note.effectiveEndMs)) {
-        continue;
-      }
-      final z = proj.visualMsToZ(
-        timeline.relativeVisualMs(note.timeMs, currentTimeMs, hiSpeedGroup: note.hiSpeedGroup),
-      );
-      if (!proj.isZVisible(z)) continue;
-      if (note.type == NoteType.hold && atlas.holdJoint != null) {
+    final minRelVisualMs = proj.safeNearClip * HighwayProjection.zFar / proj.kz;
+    final maxRelVisualMs = proj.zCover / proj.kz;
+    final notes = chart.notes;
+    chartIdx.forEachVisibleIndex(
+      currentTimeMs: currentTimeMs,
+      minRelativeVisualMs: minRelVisualMs,
+      maxRelativeVisualMs: maxRelVisualMs,
+      onVisible: (int i) {
+        final note = notes[i];
+        if (note.type != NoteType.hold || atlas.holdJoint == null) return;
+        if (completedIds.contains(note.id) &&
+            currentTimeMs >= note.effectiveEndMs) {
+          return;
+        }
+        final z = _pointZ(
+          proj,
+          timeline,
+          note.timeMs,
+          hiSpeedGroup: note.hiSpeedGroup,
+          scrollSpeed: note.scrollSpeed,
+        );
+        if (!proj.isZVisible(z)) return;
         final pL = proj.projectGround(note.lane.toDouble(), z);
         final pR = proj.projectGround((note.lane + note.width).toDouble(), z);
         final halfH = proj.noteHalfThicknessPx(z, baseThicknessPx: 7.0);
@@ -6118,8 +6535,8 @@ class Highway3DPainter extends CustomPainter {
           alpha: 0.42,
           blendMode: BlendMode.plus,
         );
-      }
-    }
+      },
+    );
   }
 
   void _drawCoverImage(

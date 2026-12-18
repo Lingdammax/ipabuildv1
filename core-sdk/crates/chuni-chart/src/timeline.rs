@@ -12,8 +12,18 @@
 use crate::parser::{RawChart, RawMetEvent};
 use chuni_types::{BpmSegment, MeterSegment, SpeedEvent};
 
+/// Per-note / per-vertex Donkama (`DCM` / `DCS`) visual scroll-speed override over
+/// half-open tick interval `[start_tick, end_tick)`. Does NOT warp the global timeline.
+#[derive(Debug, Clone)]
+pub struct DcmEvent {
+    pub start_tick: i64,
+    pub end_tick: i64,
+    pub speed: f64,
+}
+
 /// Compiled timeline providing exact conversions between `(measure, tick)`, `abs_tick`,
-/// and `time_ms`, plus BPM lookup, meter/barline segments, and visual speed events.
+/// and `time_ms`, plus BPM lookup, meter/barline segments, visual speed events (`SFL`/`SLP`/`STP`),
+/// and Donkama per-note/vertex overrides (`DCM`/`DCS`).
 #[derive(Debug, Clone)]
 pub struct Timeline {
     pub resolution: i64,
@@ -21,6 +31,7 @@ pub struct Timeline {
     pub meter_segments: Vec<MeterSegment>,
     pub bpm_segments: Vec<BpmSegment>,
     pub speed_events: Vec<SpeedEvent>,
+    pub dcm_events: Vec<DcmEvent>,
 }
 
 impl Timeline {
@@ -160,6 +171,7 @@ impl Timeline {
             meter_segments: Vec::new(),
             bpm_segments,
             speed_events: Vec::new(),
+            dcm_events: Vec::new(),
         };
 
         // Backfill exact time_ms on every MeterSegment.
@@ -168,27 +180,43 @@ impl Timeline {
         }
         timeline.meter_segments = meter_segments;
 
-        // 3. Compile visual speed events (SFL / SLP / DCM / DCS / STP).
-        let mut speed_events: Vec<SpeedEvent> = raw
-            .speed_events
-            .iter()
-            .map(|s| {
-                let abs_tick = timeline.measure_tick_to_abs_tick(s.measure, s.tick);
-                let time_ms = timeline.abs_tick_to_time_ms(abs_tick);
-                let end_time_ms = timeline.abs_tick_to_time_ms(abs_tick.saturating_add(s.duration_ticks));
-                SpeedEvent {
-                    measure: s.measure,
-                    tick: s.tick,
-                    abs_tick,
-                    time_ms,
-                    duration_ticks: s.duration_ticks,
-                    duration_ms: (end_time_ms - time_ms).max(0.0),
-                    speed: s.speed,
+        // 3. Compile visual speed events:
+        //    - Timeline scroll modifiers (`SFL` / `SLP` / `STP` / `TIL`) -> `speed_events`
+        //      with exact `hi_speed_group` preserved (`0` for global, `>=1` for `SLA` layers).
+        //    - Donkama per-note / per-vertex scroll overrides (`DCM` / `DCS`) -> `dcm_events`
+        //      (must NEVER be folded into timeline `speed_events`, otherwise high/low `DCM`
+        //      multipliers warp or freeze all subsequent notes on the main highway!).
+        let mut speed_events: Vec<SpeedEvent> = Vec::new();
+        let mut dcm_events: Vec<DcmEvent> = Vec::new();
+        for s in &raw.speed_events {
+            let abs_tick = timeline.measure_tick_to_abs_tick(s.measure, s.tick);
+            if s.opcode.eq_ignore_ascii_case("DCM") || s.opcode.eq_ignore_ascii_case("DCS") {
+                if s.duration_ticks > 0 {
+                    dcm_events.push(DcmEvent {
+                        start_tick: abs_tick,
+                        end_tick: abs_tick.saturating_add(s.duration_ticks),
+                        speed: s.speed,
+                    });
                 }
-            })
-            .collect();
-        speed_events.sort_by_key(|s| (s.abs_tick, s.duration_ticks));
+                continue;
+            }
+            let time_ms = timeline.abs_tick_to_time_ms(abs_tick);
+            let end_time_ms =
+                timeline.abs_tick_to_time_ms(abs_tick.saturating_add(s.duration_ticks));
+            speed_events.push(SpeedEvent {
+                measure: s.measure,
+                tick: s.tick,
+                abs_tick,
+                time_ms,
+                duration_ticks: s.duration_ticks,
+                duration_ms: (end_time_ms - time_ms).max(0.0),
+                speed: s.speed,
+                hi_speed_group: s.group.unwrap_or(0),
+            });
+        }
+        speed_events.sort_by_key(|s| s.abs_tick);
         timeline.speed_events = speed_events;
+        timeline.dcm_events = dcm_events;
 
         timeline
     }
@@ -267,26 +295,50 @@ impl Timeline {
         (seg.abs_tick as f64) + delta_ms * (seg.bpm * self.ticks_per_beat) / 60_000.0
     }
 
-    /// Evaluates the piecewise visual scroll tick integral `Y(t)` (render view only;
-    /// never affects judge timestamps) over `[0, abs_tick]` applying `speed_events`
-    /// (`SFL` / `DCM` / `DCS` / `STP`, default speed `1.0`).
+    /// Resolves the Donkama (`DCM`/`DCS`) per-note/vertex visual scroll speed at `abs_tick`
+    /// (`1.0` if no `DCM`/`DCS` half-open interval `[start_tick, end_tick)` covers `abs_tick`).
+    #[inline]
+    pub fn dcm_speed_at_tick(&self, abs_tick: i64) -> f64 {
+        let mut speed = 1.0;
+        for d in &self.dcm_events {
+            if d.start_tick <= abs_tick && abs_tick < d.end_tick {
+                speed = d.speed;
+            }
+        }
+        speed
+    }
+
+    /// Evaluates the piecewise visual scroll tick integral `Y_0(t)` (main highway group `0`,
+    /// render view only; never affects judge timestamps) over `[0, abs_tick]` applying
+    /// group-0 `speed_events` (`SFL` / `SLP ... 0` / `STP` / `TIL`, default speed `1.0`).
     pub fn visual_scroll_tick(&self, abs_tick: i64) -> f64 {
+        self.visual_scroll_tick_for_group(abs_tick, 0)
+    }
+
+    /// Evaluates the piecewise visual scroll tick integral `Y_g(t)` for a specific
+    /// `hi_speed_group` (`0` = main highway, `>= 1` = `SLA` layer). Unlisted groups
+    /// integrate at constant `1.0x` (never falling back to group `0`).
+    pub fn visual_scroll_tick_for_group(&self, abs_tick: i64, hi_speed_group: i32) -> f64 {
         if abs_tick <= 0 {
             return abs_tick as f64;
         }
-        // Collect all breakpoint ticks in [0, abs_tick].
+        // Collect all breakpoint ticks in [0, abs_tick] for this hi_speed_group.
         let mut breaks: Vec<i64> = Vec::with_capacity(self.speed_events.len() * 2 + 2);
         breaks.push(0);
         breaks.push(abs_tick);
         for ev in &self.speed_events {
-            if ev.duration_ticks <= 0 {
+            if ev.hi_speed_group != hi_speed_group {
                 continue;
             }
             let s = ev.abs_tick.clamp(0, abs_tick);
-            let e = ev.abs_tick.saturating_add(ev.duration_ticks).clamp(0, abs_tick);
-            if s < e {
+            if ev.duration_ticks > 0 {
+                let e = ev.abs_tick.saturating_add(ev.duration_ticks).clamp(0, abs_tick);
+                if s < e {
+                    breaks.push(s);
+                    breaks.push(e);
+                }
+            } else if s > 0 && s < abs_tick {
                 breaks.push(s);
-                breaks.push(e);
             }
         }
         breaks.sort_unstable();
@@ -299,16 +351,23 @@ impl Timeline {
             if b <= a {
                 continue;
             }
-            // Active speed over [a, b): last matching speed event covering a, else 1.0.
-            let mut speed = 1.0;
+            // Persistent baseline from duration_ticks == 0 (TIL), overridden by active
+            // windowed events (SFL / SLP / STP) covering a.
+            let mut base_speed = 1.0;
+            let mut win_speed = None;
             for ev in &self.speed_events {
-                if ev.duration_ticks > 0
-                    && ev.abs_tick <= a
-                    && a < ev.abs_tick.saturating_add(ev.duration_ticks)
-                {
-                    speed = ev.speed;
+                if ev.hi_speed_group != hi_speed_group {
+                    continue;
+                }
+                if ev.duration_ticks <= 0 {
+                    if ev.abs_tick <= a {
+                        base_speed = ev.speed;
+                    }
+                } else if ev.abs_tick <= a && a < ev.abs_tick.saturating_add(ev.duration_ticks) {
+                    win_speed = Some(ev.speed);
                 }
             }
+            let speed = win_speed.unwrap_or(base_speed);
             acc += ((b - a) as f64) * speed;
         }
         acc

@@ -47,10 +47,42 @@ void main() {
       expect(afterDecay.cellIntensities[0], greaterThan(50));
     });
 
-    test('exact 2D slab supercover bridges all intermediate lanes during single-frame sweep', () {
+    test('authentic arcade default disables Supercover; opt-in 2D slab supercover bridges swept lanes', () {
+      // 1. Authentic arcade default (`GroundSliderConfig()`): zero hysteresis, zero release grace,
+      //    zero chord footprint, zero synthetic Supercover Tap rising edges (P0-07).
+      {
+        double now = 1500.0;
+        final pure = GroundSliderEngine(clockMsProvider: () => now);
+        expect(pure.config.hysteresisMargin, 0.0);
+        expect(pure.config.airLockHysteresisMargin, 0.0);
+        expect(pure.config.rowHysteresisMargin, 0.0);
+        expect(pure.config.releaseGraceMs, 0.0);
+        expect(pure.config.enableChordFootprint, isFalse);
+        expect(pure.config.enableSupercoverSweep, isFalse);
+
+        pure.handlePointerDown(pointerId: 1, normX: 2.5 / 16.0, normY: 0.25, timestampMs: now);
+        pure.tick(nowMs: now);
+        now += 8.0;
+        pure.handlePointerMove(pointerId: 1, normX: 8.5 / 16.0, normY: 0.75, timestampMs: now);
+        final pureFrame = pure.tick(nowMs: now);
+        expect(GroundSliderEngine.isLaneActive(pureFrame.sliderMask32, 8), isTrue);
+        for (int lane = 2; lane <= 7; lane++) {
+          expect(
+            GroundSliderEngine.isLaneActive(pureFrame.sliderMask32, lane),
+            isFalse,
+            reason: 'Authentic pure mode must NOT fabricate Supercover pulses on lane $lane',
+          );
+        }
+      }
+
+      // 2. Explicit opt-in `enableSupercoverSweep: true` bridges intermediate lanes for 1 frame.
       double now = 2000.0;
       final engine = GroundSliderEngine(
-        config: const GroundSliderConfig(sweepGraceMs: 8.0, releaseGraceMs: 7.0),
+        config: const GroundSliderConfig(
+          enableSupercoverSweep: true,
+          sweepGraceMs: 8.0,
+          releaseGraceMs: 7.0,
+        ),
         clockMsProvider: () => now,
       );
 
@@ -162,12 +194,13 @@ void main() {
       }
     });
 
-    test('hysteresis margin, fat-finger chord footprint & release grace prevent Hold drops', () {
+    test('opt-in hysteresis margin, fat-finger chord footprint & release grace prevent Hold drops', () {
       double now = 3000.0;
       final engine = GroundSliderEngine(
         config: const GroundSliderConfig(
           hysteresisMargin: 0.15,
           releaseGraceMs: 7.0,
+          enableChordFootprint: true,
         ),
         clockMsProvider: () => now,
       );
@@ -317,11 +350,14 @@ void main() {
       expect(sawAirUp, isTrue);
 
       // Keep finger 1 stationary for 300ms -> airMotion returns to 0, while
-      // AIR-HOLD (`airMask6 == 0x3F`) AND ground lane 4 BOTH stay 100% latched!
+      // authentic 6-beam IR ladder keeps handHeight in [75, 205] (AirHold sustain zone)
+      // AND ground lane 4 stays 100% latched!
       now += 300.0;
       var holdFrame = coordinator.step(nowMs: now);
       expect(holdFrame.airMotion, 0);
-      expect(holdFrame.airMask6, 0x3F);
+      expect(holdFrame.airMask6, isNonZero);
+      final holdHeight = AirInputController.airHeightFromMask6(holdFrame.airMask6);
+      expect(holdHeight, inInclusiveRange(75, 205));
       expect(GroundSliderEngine.isLaneActive(holdFrame.sliderMask32, 4), isTrue);
 
       // Oscillate downward for AIR-DOWN / AIR-ACTION without lifting finger 1!
@@ -1063,7 +1099,6 @@ void main() {
             width: 6,
             timeMs: 3100.0,
             endTimeMs: 3600.0,
-            omitHeadJudge: true,
             airDirection: AirDirection.up,
             tickTimesMs: [3300.0, 3500.0],
           ),
@@ -1169,15 +1204,97 @@ void main() {
           }
           session.dispose();
 
-          // 1 (AirUp) + 20 (AirCrush) + 2 (AirHold ticks) + 6 (AirAction burst)
-          // + 3 (Down/Act/Up) + 2 (Down/Up) + 4 (AirUp stream) = 38 Air units!
-          expect(airJc, 38, reason: 'Expected 38/38 Air JC on $backend/$mode');
+          // 1 (AirUp) + 20 (AirCrush) + 3 (AirHold head + 2 ticks) + 6 (AirAction burst)
+          // + 3 (Down/Act/Up) + 2 (Down/Up) + 4 (AirUp stream) = 39 authentic Air units!
+          expect(airJc, 39, reason: 'Expected 39/39 Air JC on $backend/$mode');
           expect(airJ, 0, reason: 'Expected 0 Air JUSTICE on $backend/$mode');
           expect(airA, 0, reason: 'Expected 0 Air ATTACK on $backend/$mode');
           expect(airM, 0, reason: 'Expected 0 Air MISS on $backend/$mode');
           expect(groundHit, 0, reason: 'Ground Tap must never be hit by AutoAir ($backend/$mode)');
           expect(groundMiss, 1, reason: 'Untouched Ground Tap must miss ($backend/$mode)');
         }
+      }
+    });
+
+    test('Wave 2: InputSubstep intra-frame 0->1->0 fast tap/release never drops rising edge across Rust FFI & Dart', () async {
+      const chart = CompiledChart(
+        musicId: 99201,
+        diffIdx: 3,
+        title: 'InputSubstep Fast 0->1->0',
+        artist: 'Wave2',
+        constant: 14.0,
+        durationMs: 1500.0,
+        totalComboWeight: 1,
+        bpmEvents: [],
+        speedEvents: [],
+        notes: [
+          ChartNote(id: 1, type: NoteType.tap, lane: 4, width: 2, timeMs: 1000.0),
+        ],
+      );
+
+      final bridge = HybridChuniEngineBridge();
+      addTearDown(bridge.dispose);
+      final backends = <String>[
+        'dart',
+        if (bridge.nativeLoader.hasJudgeSession) 'native',
+      ];
+      expect(backends, contains('native'), reason: 'Live chuni_core.dll must be loaded for Wave 2 FFI substep test');
+
+      for (final backend in backends) {
+        double now = 988.0;
+        final coordinator = ChuniInputCoordinator(clockMsProvider: () => now);
+        final session = backend == 'native'
+            ? await bridge.createSession(chart)
+            : DartJudgeSession(chart: chart);
+
+        // Baseline frame at 988.0ms (all released)
+        for (final sub in coordinator.stepSubsteps(nowMs: now)) {
+          session.step(
+            nowMs: sub.nowMs,
+            sliderMask32: sub.sliderMask32,
+            airMask6: sub.airMask6,
+            airMotion: sub.airMotion,
+          );
+        }
+
+        // Fast 4ms tap-and-release completely INSIDE a single 60Hz frame (996ms down -> 1000ms up -> 1004.67ms poll)!
+        coordinator.onSliderPointerDown(
+          pointerId: 77,
+          normX: 4.5 / 16.0,
+          normY: 0.25,
+          timestampMs: 996.0,
+        );
+        coordinator.onSliderPointerUp(
+          pointerId: 77,
+          timestampMs: 1000.0,
+        );
+
+        now = 1004.67;
+        final substeps = coordinator.stepSubsteps(nowMs: now);
+        expect(substeps.length, 2, reason: '0->1->0 intra-frame transient must split into 2 ordered InputSubsteps ($backend)');
+        expect(substeps[0].nowMs, lessThan(substeps[1].nowMs));
+        expect(GroundSliderEngine.isLaneActive(substeps[0].sliderMask32, 4), isTrue);
+        expect(GroundSliderEngine.isLaneActive(substeps[1].sliderMask32, 4), isFalse);
+
+        final hitEvents = <JudgeEvent>[];
+        for (final sub in substeps) {
+          final snap = session.step(
+            nowMs: sub.nowMs,
+            sliderMask32: sub.sliderMask32,
+            airMask6: sub.airMask6,
+            airMotion: sub.airMotion,
+          );
+          hitEvents.addAll(snap.recentEvents);
+        }
+        expect(hitEvents.length, 1, reason: 'Fast 0->1->0 tap must NEVER drop across $backend FFI');
+        expect(hitEvents.single.noteId, 1);
+        expect(hitEvents.single.kind, JudgeKind.justiceCritical);
+        expect(hitEvents.single.isHeaven, isTrue);
+
+        final res = session.finish(song: null, chart: chart);
+        expect(res.score, 1010000);
+        expect(res.isAllJusticeCritical, isTrue);
+        session.dispose();
       }
     });
 

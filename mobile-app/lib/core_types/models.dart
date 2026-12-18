@@ -132,13 +132,17 @@ enum FastLateDisplayMode {
   /// - `JUSTICE CRITICAL`: only outside `±16.666667 ms` (`±1.0 F@60`)
   /// - `JUSTICE` / `ATTACK`: only when signed timing error `|deltaMs| > 1.0 ms`
   ///   (sustain ticks emit `deltaMs == 0.0` so they never flash FAST/LATE).
-  bool shouldDisplayFor(JudgeKind kind, double deltaMs) {
-    if (this == FastLateDisplayMode.off || kind == JudgeKind.miss) {
+  bool shouldDisplayFor(
+    JudgeKind kind,
+    double deltaMs, {
+    bool isHeaven = false,
+  }) {
+    if (this == FastLateDisplayMode.off || kind == JudgeKind.miss || isHeaven) {
       return false;
     }
     if (kind == JudgeKind.justiceCritical) {
       if (deltaMs.abs() <= jhvTapDeadbandMs) return false;
-    } else if (deltaMs.abs() <= 1.0) {
+    } else if (deltaMs == 0.0) {
       return false;
     }
     switch (this) {
@@ -501,7 +505,7 @@ class SpeedEvent {
   factory SpeedEvent.fromJson(Map<String, dynamic> j) => SpeedEvent(
         timeMs: ((j['timeMs'] ?? j['time_ms'] ?? 0) as num).toDouble(),
         durationMs: ((j['durationMs'] ?? j['duration_ms'] ?? 0) as num).toDouble(),
-        speedMultiplier: ((j['speedMultiplier'] ?? j['speed_multiplier'] ?? j['scale'] ?? 1.0) as num).toDouble(),
+        speedMultiplier: ((j['speedMultiplier'] ?? j['speed_multiplier'] ?? j['speed'] ?? j['scale'] ?? 1.0) as num).toDouble(),
         hiSpeedGroup: (j['hiSpeedGroup'] ?? j['hi_speed_group'] ?? 0) as int,
       );
 }
@@ -513,6 +517,8 @@ class SlideControlPoint {
     required this.width,
     this.isCurve = false,
     this.isVisible = true,
+    this.hiSpeedGroup = 0,
+    this.scrollSpeed = 1.0,
   });
 
   final double timeMs;
@@ -520,6 +526,8 @@ class SlideControlPoint {
   final double width;
   final bool isCurve;
   final bool isVisible;
+  final int hiSpeedGroup;
+  final double scrollSpeed;
 
   Map<String, dynamic> toJson() => {
         'timeMs': timeMs,
@@ -527,6 +535,8 @@ class SlideControlPoint {
         'width': width,
         'isCurve': isCurve,
         'isVisible': isVisible,
+        'hiSpeedGroup': hiSpeedGroup,
+        'scrollSpeed': scrollSpeed,
       };
 
   factory SlideControlPoint.fromJson(Map<String, dynamic> j) => SlideControlPoint(
@@ -535,7 +545,68 @@ class SlideControlPoint {
         width: ((j['width'] ?? 4) as num).toDouble(),
         isCurve: (j['isCurve'] ?? j['is_curve'] ?? false) as bool,
         isVisible: (j['isVisible'] ?? j['is_visible'] ?? true) as bool,
+        hiSpeedGroup: (j['hiSpeedGroup'] ?? j['hi_speed_group'] ?? 0) as int,
+        scrollSpeed: ((j['scrollSpeed'] ?? j['scroll_speed'] ?? 1.0) as num).toDouble(),
       );
+}
+
+/// Frozen 120Hz input substep payload passed from input controllers into judge sessions.
+class InputSubstep {
+  const InputSubstep({
+    required this.nowMs,
+    required this.sliderMask32,
+    required this.airMask6,
+    required this.airMotion,
+  });
+
+  final double nowMs;
+  final int sliderMask32;
+  final int airMask6;
+  final int airMotion;
+}
+
+/// Authentic `chusanApp.exe` `ProgJudge` tick record (`0x011f1a70`).
+///
+/// `kind`: `0`=Hold interior, `1`=Hold end, `2`=Slide interior, `3`=Slide joint (`SLD`/`SXD`),
+/// `4`=Slide end, `5`=AirHold/AirSlide body, `6`=Air segment end (`isJudge=false`),
+/// `7`=Air final end (`isJudge=false`), `8`=AirLadder (`ALD`).
+class ProgJudgeTick {
+  const ProgJudgeTick({
+    required this.absTick,
+    required this.timeMs,
+    required this.kind,
+    required this.isJudge,
+  });
+
+  final int absTick;
+  final double timeMs;
+  final int kind;
+  final bool isJudge;
+
+  Map<String, dynamic> toJson() => {
+        'absTick': absTick,
+        'timeMs': timeMs,
+        'kind': kind,
+        'isJudge': isJudge,
+      };
+
+  factory ProgJudgeTick.fromJson(Map<String, dynamic> j) => ProgJudgeTick(
+        absTick: (j['absTick'] ?? j['abs_tick'] ?? 0) as int,
+        timeMs: ((j['timeMs'] ?? j['time_ms'] ?? 0) as num).toDouble(),
+        kind: (j['kind'] ?? 0) as int,
+        isJudge: (j['isJudge'] ?? j['is_judge'] ?? true) as bool,
+      );
+}
+
+NoteType? _parseNoteTypeNullable(Object? raw) {
+  if (raw == null) return null;
+  final norm = raw.toString().toLowerCase().replaceAll('_', '');
+  if (norm == 'mine') return NoteType.damage;
+  if (norm == 'aircrush') return NoteType.airHold;
+  for (final e in NoteType.values) {
+    if (e.name.toLowerCase() == norm) return e;
+  }
+  return null;
 }
 
 class ChartNote {
@@ -555,7 +626,16 @@ class ChartNote {
     this.slidePoints = const [],
     this.tickTimesMs = const [],
     this.hiSpeedGroup = 0,
-  });
+    this.scrollSpeed = 1.0,
+    this.isHeavenHold = false,
+    this.isAirSlide = false,
+    bool? isDecorativeAirCrush,
+    this.hasEndAction = false,
+    this.airParentType,
+    this.slideGroup = 0,
+    this.progJudgeTicks = const [],
+  // ignore: prefer_initializing_formals
+  }) : _isDecorativeAirCrush = isDecorativeAirCrush;
 
   final int id;
   final NoteType type;
@@ -565,21 +645,37 @@ class ChartNote {
   final double? endTimeMs;
   final bool isEx;
   final bool isFlick;
-  /// `true` for `ALD`/`ACR` (Air-Crush) notes. When `tickTimesMs.isEmpty`
-  /// (`density <= 0`), the note is purely decorative and contributes 0 judge units.
+  /// `true` for `ALD`/`ACR`/`ASO` (Air-Crush / Air-Solid) notes.
   final bool isAirCrush;
-  /// `true` for authentic `.c2s` `AHD`/`AHX`/`ASD`/`ASC` AirHolds where
-  /// `start_tick` has no judge unit (only interior `[AIRHOLD]` ticks + tail `AAC`).
+  /// Legacy flag retained for compatibility with existing Dart renderers/tests.
   final bool omitHeadJudge;
   final AirDirection airDirection;
   final int? parentNoteId;
   final List<SlideControlPoint> slidePoints;
   final List<double> tickTimesMs;
   final int hiSpeedGroup;
+  final double scrollSpeed;
+  /// `true` for `HHD`/`HHX` HeavenHold notes (reuses `NoteType.hold`).
+  final bool isHeavenHold;
+  /// `true` for `ASD`/`ASC` AirSlide notes (reuses `NoteType.airHold`).
+  final bool isAirSlide;
+  final bool? _isDecorativeAirCrush;
+  /// `true` for `AHD` or `ASD` ending segment with `AirAction`; `false` for `AHX`/`ASC`.
+  final bool hasEndAction;
+  /// Ground parent `NoteType` for attached `Air*`/`AirHold`/`AirSlide` notes.
+  final NoteType? airParentType;
+  /// `.c2s` group ID for `SLD`/`SLC`/`SXD`/`SXC` and `HHD`/`HHX` chains.
+  final int slideGroup;
+  /// Authentic `ProgJudge` ticks including `isJudge == false` reset ticks.
+  final List<ProgJudgeTick> progJudgeTicks;
 
   double get effectiveEndMs => endTimeMs ?? timeMs;
 
-  bool get isDecorativeAirCrush => isAirCrush && tickTimesMs.isEmpty;
+  bool get isDecorativeAirCrush =>
+      _isDecorativeAirCrush ??
+      (isAirCrush &&
+          tickTimesMs.isEmpty &&
+          !progJudgeTicks.any((t) => t.isJudge));
 
   bool get isAirNote =>
       type == NoteType.airUp ||
@@ -607,6 +703,14 @@ class ChartNote {
         'slidePoints': slidePoints.map((e) => e.toJson()).toList(),
         'tickTimesMs': tickTimesMs,
         'hiSpeedGroup': hiSpeedGroup,
+        'scrollSpeed': scrollSpeed,
+        'isHeavenHold': isHeavenHold,
+        'isAirSlide': isAirSlide,
+        'isDecorativeAirCrush': isDecorativeAirCrush,
+        'hasEndAction': hasEndAction,
+        'airParentType': airParentType?.name,
+        'slideGroup': slideGroup,
+        'progJudgeTicks': progJudgeTicks.map((e) => e.toJson()).toList(),
       };
 
   factory ChartNote.fromJson(Map<String, dynamic> j) {
@@ -622,6 +726,12 @@ class ChartNote {
     );
     final pts = (j['slidePoints'] ?? j['slide_points'] ?? const []) as List;
     final ticks = (j['tickTimesMs'] ?? j['tick_times_ms'] ?? const []) as List;
+    final progTicks =
+        (j['progJudgeTicks'] ?? j['prog_judge_ticks'] ?? const []) as List;
+    final rawDeco = j['isDecorativeAirCrush'] ??
+        j['is_decorative_air_crush'] ??
+        j['isAirSolid'] ??
+        j['is_air_solid'];
     return ChartNote(
       id: (j['id'] ?? 0) as int,
       type: type,
@@ -640,6 +750,19 @@ class ChartNote {
       slidePoints: pts.whereType<Map<String, dynamic>>().map(SlideControlPoint.fromJson).toList(),
       tickTimesMs: ticks.whereType<num>().map((e) => e.toDouble()).toList(),
       hiSpeedGroup: (j['hiSpeedGroup'] ?? j['hi_speed_group'] ?? 0) as int,
+      scrollSpeed: ((j['scrollSpeed'] ?? j['scroll_speed'] ?? 1.0) as num).toDouble(),
+      isHeavenHold: (j['isHeavenHold'] ?? j['is_heaven_hold'] ?? false) as bool,
+      isAirSlide: (j['isAirSlide'] ?? j['is_air_slide'] ?? false) as bool,
+      isDecorativeAirCrush: rawDeco is bool ? rawDeco : null,
+      hasEndAction: (j['hasEndAction'] ?? j['has_end_action'] ?? false) as bool,
+      airParentType: _parseNoteTypeNullable(
+        j['airParentType'] ?? j['air_parent_type'] ?? j['air_parent_kind'],
+      ),
+      slideGroup: (j['slideGroup'] ?? j['slide_group'] ?? 0) as int,
+      progJudgeTicks: progTicks
+          .whereType<Map<String, dynamic>>()
+          .map(ProgJudgeTick.fromJson)
+          .toList(),
     );
   }
 }
@@ -659,6 +782,7 @@ class CompiledChart {
     required this.bpmEvents,
     required this.speedEvents,
     required this.notes,
+    this.isTutorial = false,
   });
 
   final int musicId;
@@ -674,6 +798,7 @@ class CompiledChart {
   final List<BpmEvent> bpmEvents;
   final List<SpeedEvent> speedEvents;
   final List<ChartNote> notes;
+  final bool isTutorial;
 
   Map<String, dynamic> toJson() => {
         'musicId': musicId,
@@ -689,6 +814,7 @@ class CompiledChart {
         'bpmEvents': bpmEvents.map((e) => e.toJson()).toList(),
         'speedEvents': speedEvents.map((e) => e.toJson()).toList(),
         'notes': notes.map((e) => e.toJson()).toList(),
+        'isTutorial': isTutorial,
       };
 
   factory CompiledChart.fromJson(Map<String, dynamic> j) => CompiledChart(
@@ -714,6 +840,7 @@ class CompiledChart {
             .whereType<Map<String, dynamic>>()
             .map(ChartNote.fromJson)
             .toList(),
+        isTutorial: (j['isTutorial'] ?? j['is_tutorial'] ?? j['tutorial'] ?? false) as bool,
       );
 }
 
@@ -726,7 +853,16 @@ class JudgeEvent {
     required this.width,
     required this.isAir,
     required this.timeMs,
-  });
+    this.isHeaven = false,
+    bool? isFast,
+    bool? isLate,
+    this.scoreCategory = 0,
+    this.sfxStage = 0,
+    this.tickSeq = 0,
+  // ignore: prefer_initializing_formals
+  })  : _isFast = isFast,
+        // ignore: prefer_initializing_formals
+        _isLate = isLate;
 
   final int noteId;
   final JudgeKind kind;
@@ -735,21 +871,37 @@ class JudgeEvent {
   final int width;
   final bool isAir;
   final double timeMs;
+  /// `true` when authentic 5-tier judgement is `JHV (4)` (`isFast`/`isLate` forced `false`).
+  final bool isHeaven;
+  final bool? _isFast;
+  final bool? _isLate;
+  /// `chusanApp.exe` `ScoreCategory` (`0..=4`). Result FAST/LATE counts ONLY `Cat 0`.
+  final int scoreCategory;
+  /// `0`=normal commit, `1`=Flick Stage 1 Tap SE only (no popup/score), `2`=Flick Stage 2 Slash commit.
+  final int sfxStage;
+  /// Per-note tick/stage sequence index for SFX/popup deduplication.
+  final int tickSeq;
 
   static const double jhvDeadbandMs = 1000.0 / 60.0;
 
-  bool get isFast =>
-      kind != JudgeKind.miss &&
-      (kind == JudgeKind.justiceCritical
-          ? deltaMs < -jhvDeadbandMs
-          : deltaMs < -1.0);
-  bool get isLate =>
-      kind != JudgeKind.miss &&
-      (kind == JudgeKind.justiceCritical
-          ? deltaMs > jhvDeadbandMs
-          : deltaMs > 1.0);
-  bool get isFastTiming => deltaMs < -1.0;
-  bool get isLateTiming => deltaMs > 1.0;
+  bool get isFast {
+    if (isHeaven || kind == JudgeKind.miss) return false;
+    if (_isFast != null) return _isFast;
+    return kind == JudgeKind.justiceCritical
+        ? deltaMs < -jhvDeadbandMs
+        : deltaMs < 0.0;
+  }
+
+  bool get isLate {
+    if (isHeaven || kind == JudgeKind.miss) return false;
+    if (_isLate != null) return _isLate;
+    return kind == JudgeKind.justiceCritical
+        ? deltaMs > jhvDeadbandMs
+        : deltaMs > 0.0;
+  }
+
+  bool get isFastTiming => deltaMs < 0.0;
+  bool get isLateTiming => deltaMs > 0.0;
 
   JudgeEvent copyWith({
     int? noteId,
@@ -759,6 +911,12 @@ class JudgeEvent {
     int? width,
     bool? isAir,
     double? timeMs,
+    bool? isHeaven,
+    bool? isFast,
+    bool? isLate,
+    int? scoreCategory,
+    int? sfxStage,
+    int? tickSeq,
   }) =>
       JudgeEvent(
         noteId: noteId ?? this.noteId,
@@ -768,14 +926,39 @@ class JudgeEvent {
         width: width ?? this.width,
         isAir: isAir ?? this.isAir,
         timeMs: timeMs ?? this.timeMs,
+        isHeaven: isHeaven ?? this.isHeaven,
+        isFast: isFast ?? _isFast,
+        isLate: isLate ?? _isLate,
+        scoreCategory: scoreCategory ?? this.scoreCategory,
+        sfxStage: sfxStage ?? this.sfxStage,
+        tickSeq: tickSeq ?? this.tickSeq,
       );
 
+  Map<String, dynamic> toJson() => {
+        'noteId': noteId,
+        'kind': kind.name,
+        'deltaMs': deltaMs,
+        'lane': lane,
+        'width': width,
+        'isAir': isAir,
+        'timeMs': timeMs,
+        'isHeaven': isHeaven,
+        'isFast': isFast,
+        'isLate': isLate,
+        'scoreCategory': scoreCategory,
+        'sfxStage': sfxStage,
+        'tickSeq': tickSeq,
+      };
+
   factory JudgeEvent.fromJson(Map<String, dynamic> j) {
-    final kName = (j['kind'] ?? 'justiceCritical').toString();
+    final kName =
+        (j['kind'] ?? j['grade'] ?? 'justiceCritical').toString().toLowerCase().replaceAll('_', '');
     final kind = JudgeKind.values.firstWhere(
-      (e) => e.name.toLowerCase() == kName.toLowerCase(),
+      (e) => e.name.toLowerCase() == kName,
       orElse: () => JudgeKind.justice,
     );
+    final rawFast = j['isFast'] ?? j['is_fast'];
+    final rawLate = j['isLate'] ?? j['is_late'];
     return JudgeEvent(
       noteId: (j['noteId'] ?? j['note_id'] ?? 0) as int,
       kind: kind,
@@ -784,6 +967,12 @@ class JudgeEvent {
       width: (j['width'] ?? 4) as int,
       isAir: (j['isAir'] ?? j['is_air'] ?? false) as bool,
       timeMs: ((j['timeMs'] ?? j['time_ms'] ?? 0) as num).toDouble(),
+      isHeaven: (j['isHeaven'] ?? j['is_heaven'] ?? false) as bool,
+      isFast: rawFast is bool ? rawFast : null,
+      isLate: rawLate is bool ? rawLate : null,
+      scoreCategory: (j['scoreCategory'] ?? j['score_category'] ?? 0) as int,
+      sfxStage: (j['sfxStage'] ?? j['sfx_stage'] ?? 0) as int,
+      tickSeq: (j['tickSeq'] ?? j['tick_seq'] ?? 0) as int,
     );
   }
 }
@@ -808,6 +997,11 @@ class SessionSnapshot {
     required this.activeNoteIds,
     required this.completedNoteIds,
     this.deltaHistoryMs = const [],
+    this.litSustainNoteIds = const {},
+    this.justiceHeaven = 0,
+    this.heavenCombo = 0,
+    this.isAllJusticeCritical = false,
+    this.cat0JudgeDetail = const [0, 0, 0, 0, 0, 0, 0],
   });
 
   final double nowMs;
@@ -819,7 +1013,9 @@ class SessionSnapshot {
   final int justice;
   final int attack;
   final int miss;
+  /// Result/HUD cumulative FAST count (strictly `Cat 0` only in authentic mode).
   final int fastCount;
+  /// Result/HUD cumulative LATE count (strictly `Cat 0` only in authentic mode).
   final int lateCount;
   final double gaugeRatio;
   final bool isFullCombo;
@@ -828,6 +1024,13 @@ class SessionSnapshot {
   final Set<int> activeNoteIds;
   final Set<int> completedNoteIds;
   final List<double> deltaHistoryMs;
+  /// Currently lit sustain note IDs (`KeepChecker::update() == 0`).
+  final Set<int> litSustainNoteIds;
+  final int justiceHeaven;
+  final int heavenCombo;
+  final bool isAllJusticeCritical;
+  /// 7-bar distribution strictly for `Cat 0`: `[fastAtk, fastJus, fastJcr, jhv, lateJcr, lateJus, lateAtk]`.
+  final List<int> cat0JudgeDetail;
 
   /// Delta relative to SSS+ (1,009,000) pace.
   int get sssPlusPaceDelta => maxPossibleScore - 1009000;
@@ -854,6 +1057,11 @@ class SessionSnapshot {
     Set<int>? activeNoteIds,
     Set<int>? completedNoteIds,
     List<double>? deltaHistoryMs,
+    Set<int>? litSustainNoteIds,
+    int? justiceHeaven,
+    int? heavenCombo,
+    bool? isAllJusticeCritical,
+    List<int>? cat0JudgeDetail,
   }) =>
       SessionSnapshot(
         nowMs: nowMs ?? this.nowMs,
@@ -874,6 +1082,11 @@ class SessionSnapshot {
         activeNoteIds: activeNoteIds ?? this.activeNoteIds,
         completedNoteIds: completedNoteIds ?? this.completedNoteIds,
         deltaHistoryMs: deltaHistoryMs ?? this.deltaHistoryMs,
+        litSustainNoteIds: litSustainNoteIds ?? this.litSustainNoteIds,
+        justiceHeaven: justiceHeaven ?? this.justiceHeaven,
+        heavenCombo: heavenCombo ?? this.heavenCombo,
+        isAllJusticeCritical: isAllJusticeCritical ?? this.isAllJusticeCritical,
+        cat0JudgeDetail: cat0JudgeDetail ?? this.cat0JudgeDetail,
       );
 
   static const empty = SessionSnapshot(
@@ -895,6 +1108,11 @@ class SessionSnapshot {
     activeNoteIds: {},
     completedNoteIds: {},
     deltaHistoryMs: [],
+    litSustainNoteIds: {},
+    justiceHeaven: 0,
+    heavenCombo: 0,
+    isAllJusticeCritical: true,
+    cat0JudgeDetail: [0, 0, 0, 0, 0, 0, 0],
   );
 }
 
@@ -921,6 +1139,10 @@ class PlayResult {
     required this.playedAtIso,
     this.syncedOnline = false,
     this.practiceMode = false,
+    this.justiceHeaven = 0,
+    this.heavenCombo = 0,
+    this.isAllJusticeCritical = false,
+    this.cat0JudgeDetail = const [0, 0, 0, 0, 0, 0, 0],
   });
 
   final int musicId;
@@ -936,7 +1158,9 @@ class PlayResult {
   final int justice;
   final int attack;
   final int miss;
+  /// Strictly counts `Cat 0` only (`cat_mask = 0x01`), excluding Flick and Air*.
   final int fastCount;
+  /// Strictly counts `Cat 0` only (`cat_mask = 0x01`), excluding Flick and Air*.
   final int lateCount;
   final bool isFullCombo;
   final bool isAllJustice;
@@ -944,6 +1168,11 @@ class PlayResult {
   final String playedAtIso;
   final bool syncedOnline;
   final bool practiceMode;
+  final int justiceHeaven;
+  final int heavenCombo;
+  final bool isAllJusticeCritical;
+  /// Authentic 7-bar distribution strictly for `Cat 0`: `[fastAtk, fastJus, fastJcr, jhv, lateJcr, lateJus, lateAtk]`.
+  final List<int> cat0JudgeDetail;
 
   Map<String, dynamic> toJson() => {
         'musicId': musicId,
@@ -967,31 +1196,47 @@ class PlayResult {
         'playedAtIso': playedAtIso,
         'syncedOnline': syncedOnline,
         'practiceMode': practiceMode,
+        'justiceHeaven': justiceHeaven,
+        'heavenCombo': heavenCombo,
+        'isAllJusticeCritical': isAllJusticeCritical,
+        'cat0JudgeDetail': cat0JudgeDetail,
       };
 
-  factory PlayResult.fromJson(Map<String, dynamic> j) => PlayResult(
-        musicId: (j['musicId'] ?? 0) as int,
-        diffIdx: (j['diffIdx'] ?? 0) as int,
-        songTitle: (j['songTitle'] ?? '') as String,
-        constant: ((j['constant'] ?? 0) as num).toDouble(),
-        score: (j['score'] ?? 0) as int,
-        rank: (j['rank'] ?? ChuniRatingMath.rankForScore((j['score'] ?? 0) as int)) as String,
-        singleRating: ((j['singleRating'] ?? 0) as num).toDouble(),
-        maxCombo: (j['maxCombo'] ?? 0) as int,
-        totalNotes: (j['totalNotes'] ?? 0) as int,
-        justiceCritical: (j['justiceCritical'] ?? 0) as int,
-        justice: (j['justice'] ?? 0) as int,
-        attack: (j['attack'] ?? 0) as int,
-        miss: (j['miss'] ?? 0) as int,
-        fastCount: (j['fastCount'] ?? 0) as int,
-        lateCount: (j['lateCount'] ?? 0) as int,
-        isFullCombo: (j['isFullCombo'] ?? false) as bool,
-        isAllJustice: (j['isAllJustice'] ?? false) as bool,
-        deltaHistoryMs: ((j['deltaHistoryMs'] ?? const []) as List).whereType<num>().map((e) => e.toDouble()).toList(),
-        playedAtIso: (j['playedAtIso'] ?? DateTime.now().toIso8601String()) as String,
-        syncedOnline: (j['syncedOnline'] ?? false) as bool,
-        practiceMode: (j['practiceMode'] ?? false) as bool,
-      );
+  factory PlayResult.fromJson(Map<String, dynamic> j) {
+    final rawDetail =
+        (j['cat0JudgeDetail'] ?? j['cat0_judge_detail'] ?? const <int>[]) as List;
+    final detail = rawDetail.length == 7
+        ? rawDetail.whereType<num>().map((e) => e.toInt()).toList()
+        : const <int>[0, 0, 0, 0, 0, 0, 0];
+    return PlayResult(
+      musicId: (j['musicId'] ?? j['music_id'] ?? 0) as int,
+      diffIdx: (j['diffIdx'] ?? j['diff_idx'] ?? 0) as int,
+      songTitle: (j['songTitle'] ?? j['song_title'] ?? '') as String,
+      constant: ((j['constant'] ?? 0) as num).toDouble(),
+      score: (j['score'] ?? 0) as int,
+      rank: (j['rank'] ?? ChuniRatingMath.rankForScore((j['score'] ?? 0) as int)) as String,
+      singleRating: ((j['singleRating'] ?? j['single_rating'] ?? 0) as num).toDouble(),
+      maxCombo: (j['maxCombo'] ?? j['max_combo'] ?? 0) as int,
+      totalNotes: (j['totalNotes'] ?? j['total_notes'] ?? 0) as int,
+      justiceCritical: (j['justiceCritical'] ?? j['justice_critical'] ?? 0) as int,
+      justice: (j['justice'] ?? 0) as int,
+      attack: (j['attack'] ?? 0) as int,
+      miss: (j['miss'] ?? 0) as int,
+      fastCount: (j['fastCount'] ?? j['fast_count'] ?? 0) as int,
+      lateCount: (j['lateCount'] ?? j['late_count'] ?? 0) as int,
+      isFullCombo: (j['isFullCombo'] ?? j['is_full_combo'] ?? false) as bool,
+      isAllJustice: (j['isAllJustice'] ?? j['is_all_justice'] ?? false) as bool,
+      deltaHistoryMs: ((j['deltaHistoryMs'] ?? const []) as List).whereType<num>().map((e) => e.toDouble()).toList(),
+      playedAtIso: (j['playedAtIso'] ?? DateTime.now().toIso8601String()) as String,
+      syncedOnline: (j['syncedOnline'] ?? false) as bool,
+      practiceMode: (j['practiceMode'] ?? false) as bool,
+      justiceHeaven: (j['justiceHeaven'] ?? j['justice_heaven'] ?? 0) as int,
+      heavenCombo: (j['heavenCombo'] ?? j['heaven_combo'] ?? 0) as int,
+      isAllJusticeCritical:
+          (j['isAllJusticeCritical'] ?? j['is_all_justice_critical'] ?? false) as bool,
+      cat0JudgeDetail: detail.length == 7 ? detail : const [0, 0, 0, 0, 0, 0, 0],
+    );
+  }
 }
 
 class RatingRecord {
@@ -1361,6 +1606,12 @@ class GameplaySettings {
     this.mirrorChart = false,
     this.audioOffsetMs = 0.0,
     this.judgeOffsetMs = 0.0,
+    this.playTimingOffsetMs = 0.0,
+    this.judgeTimingOffsetMs = 0.0,
+    this.is120Hz = true,
+    this.diffIdx = 0,
+    this.isCustom = false,
+    this.iniOverrideText,
     this.sliderHeightRatio = ChuniLayoutMath.defaultSliderHeightRatio,
     this.sliderWidthRatio = ChuniLayoutMath.defaultSliderWidthRatio,
     this.highwayWidthRatio = ChuniLayoutMath.defaultHighwayWidthRatio,
@@ -1403,6 +1654,18 @@ class GameplaySettings {
   final bool mirrorChart;
   final double audioOffsetMs;
   final double judgeOffsetMs;
+  /// Authentic Timing A (`PlayTimingOffset`, ms): shifts visual + judge + Answer Sound.
+  final double playTimingOffsetMs;
+  /// Authentic Timing B (`JudgeTimingOffset`, ms): shifts judge windows & AutoPlay only.
+  final double judgeTimingOffsetMs;
+  /// 120Hz cadence flag (`true` = `0.5F` step & 2x Air window scaling).
+  final bool is120Hz;
+  /// Difficulty index (`0..=5`) for `EASY/HARD` timing profile selection.
+  final int diffIdx;
+  /// `MusicCustom != 0` forces `EASY (±6F)` profile.
+  final bool isCustom;
+  /// Optional course `JudgeTiming*.ini` hot-override text.
+  final String? iniOverrideText;
   final double sliderHeightRatio;
   final double sliderWidthRatio;
   final double highwayWidthRatio;
@@ -1439,12 +1702,26 @@ class GameplaySettings {
   FastLateDisplayMode get effectiveFastLateDisplayMode =>
       showFastLate ? fastLateDisplayMode : FastLateDisplayMode.off;
 
+  /// Effective Timing A (ms): prefers `playTimingOffsetMs`, falls back to legacy `audioOffsetMs`.
+  double get effectivePlayTimingOffsetMs =>
+      playTimingOffsetMs != 0.0 ? playTimingOffsetMs : audioOffsetMs;
+
+  /// Effective Timing B (ms): prefers `judgeTimingOffsetMs`, falls back to legacy `judgeOffsetMs`.
+  double get effectiveJudgeTimingOffsetMs =>
+      judgeTimingOffsetMs != 0.0 ? judgeTimingOffsetMs : judgeOffsetMs;
+
   GameplaySettings copyWith({
     double? noteSpeed,
     double? trackCoverRatio,
     bool? mirrorChart,
     double? audioOffsetMs,
     double? judgeOffsetMs,
+    double? playTimingOffsetMs,
+    double? judgeTimingOffsetMs,
+    bool? is120Hz,
+    int? diffIdx,
+    bool? isCustom,
+    String? iniOverrideText,
     double? sliderHeightRatio,
     double? sliderWidthRatio,
     double? highwayWidthRatio,
@@ -1505,6 +1782,14 @@ class GameplaySettings {
       mirrorChart: mirrorChart ?? this.mirrorChart,
       audioOffsetMs: (audioOffsetMs ?? this.audioOffsetMs).clamp(-200.0, 200.0),
       judgeOffsetMs: (judgeOffsetMs ?? this.judgeOffsetMs).clamp(-200.0, 200.0),
+      playTimingOffsetMs:
+          (playTimingOffsetMs ?? this.playTimingOffsetMs).clamp(-200.0, 200.0),
+      judgeTimingOffsetMs:
+          (judgeTimingOffsetMs ?? this.judgeTimingOffsetMs).clamp(-200.0, 200.0),
+      is120Hz: is120Hz ?? this.is120Hz,
+      diffIdx: (diffIdx ?? this.diffIdx).clamp(0, 5),
+      isCustom: isCustom ?? this.isCustom,
+      iniOverrideText: iniOverrideText ?? this.iniOverrideText,
       sliderHeightRatio: (sliderHeightRatio ?? this.sliderHeightRatio).clamp(
         ChuniLayoutMath.minSliderHeightRatio,
         ChuniLayoutMath.maxSliderHeightRatio,
@@ -1574,6 +1859,12 @@ class GameplaySettings {
         'mirrorChart': mirrorChart,
         'audioOffsetMs': audioOffsetMs,
         'judgeOffsetMs': judgeOffsetMs,
+        'playTimingOffsetMs': playTimingOffsetMs,
+        'judgeTimingOffsetMs': judgeTimingOffsetMs,
+        'is120Hz': is120Hz,
+        'diffIdx': diffIdx,
+        'isCustom': isCustom,
+        'iniOverrideText': iniOverrideText,
         'sliderHeightRatio': sliderHeightRatio,
         'sliderWidthRatio': sliderWidthRatio,
         'highwayWidthRatio': highwayWidthRatio,
@@ -1639,6 +1930,19 @@ class GameplaySettings {
       judgeOffsetMs: ((j['judgeOffsetMs'] ?? 0.0) as num)
           .toDouble()
           .clamp(-200.0, 200.0),
+      playTimingOffsetMs:
+          ((j['playTimingOffsetMs'] ?? j['play_timing_offset_ms'] ?? 0.0) as num)
+              .toDouble()
+              .clamp(-200.0, 200.0),
+      judgeTimingOffsetMs:
+          ((j['judgeTimingOffsetMs'] ?? j['judge_timing_offset_ms'] ?? 0.0) as num)
+              .toDouble()
+              .clamp(-200.0, 200.0),
+      is120Hz: (j['is120Hz'] ?? j['is_120hz'] ?? true) as bool,
+      diffIdx: ((j['diffIdx'] ?? j['diff_idx'] ?? 0) as int).clamp(0, 5),
+      isCustom: (j['isCustom'] ?? j['is_custom'] ?? false) as bool,
+      iniOverrideText:
+          (j['iniOverrideText'] ?? j['ini_override_text']) as String?,
       sliderHeightRatio:
           ((j['sliderHeightRatio'] ?? ChuniLayoutMath.defaultSliderHeightRatio)
                   as num)
@@ -1746,6 +2050,12 @@ class GameplaySettings {
         other.mirrorChart == mirrorChart &&
         other.audioOffsetMs == audioOffsetMs &&
         other.judgeOffsetMs == judgeOffsetMs &&
+        other.playTimingOffsetMs == playTimingOffsetMs &&
+        other.judgeTimingOffsetMs == judgeTimingOffsetMs &&
+        other.is120Hz == is120Hz &&
+        other.diffIdx == diffIdx &&
+        other.isCustom == isCustom &&
+        other.iniOverrideText == iniOverrideText &&
         other.sliderHeightRatio == sliderHeightRatio &&
         other.sliderWidthRatio == sliderWidthRatio &&
         other.highwayWidthRatio == highwayWidthRatio &&
@@ -1788,6 +2098,12 @@ class GameplaySettings {
         mirrorChart,
         audioOffsetMs,
         judgeOffsetMs,
+        playTimingOffsetMs,
+        judgeTimingOffsetMs,
+        is120Hz,
+        diffIdx,
+        isCustom,
+        iniOverrideText,
         sliderHeightRatio,
         sliderWidthRatio,
         highwayWidthRatio,
@@ -1939,38 +2255,65 @@ class SegatoolsConfig {
 }
 
 class ChuniRatingMath {
-  /// 2-decimal floor truncation operator (`trunc2`), adding `+1e-9` before floor
-  /// to prevent IEEE-754 underflow (e.g. `14.90 + 2.15 = 17.049999999999997 -> 17.05`).
+  /// Authentic `chusanApp.exe` (`0x00bb12f0`, `0x0190e510`) IEEE-754 `f32::EPSILON` (`2^-23`).
+  static const double ratingFloorEpsilon = 1.1920928955078125e-7;
+
+  /// Official 11 score anchors from `RatingCalcTblTableRecord.bin` (NO `925,000` kink!).
+  static const List<int> ratingScoreAnchors = <int>[
+    0,
+    500000,
+    800000,
+    900000,
+    975000,
+    990000,
+    1000000,
+    1005000,
+    1007500,
+    1009000,
+    1010000,
+  ];
+
+  /// 2-decimal floor truncation operator (`trunc2`) matching `chusanApp.exe` `0x00bb12f0`:
+  /// `floor((val + 1.1920928955078125e-7) * 100.0) / 100.0`.
   static double trunc2(double x) {
     if (!x.isFinite || x <= 0.0) return 0.0;
-    return (x * 100.0 + 1e-9).floorToDouble() / 100.0;
+    return ((x + ratingFloorEpsilon) * 100.0).floorToDouble() / 100.0;
   }
 
+  /// Authentic 11-anchor `RatingCalcTbl/ValueTableRecord.bin` single-chart Rating (`0x00bb12f0`).
+  ///
+  /// Anchors: `[0, 500k, 800k, 900k, 975k, 990k, 1000k, 1005k, 1007.5k, 1009k, 1010k]` ->
+  /// `[0, 0, max(0,C-5)/2, max(0,C-5), C, C+0.6, C+1.0, C+1.5, C+2.0, C+2.1501, C+2.1501]`.
   static double singleSongRating(double constant, int score) {
-    if (!constant.isFinite || constant <= 0.0 || score < 500000) return 0.0;
-    double raw;
-    if (score >= 1009000) {
-      raw = constant + 2.15;
-    } else if (score >= 1007500) {
-      raw = constant + 2.00 + (score - 1007500) / 10000.0;
-    } else if (score >= 1005000) {
-      raw = constant + 1.50 + (score - 1005000) / 5000.0;
-    } else if (score >= 1000000) {
-      raw = constant + 1.00 + (score - 1000000) / 10000.0;
-    } else if (score >= 975000) {
-      raw = constant + (score - 975000) / 25000.0;
-    } else if (score >= 925000) {
-      raw = constant - 3.0 + (score - 925000) * 3.0 / 50000.0;
-    } else if (score >= 900000) {
-      raw = constant - 5.0 + (score - 900000) * 2.0 / 25000.0;
-    } else if (score >= 800000) {
-      final aRating = math.max(0.0, constant - 5.0);
-      final bbbRating = aRating * 0.5;
-      raw = bbbRating + (aRating - bbbRating) * ((score - 800000) / 100000.0);
-    } else {
-      // 500,000 .. 799,999 (C .. BB): linear from 0.0 to (constant - 5.0) * 0.5
-      final bbbRating = math.max(0.0, constant - 5.0) * 0.5;
-      raw = bbbRating * ((score - 500000) / 300000.0);
+    if (!constant.isFinite || constant <= 0.0 || score <= ratingScoreAnchors[1]) {
+      return 0.0;
+    }
+    final aVal = math.max(0.0, constant - 5.0);
+    final values = <double>[
+      0.0,
+      0.0,
+      aVal * 0.5,
+      aVal,
+      constant,
+      constant + 0.6,
+      constant + 1.0,
+      constant + 1.5,
+      constant + 2.0,
+      constant + 2.1501,
+      constant + 2.1501,
+    ];
+    if (score >= ratingScoreAnchors[10]) {
+      return trunc2(values[10]);
+    }
+    double raw = 0.0;
+    for (int i = 1; i < 10; i++) {
+      final s0 = ratingScoreAnchors[i];
+      final s1 = ratingScoreAnchors[i + 1];
+      if (score >= s0 && score <= s1) {
+        final t = (score - s0) / (s1 - s0);
+        raw = values[i] + (values[i + 1] - values[i]) * t;
+        break;
+      }
     }
     return trunc2(raw);
   }

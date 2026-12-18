@@ -1,19 +1,36 @@
-/// 2-decimal floor truncation operator (`trunc2`) defined in `specs/c2s_judge_math.md` §4.3.
-///
-/// Adds `+1e-9` before `floor` to avoid IEEE-754 underflow on exact hundredths
-/// (e.g. `14.90 + 2.15 = 17.049999999999997 -> 17.05`), while strictly flooring
-/// genuine fractional thousandths (e.g. `16.9729 -> 16.97`, `5.099 -> 5.09`).
+/// Authentic `chusanApp.exe` (`0x00bb12f0`, `0x0190e510`) IEEE-754 `f32::EPSILON` (`2^-23`)
+/// added prior to 2-decimal floor truncation so exact hundredths and `1,008,999` (`C + 2.1501` slope)
+/// truncate identically to the arcade binary.
+pub const RATING_FLOOR_EPSILON: f64 = 1.1920928955078125e-7;
+
+/// Official 11 score anchors from `RatingCalcTblTableRecord.bin` (NO `925,000` kink!).
+pub const RATING_SCORE_ANCHORS: [u32; 11] = [
+    0,
+    500_000,
+    800_000,
+    900_000,
+    975_000,
+    990_000,
+    1_000_000,
+    1_005_000,
+    1_007_500,
+    1_009_000,
+    1_010_000,
+];
+
+/// 2-decimal floor truncation operator (`trunc2`) matching `chusanApp.exe` `0x00bb12f0`:
+/// `floor((val + 1.1920928955078125e-7) * 100.0) / 100.0`.
 #[inline]
 pub fn trunc2(x: f64) -> f64 {
     if !x.is_finite() || x <= 0.0 {
         return 0.0;
     }
-    (x * 100.0 + 1e-9).floor() / 100.0
+    ((x + RATING_FLOOR_EPSILON) * 100.0).floor() / 100.0
 }
 
-/// Exact 1,010,000-scale integer truncation score formula (`specs/c2s_judge_math.md` §4.2).
+/// Exact 1,010,000-scale integer truncation score formula (`ScoreCalc::update`, `0x00bb2d40`):
 ///
-/// `score = min(1_010_000, floor(((101 * jcr + 100 * jus + 50 * atk) * 10_000) / total_units))`
+/// `score = min(1_010_000, floor(((101 * jcr_plus_jhv + 100 * jus + 50 * atk) * 10_000) / total_units))`
 #[inline]
 pub fn calc_score(jcr: u32, jus: u32, atk: u32, total_units: u32) -> u32 {
     if total_units == 0 {
@@ -44,53 +61,64 @@ pub fn calc_rank(score: u32) -> &'static str {
     }
 }
 
-/// Compute single-chart Rating from chart decimal `constant` and `score`
-/// using the CHUNITHM piecewise-linear rating curve (`specs/c2s_judge_math.md` §4.3):
-/// - `>= 1_009_000` (SSS+): `constant + 2.15` (capped)
-/// - `1_007_500 .. 1_009_000` (SSS -> SSS+): `constant + 2.00 + (score - 1_007_500) / 10_000`
-/// - `1_005_000 .. 1_007_500` (SS+ -> SSS):  `constant + 1.50 + (score - 1_005_000) / 5_000`
-/// - `1_000_000 .. 1_005_000` (SS -> SS+):   `constant + 1.00 + (score - 1_000_000) / 10_000`
-/// - `  975_000 .. 1_000_000` (S -> SS):     `constant + (score - 975_000) / 25_000`
-/// - `  925_000 ..   975_000` (AA -> S):     `constant - 3.00 + (score - 925_000) * 3.0 / 50_000`
-/// - `  900_000 ..   925_000` (A -> AA):     `constant - 5.00 + (score - 900_000) * 2.0 / 25_000`
-/// - `  800_000 ..   900_000` (BBB -> A):    linear from `(constant - 5.0) / 2.0` to `constant - 5.0`
-/// - `  500_000 ..   800_000` (C -> BBB):    linear from `0.0` to `(constant - 5.0) / 2.0`
-/// - `< 500_000`: `0.00`
+/// Compute single-chart Rating from chart decimal `constant` (`C`) and `score` using the
+/// authentic 11-anchor `RatingCalcTblTableRecord.bin` / `RatingCalcValueTableRecord.bin` table
+/// (`chusanApp.exe` `0x00bb12f0`):
 ///
-/// The result is clamped to `>= 0.0` and floor-truncated to 2 decimal places (`trunc2`).
+/// | Score anchor | Rating anchor value |
+/// |---:|---|
+/// | `0` | `0.0` |
+/// | `500,000` | `0.0` |
+/// | `800,000` | `max(0.0, C - 5.0) * 0.5` |
+/// | `900,000` | `max(0.0, C - 5.0)` |
+/// | `975,000` | `C` *(single straight line from `900k`; NO `925k` kink!)* |
+/// | `990,000` | `C + 0.6` |
+/// | `1,000,000` | `C + 1.0` |
+/// | `1,005,000` | `C + 1.5` |
+/// | `1,007,500` | `C + 2.0` |
+/// | `1,009,000` | `C + 2.1501` |
+/// | `1,010,000` | `C + 2.1501` |
+///
+/// Linearly interpolated between neighboring anchors, then floored with `RATING_FLOOR_EPSILON`.
 pub fn calc_single_rating(constant: f64, score: u32) -> f64 {
-    if !constant.is_finite() || constant <= 0.0 || score < 500_000 {
+    if !constant.is_finite() || constant <= 0.0 || score <= RATING_SCORE_ANCHORS[1] {
         return 0.0;
     }
 
-    let raw = if score >= 1_009_000 {
-        constant + 2.15
-    } else if score >= 1_007_500 {
-        constant + 2.00 + (score - 1_007_500) as f64 / 10_000.0
-    } else if score >= 1_005_000 {
-        constant + 1.50 + (score - 1_005_000) as f64 / 5_000.0
-    } else if score >= 1_000_000 {
-        constant + 1.00 + (score - 1_000_000) as f64 / 10_000.0
-    } else if score >= 975_000 {
-        constant + (score - 975_000) as f64 / 25_000.0
-    } else if score >= 925_000 {
-        constant - 3.00 + (score - 925_000) as f64 * 3.0 / 50_000.0
-    } else if score >= 900_000 {
-        constant - 5.00 + (score - 900_000) as f64 * 2.0 / 25_000.0
-    } else if score >= 800_000 {
-        let a_rating = (constant - 5.00).max(0.0);
-        let bbb_rating = a_rating * 0.5;
-        bbb_rating + (a_rating - bbb_rating) * ((score - 800_000) as f64 / 100_000.0)
-    } else {
-        // 500_000 .. 800_000
-        let bbb_rating = (constant - 5.00).max(0.0) * 0.5;
-        bbb_rating * ((score - 500_000) as f64 / 300_000.0)
-    };
+    let a_val = (constant - 5.0).max(0.0);
+    let values: [f64; 11] = [
+        0.0,
+        0.0,
+        a_val * 0.5,
+        a_val,
+        constant,
+        constant + 0.6,
+        constant + 1.0,
+        constant + 1.5,
+        constant + 2.0,
+        constant + 2.1501,
+        constant + 2.1501,
+    ];
+
+    if score >= RATING_SCORE_ANCHORS[10] {
+        return trunc2(values[10]);
+    }
+
+    let mut raw = 0.0;
+    for i in 1..10 {
+        let s0 = RATING_SCORE_ANCHORS[i];
+        let s1 = RATING_SCORE_ANCHORS[i + 1];
+        if score >= s0 && score <= s1 {
+            let t = (score - s0) as f64 / (s1 - s0) as f64;
+            raw = values[i] + (values[i + 1] - values[i]) * t;
+            break;
+        }
+    }
 
     trunc2(raw)
 }
 
-/// Compute overall Player Rating using Best30 + New20 (`specs/c2s_judge_math.md` §4.3):
+/// Compute overall Player Rating using Best30 + New20:
 /// `trunc2((sum(top 30 trunc2(best)) + sum(top 20 trunc2(new))) / 50.0)`.
 ///
 /// Missing slots count as `0.00`; non-finite or negative values are ignored.

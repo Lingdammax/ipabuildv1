@@ -15,8 +15,39 @@ enum AudioClockPhase {
 }
 
 /// Configuration parameters for the critically damped 2nd-order Type-II
-/// alpha-beta audio-visual PLL (`specs/highway_3d_sync.md` Section 4).
+/// alpha-beta audio-visual PLL (`specs/highway_3d_sync.md` Section 4) and
+/// authentic `chusanApp.exe` `PlayMusic::updateClock` (`0x00dd7720`) lock.
 class AudioClockPllConfig {
+  /// Exact 60Hz float-frame duration (`1.0 F = 16.666667 ms`, `0x0190f224`).
+  static const double frame60Ms = 1000.0 / 60.0;
+
+  /// Exact 120Hz half-frame duration (`0.5 F = 8.333333 ms`).
+  static const double halfFrame60Ms = 1000.0 / 120.0;
+
+  /// Milliseconds to 60Hz float-frame multiplier (`0.06f`, `0x018a22f8`).
+  static const double msToFrame60 = 0.06;
+
+  /// Arcade 120Hz steady-state step (`+0.5 F`, `0x00dd7909`).
+  static const double defaultArcadeSteadyStep120HzFrames = 0.5;
+
+  /// Arcade 60Hz steady-state step (`+1.0 F`, `0x00dd7984`).
+  static const double defaultArcadeSteadyStep60HzFrames = 1.0;
+
+  /// Arcade 120Hz catch-up step cap (`+0.8 F`, double `0x019251e8`).
+  static const double defaultArcadeCatchUpStepFrames = 0.8;
+
+  /// Arcade 120Hz catch-up lower diff bound (`0.9 F`).
+  static const double defaultArcadeCatchUpMinDiffFrames = 0.9;
+
+  /// Arcade 120Hz catch-up upper diff bound (`1.25 F`).
+  static const double defaultArcadeCatchUpMaxDiffFrames = 1.25;
+
+  /// Arcade drift micro-trim threshold (`0.1 F = 1.666667 ms`, `+0x12c`).
+  static const double defaultArcadeDriftThresholdFrames = 0.1;
+
+  /// Arcade drift micro-trim step (`±0.01 F = ±0.166667 ms`, `+0x130`).
+  static const double defaultArcadeDriftStepFrames = 0.01;
+
   const AudioClockPllConfig({
     this.naturalFrequencyHz = 0.80,
     this.dampingRatio = 1.0,
@@ -41,6 +72,11 @@ class AudioClockPllConfig {
     this.rateSettleSilenceMs = 40.0,
     this.rateFastCaptureWindowMs = 300.0,
     this.hardwareLatencyMs = 0.0,
+    this.is120Hz = true,
+    this.arcadeCatchUpStepFrames = defaultArcadeCatchUpStepFrames,
+    this.arcadeDriftThresholdFrames = defaultArcadeDriftThresholdFrames,
+    this.arcadeDriftStepFrames = defaultArcadeDriftStepFrames,
+    this.useArcadeFrameLock = false,
   });
 
   /// Platform-calibrated default baseline pipeline latency from
@@ -126,6 +162,24 @@ class AudioClockPllConfig {
   /// Platform baseline audio pipeline output latency L_hw (ms).
   final double hardwareLatencyMs;
 
+  /// Whether arcade PLL frame scheduling operates in 120Hz gold-cabinet mode
+  /// (`true` = `+0.5F` per frame) or 60Hz silver-cabinet mode (`false` = `+1.0F`
+  /// with dual `-0.5F / 0.0F` judge substeps). Defaults to `true` (Wave 0 invariant).
+  final bool is120Hz;
+
+  /// Arcade 120Hz catch-up step cap in 60Hz frames (`0.8F`, `0x019251e8`).
+  final double arcadeCatchUpStepFrames;
+
+  /// Arcade drift micro-trim threshold in 60Hz frames (`0.1F = 1.667ms`).
+  final double arcadeDriftThresholdFrames;
+
+  /// Arcade drift micro-trim increment in 60Hz frames (`0.01F = 0.167ms`).
+  final double arcadeDriftStepFrames;
+
+  /// When `true`, [AudioClockPll.getRawBgmClockMs] routes its output through the
+  /// quantized `0x00dd7720` arcade frame-lock step against the filtered PLL phase.
+  final bool useArcadeFrameLock;
+
   /// Continuous-domain natural angular frequency omega_n in rad/ms.
   double get omegaNRadPerMs => (2.0 * math.pi * naturalFrequencyHz) / 1000.0;
 
@@ -167,6 +221,11 @@ class AudioClockPllConfig {
     double? rateSettleSilenceMs,
     double? rateFastCaptureWindowMs,
     double? hardwareLatencyMs,
+    bool? is120Hz,
+    double? arcadeCatchUpStepFrames,
+    double? arcadeDriftThresholdFrames,
+    double? arcadeDriftStepFrames,
+    bool? useArcadeFrameLock,
   }) =>
       AudioClockPllConfig(
         naturalFrequencyHz: naturalFrequencyHz ?? this.naturalFrequencyHz,
@@ -196,6 +255,14 @@ class AudioClockPllConfig {
         rateFastCaptureWindowMs:
             rateFastCaptureWindowMs ?? this.rateFastCaptureWindowMs,
         hardwareLatencyMs: hardwareLatencyMs ?? this.hardwareLatencyMs,
+        is120Hz: is120Hz ?? this.is120Hz,
+        arcadeCatchUpStepFrames:
+            arcadeCatchUpStepFrames ?? this.arcadeCatchUpStepFrames,
+        arcadeDriftThresholdFrames:
+            arcadeDriftThresholdFrames ?? this.arcadeDriftThresholdFrames,
+        arcadeDriftStepFrames:
+            arcadeDriftStepFrames ?? this.arcadeDriftStepFrames,
+        useArcadeFrameLock: useArcadeFrameLock ?? this.useArcadeFrameLock,
       );
 }
 
@@ -302,12 +369,28 @@ class AudioClockPll {
   int _hardwareSampleCount = 0;
   int _droppedStaleCount = 0;
 
+  // Authentic `chusanApp.exe` `PlayMusic::updateClock` (`0x00dd7720`) state
+  // in 60Hz float-frame units (`+0x13c smoothedFrame`, `+0x144 musicFrame`).
+  double _arcadeSmoothedFrame = 0.0;
+  double _arcadeMusicFrame = 0.0;
+  bool _arcadeClockInitialized = false;
+
   bool get isRunning => _isRunning;
   bool get isAudioStalled => _isAudioStalled;
   AudioClockPhase get phase => _phase;
   int get clockEpoch => _clockEpoch;
   double get playbackRate => _playbackRate;
   double get estimatedRate => _rHat;
+
+  /// Current `0x00dd7720` smoothed audio frame (`PlayMusic+0x13c`, 60Hz frames).
+  double get arcadeSmoothedFrame => _arcadeSmoothedFrame;
+
+  /// Current `0x00dd7720` scaled music frame (`PlayMusic+0x144`, 60Hz frames).
+  double get arcadeMusicFrame => _arcadeMusicFrame;
+
+  /// Current `0x00dd7720` music clock converted to milliseconds (`musicFrame * 16.666667`).
+  double get arcadeMusicClockMs =>
+      _arcadeMusicFrame * AudioClockPllConfig.frame60Ms;
 
   /// Fractional frequency trim relative to nominal playback rate `(rHat / r) - 1`.
   double get rateTrim =>
@@ -338,6 +421,13 @@ class AudioClockPll {
     _isAudioStalled = false;
   }
 
+  void _anchorArcadeClockMs(double anchorMs) {
+    final frame = anchorMs * AudioClockPllConfig.msToFrame60;
+    _arcadeSmoothedFrame = frame;
+    _arcadeMusicFrame = frame;
+    _arcadeClockInitialized = true;
+  }
+
   /// Starts or restarts playback synchronization from [startMs] at [playbackRate].
   ///
   /// Supports negative [startMs] (e.g. `-2500.0` ms) for pre-song lead-in.
@@ -350,6 +440,7 @@ class AudioClockPll {
     _rHat = _playbackRate;
     _xHatMs = startMs;
     _xBgmMs = startMs;
+    _anchorArcadeClockMs(startMs);
     _lastEdgeObsMs = nowMs;
     _lastFrameMs = nowMs;
     _lastPhaseErrorMs = 0.0;
@@ -386,6 +477,7 @@ class AudioClockPll {
 
     _xHatMs = _xBgmMs;
     _rHat = _playbackRate;
+    _anchorArcadeClockMs(_xBgmMs);
     _lastEdgeObsMs = nowMs;
     _lastFrameMs = nowMs;
     _warmupUntilMs = nowMs + config.warmupWindowMs;
@@ -403,6 +495,9 @@ class AudioClockPll {
     _phase = AudioClockPhase.stopped;
     _xHatMs = 0.0;
     _xBgmMs = 0.0;
+    _arcadeSmoothedFrame = 0.0;
+    _arcadeMusicFrame = 0.0;
+    _arcadeClockInitialized = false;
     _rHat = _playbackRate;
     _lastEdgeObsMs = nowMs;
     _lastFrameMs = nowMs;
@@ -426,6 +521,7 @@ class AudioClockPll {
 
     _xHatMs = clampedTarget;
     _xBgmMs = clampedTarget;
+    _anchorArcadeClockMs(clampedTarget);
     _rHat = _playbackRate;
     _lastEdgeObsMs = nowMs;
     _lastFrameMs = nowMs;
@@ -460,6 +556,7 @@ class AudioClockPll {
     _rHat = _playbackRate;
     _xHatMs = anchorMs;
     _xBgmMs = anchorMs;
+    _anchorArcadeClockMs(anchorMs);
     _lastEdgeObsMs = nowMs;
     _lastFrameMs = nowMs;
 
@@ -579,6 +676,11 @@ class AudioClockPll {
   double getRawBgmClockMs() {
     if (_isRunning) {
       _advanceOutputTo(_nowMs());
+      if (config.useArcadeFrameLock &&
+          _phase != AudioClockPhase.leadIn &&
+          !_isAudioStalled) {
+        return stepArcadeFrameMs(rawAudioMs: _xBgmMs);
+      }
     }
     return _xBgmMs;
   }
@@ -594,6 +696,138 @@ class AudioClockPll {
   /// per `specs/highway_3d_sync.md` Section 4.4.
   double getJudgeClockMs({double judgeOffsetMs = 0.0}) {
     return getRawBgmClockMs() - _audioOffsetMs - judgeOffsetMs;
+  }
+
+  /// Splits a frame clock [frameClockMs] into ordered arcade judge substep
+  /// timestamps (`0x00dd9600`):
+  /// - 120Hz gold cabinet (`is120Hz == true`): `[frameClockMs]` (`0.0F`)
+  /// - 60Hz silver cabinet (`is120Hz == false`): `[frameClockMs - 8.333333, frameClockMs]` (`-0.5F`, `0.0F`).
+  static List<double> arcadeSubstepClocksMs(
+    double frameClockMs, {
+    required bool is120Hz,
+  }) {
+    if (is120Hz) {
+      return <double>[frameClockMs];
+    }
+    return <double>[
+      frameClockMs - AudioClockPllConfig.halfFrame60Ms,
+      frameClockMs,
+    ];
+  }
+
+  /// Returns synchronized judge substep timestamps (`[t]` at 120Hz;
+  /// `[t - 8.333333, t]` at 60Hz).
+  List<double> getSynchronizedSubstepClocksMs({
+    bool? is120Hz,
+    double judgeOffsetMs = 0.0,
+  }) {
+    final base = getJudgeClockMs(judgeOffsetMs: judgeOffsetMs);
+    return arcadeSubstepClocksMs(base, is120Hz: is120Hz ?? config.is120Hz);
+  }
+
+  /// Executes one authentic `chusanApp.exe` `PlayMusic::updateClock` (`0x00dd7720`)
+  /// audio-locked PLL update in 60Hz float frames and returns the resulting
+  /// `musicFrame` in milliseconds (`musicFrame * 16.666667`).
+  ///
+  /// - **120Hz (`mode120 == true`)**:
+  ///   - `diff + 0.5 < 0.25` or `diff - 0.5 > 0.75`: half-frame quantization
+  ///     `floor(2 * rawAudioFrame + 0.5) * 0.5`
+  ///   - `0.9 <= diff <= 1.25`: catch-up `+0.8F` (`arcadeCatchUpStepFrames`, `0x019251e8`)
+  ///   - steady state: strict `+0.5F` (`+8.333333 ms`, `0x00dd7909`)
+  /// - **60Hz (`mode120 == false`)**:
+  ///   - `diff + 1.0 < 0.5` or `diff - 1.0 > 1.5`: whole-frame quantization
+  ///     `floor(rawAudioFrame + 0.5)`
+  ///   - steady state: strict `+1.0F` (`+16.666667 ms`, `0x00dd7984`)
+  /// - **Drift micro-trim (`0x00dd7990..0x00dd7a03`)**:
+  ///   - Whenever `|smoothedFrame - rawAudioFrame| > 0.1F` (`1.667 ms`), nudges
+  ///     `smoothedFrame` toward `rawAudioFrame` by `±0.01F` (`±0.167 ms`).
+  double stepArcadeFrameMs({
+    double? rawAudioMs,
+    bool? is120Hz,
+    double? speedScale,
+  }) {
+    final double targetRawMs;
+    if (rawAudioMs != null) {
+      targetRawMs = rawAudioMs;
+    } else {
+      if (_isRunning) {
+        _advanceOutputTo(_nowMs());
+      }
+      targetRawMs = _xBgmMs;
+    }
+
+    final mode120 = is120Hz ?? config.is120Hz;
+    final scale = (speedScale ?? _playbackRate).clamp(0.5, 1.5);
+    final rawAudioFrame = targetRawMs * AudioClockPllConfig.msToFrame60;
+
+    if (!_arcadeClockInitialized) {
+      _arcadeSmoothedFrame = rawAudioFrame;
+      _arcadeMusicFrame = rawAudioFrame;
+      _arcadeClockInitialized = true;
+      return arcadeMusicClockMs;
+    }
+
+    final prevSmoothed = _arcadeSmoothedFrame;
+    final diff = rawAudioFrame - _arcadeSmoothedFrame;
+    final hyst = mode120 ? 0.5 : 1.0;
+
+    if (mode120) {
+      if (diff + hyst < 0.25 || diff - hyst > 0.75) {
+        _arcadeSmoothedFrame =
+            (2.0 * rawAudioFrame + 0.5).floorToDouble() * 0.5;
+      } else if (diff >= AudioClockPllConfig.defaultArcadeCatchUpMinDiffFrames &&
+          diff <= AudioClockPllConfig.defaultArcadeCatchUpMaxDiffFrames) {
+        _arcadeSmoothedFrame +=
+            config.arcadeCatchUpStepFrames.clamp(0.5, 0.8);
+      } else {
+        _arcadeSmoothedFrame +=
+            AudioClockPllConfig.defaultArcadeSteadyStep120HzFrames;
+      }
+    } else {
+      if (diff + hyst < 0.5 || diff - hyst > 1.5) {
+        _arcadeSmoothedFrame = (rawAudioFrame + 0.5).floorToDouble();
+      } else {
+        _arcadeSmoothedFrame +=
+            AudioClockPllConfig.defaultArcadeSteadyStep60HzFrames;
+      }
+    }
+
+    // Drift micro-adjustment (`0x00dd7990..0x00dd7a03`): > 0.1F -> ±0.01F.
+    final driftThresh = config.arcadeDriftThresholdFrames;
+    final driftStep = config.arcadeDriftStepFrames;
+    final postErr = _arcadeSmoothedFrame - rawAudioFrame;
+    if (postErr > driftThresh) {
+      _arcadeSmoothedFrame -= driftStep;
+    } else if (postErr < -driftThresh) {
+      _arcadeSmoothedFrame += driftStep;
+    }
+
+    _arcadeMusicFrame += (_arcadeSmoothedFrame - prevSmoothed) * scale;
+    return arcadeMusicClockMs;
+  }
+
+  /// Advances one `0x00dd7720` arcade PLL tick and returns the ordered judge
+  /// substep timestamps (`0x00dd9600`):
+  /// - 120Hz: `[musicMs]`
+  /// - 60Hz: `[musicMs - 8.333333, musicMs]` (`-0.5F / 0.0F`).
+  List<double> stepArcadeSubstepsMs({
+    double? rawAudioMs,
+    bool? is120Hz,
+    double? speedScale,
+    bool applyAudioOffset = false,
+    double judgeOffsetMs = 0.0,
+  }) {
+    final mode120 = is120Hz ?? config.is120Hz;
+    var clockMs = stepArcadeFrameMs(
+      rawAudioMs: rawAudioMs,
+      is120Hz: mode120,
+      speedScale: speedScale,
+    );
+    if (applyAudioOffset) {
+      clockMs -= _audioOffsetMs;
+    }
+    clockMs -= judgeOffsetMs;
+    return arcadeSubstepClocksMs(clockMs, is120Hz: mode120);
   }
 
   /// Returns a diagnostic snapshot of the current PLL state.
@@ -624,6 +858,7 @@ class AudioClockPll {
     _hasLastRawPos = true;
     _xHatMs = clamped;
     _xBgmMs = clamped;
+    _anchorArcadeClockMs(clamped);
     _rHat = _playbackRate;
     _lastEdgeObsMs = nowMs;
     _lastFrameMs = nowMs;

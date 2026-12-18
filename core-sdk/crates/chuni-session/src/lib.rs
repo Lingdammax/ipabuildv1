@@ -6,13 +6,182 @@ pub mod ini;
 pub mod rating;
 pub mod session;
 
+pub(crate) mod air_engine;
+pub(crate) mod keep_slide;
+pub(crate) mod score_calc;
+pub(crate) mod tap_flick_mine;
+
 pub use chuni_types::*;
 pub use ini::{
-    frames_to_ms, parse_judge_timing_ini, parse_judge_timing_ini_detailed, ParsedJudgeTimingIni,
-    FRAME_MS,
+    frames_to_ms, parse_judge_timing_ini, parse_judge_timing_ini_detailed, JudgeTimingManager,
+    ParsedJudgeTimingIni, FRAME_MS,
 };
-pub use rating::{calc_best30_new20_rating, calc_rank, calc_score, calc_single_rating, trunc2};
+pub use rating::{
+    calc_best30_new20_rating, calc_rank, calc_score, calc_single_rating, trunc2,
+    RATING_FLOOR_EPSILON, RATING_SCORE_ANCHORS,
+};
 pub use session::{interpolate_path, lane_mask32, JudgeSession};
+
+/// Milliseconds to 60Hz float frames (`0x018a22f8 = 0.06`).
+#[allow(dead_code)]
+pub(crate) const MS_TO_FRAME_60: f64 = 0.06;
+/// 60Hz float frames to milliseconds (`16.666667 ms`).
+#[allow(dead_code)]
+pub(crate) const FRAME_60_TO_MS: f64 = 1000.0 / 60.0;
+
+/// Authentic `chusanApp.exe` 5-tier judgement enum (`NotesJudgeResultTableRecord.bin`).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum JudgeTier {
+    Miss = 0,
+    Attack = 1,
+    Justice = 2,
+    JusticeCritical = 3,
+    JusticeHeaven = 4,
+}
+
+#[allow(dead_code)]
+impl JudgeTier {
+    /// Map authentic 5-tier result onto the frozen 4-variant FFI `JudgeGrade` + `is_heaven` flag.
+    #[inline]
+    pub(crate) fn to_grade_and_heaven(self) -> (JudgeGrade, bool) {
+        match self {
+            Self::Miss => (JudgeGrade::Miss, false),
+            Self::Attack => (JudgeGrade::Attack, false),
+            Self::Justice => (JudgeGrade::Justice, false),
+            Self::JusticeCritical => (JudgeGrade::JusticeCritical, false),
+            Self::JusticeHeaven => (JudgeGrade::JusticeCritical, true),
+        }
+    }
+}
+
+/// Authentic `chusanApp.exe` FAST/LATE direction (`0=NONE, 1=FAST, 2=LATE`).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub(crate) enum FastLateDir {
+    #[default]
+    None = 0,
+    Fast = 1,
+    Late = 2,
+}
+
+/// Authentic `chusanApp.exe` `ScoreCategory` (`0x00dad6a0` + `0x01200130`):
+/// - `0`: `Tap`, `ExTap`, `Mine`, `HoldHead`, `SlideHead`, `HeavenHoldHead` *(result FAST/LATE & 7-bar)*
+/// - `1`: `Hold` / `HeavenHold` body & end ticks
+/// - `2`: `Slide` body / joint / end ticks
+/// - `3`: All `Air*` (`AirNote`, `AirHold`, `AirSlide`, `AirAction`, `AirLadder`)
+/// - `4`: `Flick`
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
+pub(crate) enum ScoreCategory {
+    #[default]
+    Tap = 0,
+    Hold = 1,
+    Slide = 2,
+    Air = 3,
+    Flick = 4,
+}
+
+/// Raw judgement emission returned by `tap_flick_mine`, `keep_slide`, and `air_engine` to `session.rs`
+/// for unified commit into `ScoreCalc`.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RawJudgeOutcome {
+    pub note_id: u32,
+    pub kind: NoteKind,
+    pub tier: JudgeTier,
+    pub fl_dir: FastLateDir,
+    pub delta_ms: f64,
+    pub lane: i32,
+    pub width: i32,
+    pub score_category: ScoreCategory,
+    /// `0`=normal commit, `1`=Flick Stage 1 Tap SE only (`counts_for_score=false`), `2`=Flick Stage 2 Slash commit.
+    pub sfx_stage: u8,
+    pub tick_seq: u32,
+    /// `true` for normal scored judge units; `false` for non-scoring SFX stage events (`sfx_stage == 1`).
+    pub counts_for_score: bool,
+}
+
+/// Frozen per-substep input context shared across `session.rs`, `tap_flick_mine.rs`,
+/// `keep_slide.rs`, and `air_engine.rs`.
+///
+/// Cell bit layout matches ChuniPort FFI ABI: `bit = 2 * lane + row` (`lane ∈ 0..16`, `row 0` = upper, `row 1` = lower).
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct SubstepInputCtx {
+    /// `true` for 120Hz cadence (`step_frame = 0.5`), `false` for 60Hz (`step_frame = 1.0`).
+    pub is_120hz: bool,
+    /// Nominal frame delta in 60Hz frames (`0.5` at 120Hz, `1.0` at 60Hz).
+    pub step_frame: f64,
+    /// Current 60Hz musical frame (`raw_music_frame + [OFFSET].MUSIC - timing_a_frame`).
+    pub cur_frame: f64,
+    /// Previous substep 60Hz musical frame.
+    pub prev_frame: f64,
+    /// Timing B offset in 60Hz frames (`judge_timing_offset_ms * 0.06`).
+    pub timing_b_frame: f64,
+    /// Current 32-cell touch bitmap (`bit = 2 * lane + row`).
+    pub cell_on32: u32,
+    /// Current 32-cell rising edge bitmap (`cell_on32 & !prev_cell_on32`).
+    pub cell_trig32: u32,
+    /// Current 16-lane OR-folded touch bitmap (`lane l` = bit `l`).
+    pub lane_on16: u16,
+    /// Current 16-lane OR-folded rising edge bitmap (never consumed).
+    pub lane_trig16: u16,
+    /// Previous substep's 32-cell sustain-claimed bitmap (`InputManager` `frame+0x38` `hist=1`).
+    pub keep_claimed_prev32: u32,
+    /// Current substep's 32-cell sustain-claimed bitmap accumulated by ground sustains.
+    pub keep_claimed_next32: u32,
+    /// Raw 6-bit infrared air bitmap (`bit 0..5` bottom-to-top).
+    pub raw_air_mask6: u8,
+    /// Synthetic/mobile air motion hint (`+1` up, `-1` down, `0` still).
+    pub air_motion: i8,
+    /// Computed 8-slot `InputManager` air triggers (`[0..6]` motion `sumAbs>=25`, `[7]` `75<=h<=205`).
+    pub air_trig: [bool; 8],
+    /// Mapped IR hand height in `[65, 215]`.
+    pub air_hand_height: i32,
+    /// Built-in AutoPlay enabled flag.
+    pub auto_play: bool,
+    /// Optional legacy mobile tolerance in half-units (`0` = strict arcade exact lane).
+    pub lane_tolerance_half_units: i32,
+}
+
+#[allow(dead_code)]
+impl SubstepInputCtx {
+    #[inline]
+    pub(crate) fn is_cell_on(&self, lane: usize, row: usize) -> bool {
+        lane < 16 && row < 2 && (self.cell_on32 & (1u32 << (lane * 2 + row))) != 0
+    }
+
+    #[inline]
+    pub(crate) fn is_cell_trig(&self, lane: usize, row: usize) -> bool {
+        lane < 16 && row < 2 && (self.cell_trig32 & (1u32 << (lane * 2 + row))) != 0
+    }
+
+    #[inline]
+    pub(crate) fn is_lane_on(&self, lane: usize) -> bool {
+        lane < 16 && (self.lane_on16 & (1u16 << lane)) != 0
+    }
+
+    #[inline]
+    pub(crate) fn is_lane_trig(&self, lane: usize) -> bool {
+        lane < 16 && (self.lane_trig16 & (1u16 << lane)) != 0
+    }
+
+    #[inline]
+    pub(crate) fn was_keep_claimed(&self, lane: usize, row: usize) -> bool {
+        lane < 16 && row < 2 && (self.keep_claimed_prev32 & (1u32 << (lane * 2 + row))) != 0
+    }
+
+    #[inline]
+    pub(crate) fn mark_keep_claimed(&mut self, lane: usize, row: usize) {
+        if lane < 16 && row < 2 {
+            self.keep_claimed_next32 |= 1u32 << (lane * 2 + row);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -45,6 +214,9 @@ mod tests {
             judge_ticks_ms,
             path,
             parent_id: None,
+            hi_speed_group: 0,
+            scroll_speed: 1.0,
+            ..NoteEvent::default()
         }
     }
 
@@ -112,10 +284,30 @@ mod tests {
         assert!((cfg.air_action.justice_critical - 100.0).abs() < 1e-6);
         assert!((cfg.air_action.attack - 16.0 * FRAME_MS).abs() < 1e-6);
 
-        // Expert+ difficulty still uses [TAP.EASY] by default (P0-2)
-        let expert_cfg = detailed.to_judge_config_for_difficulty(3);
-        assert!((expert_cfg.tap.attack - 6.0 * FRAME_MS).abs() < 1e-6);
-        assert!((expert_cfg.ex_tap.justice_critical - 6.0 * FRAME_MS).abs() < 1e-6);
+        // Authentic chusanApp.exe difficulty split:
+        // BASIC(0)/ADV(1)/Custom -> [TAP.EASY]/[EXT.EASY] (±6F);
+        // EXP(2)/MAS(3)/ULT(4)/WE(5) -> [TAP.HARD]/[EXT.HARD] (±5F).
+        let basic_cfg = detailed.to_judge_config_for_difficulty(0);
+        assert!((basic_cfg.tap.attack - 6.0 * FRAME_MS).abs() < 1e-6);
+        assert!((basic_cfg.ex_tap.justice_critical - 6.0 * FRAME_MS).abs() < 1e-6);
+        let adv_cfg = detailed.to_judge_config_for_difficulty(1);
+        assert!((adv_cfg.tap.attack - 6.0 * FRAME_MS).abs() < 1e-6);
+        for hard_diff in [2, 3, 4, 5] {
+            let d_cfg = detailed.to_judge_config_for_difficulty(hard_diff);
+            assert!(
+                (d_cfg.tap.attack - 5.0 * FRAME_MS).abs() < 1e-6,
+                "diff {} must use TAP.HARD (±5F)",
+                hard_diff
+            );
+            assert!(
+                (d_cfg.ex_tap.justice_critical - 5.0 * FRAME_MS).abs() < 1e-6,
+                "diff {} must use EXT.HARD (±5F)",
+                hard_diff
+            );
+        }
+        let custom_cfg = detailed.to_judge_config_for_difficulty_and_custom(3, true);
+        assert!((custom_cfg.tap.attack - 6.0 * FRAME_MS).abs() < 1e-6);
+        assert!((custom_cfg.ex_tap.justice_critical - 6.0 * FRAME_MS).abs() < 1e-6);
 
         // Explicit Hard timing profile check ([TAP.HARD] ±83.333ms)
         let hard_cfg = detailed.to_judge_config_with_hard_profile(true);
@@ -166,39 +358,52 @@ mod tests {
         // Release
         sess.step(1700.0, 0, 0, 0);
 
-        // Hit Flick at 2000ms via authentic 2-frame cross-frame centroid displacement >= 1.0 lane
+        // Hit Flick at 2000ms via authentic 2-stage flow:
+        // Stage 1 press emits non-scoring Tap SE (`sfx_stage == 1`, combo unchanged),
+        // Stage 2 cross-frame centroid displacement >= 1.0 lane commits JHV (`sfx_stage == 2`).
         let o3_touch = sess.step(1995.0, 1u32 << (8 * 2), 0, 0);
-        assert!(o3_touch.events.is_empty(), "single-frame touch must not instant-clear Flick");
+        assert_eq!(o3_touch.events.len(), 1);
+        assert_eq!(o3_touch.events[0].note_id, 3);
+        assert_eq!(o3_touch.events[0].sfx_stage, 1, "Stage 1 must emit non-scoring Tap SE pre-play");
+        assert_eq!(o3_touch.combo, 2, "Stage 1 must not score or increment combo");
         let o3 = sess.step(2005.0, 1u32 << (9 * 2), 0, 0);
         assert_eq!(o3.events.len(), 1);
+        assert_eq!(o3.events[0].sfx_stage, 2);
         assert_eq!(o3.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(o3.events[0].is_heaven);
 
-        // Release and avoid Mine at 2500ms -> passes mine at 2600ms
+        // Release and avoid Mine at 2500ms -> settles JHV immediately at t=0 during catch-up
         let o4 = sess.step(2600.0, 0, 0, 0);
         assert_eq!(o4.events.len(), 1);
         assert_eq!(o4.events[0].note_id, 4);
         assert_eq!(o4.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(o4.events[0].is_heaven);
 
         // Wave AirUp at 3000ms
         let o5 = sess.step(3000.0, 0, 0b00_0111, 1);
         assert_eq!(o5.events.len(), 1);
         assert_eq!(o5.events[0].note_id, 5);
         assert_eq!(o5.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(o5.events[0].is_heaven);
 
         // Finish chart at 3200ms
         let o6 = sess.step(3200.0, 0, 0, 0);
         assert!(o6.is_finished);
         assert_eq!(o6.score, 1_010_000);
         assert_eq!(o6.combo, 5);
+        assert_eq!(o6.heaven_combo, 5);
 
         let res = sess.result();
         assert_eq!(res.score, 1_010_000);
         assert_eq!(res.justice_critical, 5);
+        assert_eq!(res.justice_heaven, 5);
+        assert_eq!(res.heaven_combo, 5);
         assert_eq!(res.justice, 0);
         assert_eq!(res.attack, 0);
         assert_eq!(res.miss, 0);
         assert!(res.is_full_combo);
         assert!(res.is_all_justice);
+        assert!(res.is_all_justice_critical);
         assert!(res.is_cleared);
         assert_eq!(res.rank, "SSS+");
         assert!((res.single_rating - 16.65).abs() < 1e-9);
@@ -273,6 +478,8 @@ mod tests {
                 width: 4.0,
                 is_curve: false,
                 height: 0.0,
+                hi_speed_group: 0,
+                scroll_speed: 1.0,
             },
             PathControlPoint {
                 abs_tick: 384,
@@ -281,6 +488,8 @@ mod tests {
                 width: 4.0,
                 is_curve: false,
                 height: 0.0,
+                hi_speed_group: 0,
+                scroll_speed: 1.0,
             },
         ];
 
@@ -330,65 +539,75 @@ mod tests {
 
         let chart = make_chart(14.0, 5000.0, notes);
         let mut sess = JudgeSession::new(chart, JudgeConfig::default()).unwrap();
-        // Slide: 3; ExHold: 3; AirHold(1 interior tick): 1; AirAction(tail): 1; AirCrush(1 tick): 1; visual ALD(0): 0 => 9
-        assert_eq!(sess.total_notes(), 9);
+        // Slide: 3; ExHold: 3; AirHold(1 initial AirUp head + 1 interior tick): 2;
+        // AirAction(tail): 1; AirCrush(1 tick): 1; visual ALD(0): 0 => 10 authentic units!
+        assert_eq!(sess.total_notes(), 10);
 
-        // Slide head at lane 0..4, t=1000
-        let s1 = sess.step(1000.0, lane_mask32(0.0, 4.0, 0), 0, 0);
-        assert_eq!(s1.events.len(), 1);
-        assert_eq!(s1.events[0].grade, JudgeGrade::JusticeCritical);
-
-        // Midpoint at t=1500 -> interpolated lane is 6..10
-        let s2 = sess.step(1500.0, lane_mask32(6.0, 4.0, 0), 0, 0);
-        assert_eq!(s2.events.len(), 1);
-        assert_eq!(s2.events[0].lane, 6);
-        assert_eq!(s2.events[0].grade, JudgeGrade::JusticeCritical);
-
-        // End at t=2000 -> interpolated lane is 12..16
-        let s3 = sess.step(2000.0, lane_mask32(12.0, 4.0, 0), 0, 0);
-        assert_eq!(s3.events.len(), 1);
-        assert_eq!(s3.events[0].lane, 12);
-        assert_eq!(s3.events[0].grade, JudgeGrade::JusticeCritical);
+        // Slide head at lane 0..4, t=1000; smoothly trace moving linear path to lane 12..16 at t=2000
+        let mut slide_events = Vec::new();
+        for step_idx in 0..=60 {
+            let t = 1000.0 + (step_idx as f64) * (1000.0 / 60.0);
+            let frac = ((t - 1000.0) / 1000.0).clamp(0.0, 1.0);
+            let lane = (12.0 * frac).round();
+            let out = sess.step(t, lane_mask32(lane, 4.0, 0), 0, 0);
+            slide_events.extend(out.events);
+        }
+        assert_eq!(slide_events.len(), 3);
+        assert_eq!(slide_events[0].lane, 0);
+        assert_eq!(slide_events[1].lane, 6);
+        assert_eq!(slide_events[2].lane, 12);
+        assert!(slide_events.iter().all(|e| e.grade == JudgeGrade::JusticeCritical && e.is_heaven));
 
         sess.step(2200.0, 0, 0, 0);
 
-        // ExHold head hit 50ms late -> promoted to JusticeCritical with zero FAST/LATE!
+        // ExHold head hit 50ms late -> promoted to JHV with zero FAST/LATE!
         let hold_mask = lane_mask32(2.0, 4.0, 0);
         let h1 = sess.step(2550.0, hold_mask, 0, 0);
         assert_eq!(h1.events.len(), 1);
         assert_eq!(h1.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(h1.events[0].is_heaven);
         assert!(!h1.events[0].is_fast && !h1.events[0].is_late);
         assert_eq!(sess.step(2750.0, hold_mask, 0, 0).events.len(), 1);
         assert_eq!(sess.step(3000.0, hold_mask, 0, 0).events.len(), 1);
 
         sess.step(3200.0, 0, 0, 0);
 
-        // Raise hand at AirHold start 3500ms (no judge unit at start_tick per P1-8)
-        let a0 = sess.step(3500.0, 0, 0b00_1111, 0);
-        assert!(a0.events.is_empty());
+        // Wave hand up at AirHold start 3500ms -> commits initial AirUp head (JHV) and arms AirHold!
+        let a0 = sess.step(3500.0, 0, 0b00_0011, 1);
+        assert_eq!(a0.events.len(), 1);
+        assert_eq!(a0.events[0].note_id, 12);
+        assert_eq!(a0.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(a0.events[0].is_heaven);
 
-        // Interior AirHold tick at 3750ms while hand held steadily
-        let a1 = sess.step(3750.0, 0, 0b00_1111, 0);
+        // Interior AirHold tick at 3750ms while hand held steadily in [75, 205] (air tick due at 3750 - 8.333ms)
+        let a1 = sess.step(3750.0, 0, 0b00_0011, 0);
         assert_eq!(a1.events.len(), 1);
+        assert_eq!(a1.events[0].note_id, 12);
         assert_eq!(a1.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(a1.events[0].is_heaven);
 
-        // AirAction tail at 4000ms with wave down
-        let a2 = sess.step(4000.0, 0, 0b00_0011, -1);
+        // AirAction tail at 4000ms with wave motion
+        let a2 = sess.step(4000.0, 0, 0b00_0110, -1);
         assert_eq!(a2.events.len(), 1);
         assert_eq!(a2.events[0].note_id, 13);
         assert_eq!(a2.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(a2.events[0].is_heaven);
 
-        // AirCrush at 4300ms
-        let a4 = sess.step(4300.0, 0, 0b00_0100, 0);
+        // AirCrush (`ALD`) at 4300ms requires waving motion (`mode 6`, `sumAbs >= 25`)
+        let a4 = sess.step(4300.0, 0, 0b00_0001, 1);
         assert_eq!(a4.events.len(), 1);
+        assert_eq!(a4.events[0].note_id, 14);
         assert_eq!(a4.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(a4.events[0].is_heaven);
 
         let res = sess.result();
         assert_eq!(res.score, 1_010_000);
-        assert_eq!(res.justice_critical, 9);
+        assert_eq!(res.justice_critical, 10);
+        assert_eq!(res.justice_heaven, 10);
         assert_eq!(res.fast_count, 0);
         assert_eq!(res.late_count, 0);
         assert!(res.is_all_justice);
+        assert!(res.is_all_justice_critical);
     }
 
     #[test]
@@ -398,26 +617,32 @@ mod tests {
             make_note(2, NoteKind::Mine, 2000.0, 2000.0, 4, 2, vec![], vec![]),
         ];
         let chart = make_chart(12.0, 2200.0, notes);
+        // Authentic `chusanApp.exe` `JudgeTapChecker` strictly enforces `tol = 0` exact lane
+        // even if a legacy config supplies `lane_tolerance_half_units = 1`.
         let cfg = JudgeConfig {
             lane_tolerance_half_units: 1,
             ..JudgeConfig::default()
         };
         let mut sess = JudgeSession::new(chart, cfg).unwrap();
 
-        // Tap at lane 4..6 covers half-units 8..12; with tol=1 covers 7..13.
-        // Touching bit 7 (neighbor right half of lane 3) hits Tap!
-        let o1 = sess.step(1000.0, 1u32 << 7, 0, 0);
+        // Neighbor lane 3 (`bit 7`) MUST NOT hit Tap on lane 4..6 (`tol = 0`).
+        assert!(sess.step(1000.0, 1u32 << 7, 0, 0).events.is_empty());
+        // Exact lane 4 (`bit 8`) hits Tap for JHV!
+        let o1 = sess.step(1008.0, 1u32 << 8, 0, 0);
         assert_eq!(o1.events.len(), 1);
         assert_eq!(o1.events[0].grade, JudgeGrade::JusticeCritical);
+        assert!(o1.events[0].is_heaven);
 
         sess.step(1200.0, 0, 0, 0);
 
-        // Mine at lane 4..6 has NO neighbor tolerance: bit 7 does NOT trigger mine!
-        let o2 = sess.step(2000.0, 1u32 << 7, 0, 0);
-        assert!(o2.events.is_empty());
-
-        // Touching bit 8 (exact mine lane 4) triggers Miss!
-        let o3 = sess.step(2010.0, 1u32 << 8, 0, 0);
+        // Mine at lane 4..6: neighbor lane 3 never accumulates; continuous exact-lane contact
+        // across `[IN=-2.1F (-35ms), 0ms]` (`>= 2.1F = 35ms`) explodes as MISS strictly at `t_now >= 0`!
+        assert!(sess.step(1960.0, 1u32 << 7, 0, 0).events.is_empty());
+        // Hold exact lane 4 (`bit 8`) from 1965ms (-35ms) through 1995ms (-5ms) -> still < 0, no early settle!
+        assert!(sess.step(1965.0, 1u32 << 8, 0, 0).events.is_empty());
+        assert!(sess.step(1995.0, 1u32 << 8, 0, 0).events.is_empty());
+        // Cross t_now >= 0 with >= 2.1F accumulated -> immediate MISS!
+        let o3 = sess.step(2005.0, 1u32 << 8, 0, 0);
         assert_eq!(o3.events.len(), 1);
         assert_eq!(o3.events[0].note_id, 2);
         assert_eq!(o3.events[0].grade, JudgeGrade::Miss);
@@ -465,26 +690,31 @@ mod tests {
 
     #[test]
     fn gv7_and_gv8_rating_trunc2_golden_vectors() {
-        // GV-7: C = 14.90 (<level>14</level><levelDecimal>90</levelDecimal>)
+        // GV-7: C = 14.90 (<level>14</level><levelDecimal>90</levelDecimal>), official 11-anchor DB
         assert_eq!(calc_single_rating(14.90, 1_009_000), 17.05);
         assert_eq!(calc_single_rating(14.90, 1_010_000), 17.05);
-        assert_eq!(calc_single_rating(14.90, 1_008_229), 16.97); // floor(16.9729), NOT 16.98
+        assert_eq!(calc_single_rating(14.90, 1_008_999), 17.05); // C + 2.1501 slope + FLT_EPSILON -> 17.05
+        assert_eq!(calc_single_rating(14.90, 1_008_998), 17.04);
+        assert_eq!(calc_single_rating(14.90, 1_008_229), 16.97); // floor(16.9729486), NOT 16.98
         assert_eq!(calc_single_rating(14.90, 1_006_250), 16.65);
         assert_eq!(calc_single_rating(14.90, 1_003_450), 16.24); // floor(16.245), NOT 16.25
+        assert_eq!(calc_single_rating(14.90, 990_000), 15.50);   // C + 0.6
         assert_eq!(calc_single_rating(14.90, 987_500), 15.40);
-        assert_eq!(calc_single_rating(14.90, 950_000), 13.40);
-        assert_eq!(calc_single_rating(14.90, 912_500), 10.90);
-        assert_eq!(calc_single_rating(14.90, 850_000), 7.42); // floor(7.425), NOT 7.43
+        assert_eq!(calc_single_rating(14.90, 950_000), 13.23);   // 900k..975k single line (NO 925k kink!)
+        assert_eq!(calc_single_rating(14.90, 912_500), 10.73);   // 9.90 + 5.0/6 = 10.7333 -> 10.73
+        assert_eq!(calc_single_rating(14.90, 850_000), 7.42);    // floor(7.425), NOT 7.43
         assert_eq!(calc_single_rating(14.90, 499_999), 0.00);
         assert_eq!(calc_single_rating(3.00, 900_000), 0.00);
+        assert_eq!(calc_single_rating(3.00, 937_500), 1.50);     // C < 5 clamped at 0 on 900k anchor
 
-        // Additional C = 14.50 breakpoint verification
+        // Additional C = 14.50 breakpoint verification (official 11 anchors)
         assert_eq!(calc_single_rating(14.50, 1_009_000), 16.65);
         assert_eq!(calc_single_rating(14.50, 1_007_500), 16.50);
         assert_eq!(calc_single_rating(14.50, 1_005_000), 16.00);
         assert_eq!(calc_single_rating(14.50, 1_000_000), 15.50);
+        assert_eq!(calc_single_rating(14.50, 990_000), 15.10);
         assert_eq!(calc_single_rating(14.50, 975_000), 14.50);
-        assert_eq!(calc_single_rating(14.50, 925_000), 11.50);
+        assert_eq!(calc_single_rating(14.50, 925_000), 11.16);   // 9.50 + 5/3 = 11.1666 -> 11.16 (NO 925k kink!)
         assert_eq!(calc_single_rating(14.50, 900_000), 9.50);
         assert_eq!(calc_single_rating(14.50, 800_000), 4.75);
         assert_eq!(calc_single_rating(14.50, 500_000), 0.00);
@@ -731,47 +961,56 @@ mod tests {
 
     #[test]
     fn protection4_tight_mine_window_and_post_hold_release_immunity() {
-        // Part A: Authentic [MINE] window [-35.0ms, +16.667ms] (P0-9)
+        // Part A: Authentic [MINE] NG=2.1F (35ms) contact integrator in [IN=-2.1F, OUT=+1.0F]
+        // with strict `t_now >= 0` settlement gate (P0-03).
         {
             let notes = vec![
                 make_note(1, NoteKind::Mine, 1000.0, 1000.0, 4, 2, vec![], vec![]),
                 make_note(2, NoteKind::Mine, 2000.0, 2000.0, 4, 2, vec![], vec![]),
+                make_note(3, NoteKind::Mine, 3000.0, 3000.0, 4, 2, vec![], vec![]),
             ];
-            let chart = make_chart(13.0, 2500.0, notes);
+            let chart = make_chart(13.0, 3500.0, notes);
             let mut sess = JudgeSession::new(chart, JudgeConfig::default()).unwrap();
 
-            // Touched at -100ms -> NO MISS
+            // Mine 1: Touched before -35ms -> no accumulation; sustained contact >= 35ms across [-35ms, 0ms]
+            // NEVER settles while t < 0, explodes MISS strictly once t_now >= 0!
             assert!(sess.step(900.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
-            // Touched at -40ms (outside -35.0ms!) -> NO MISS
             assert!(sess.step(960.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
-            // Touched at -25ms (inside [-35.0, +16.667]) -> MISS!
-            let o = sess.step(975.0, 1u32 << (4 * 2), 0, 0);
-            assert_eq!(o.events.len(), 1);
-            assert_eq!(o.events[0].note_id, 1);
-            assert_eq!(o.events[0].grade, JudgeGrade::Miss);
-            assert!(!o.events[0].is_fast && !o.events[0].is_late);
+            assert!(sess.step(975.0, 1u32 << (4 * 2), 0, 0).events.is_empty(), "Mine must not settle before t=0");
+            assert!(sess.step(995.0, 1u32 << (4 * 2), 0, 0).events.is_empty(), "Mine must not settle at t=-5ms");
+            let o1 = sess.step(1002.0, 1u32 << (4 * 2), 0, 0);
+            assert_eq!(o1.events.len(), 1);
+            assert_eq!(o1.events[0].note_id, 1);
+            assert_eq!(o1.events[0].grade, JudgeGrade::Miss);
+            assert!(!o1.events[0].is_fast && !o1.events[0].is_late);
 
-            // Mine 2 untouched past +16.667ms (at +20ms) -> avoided JusticeCritical!
-            let o2 = sess.step(2020.0, 0, 0, 0);
+            // Mine 2: Untouched -> settles SAFE (JHV) IMMEDIATELY at t_now = 0 (2000.0 + mine.offset), NOT +16.67ms!
+            sess.step(1900.0, 0, 0, 0);
+            let o2 = sess.step(2000.5, 0, 0, 0);
             assert_eq!(o2.events.len(), 1);
             assert_eq!(o2.events[0].note_id, 2);
             assert_eq!(o2.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(o2.events[0].is_heaven);
             assert!(!o2.events[0].is_fast && !o2.events[0].is_late);
+
+            // Mine 3: Brief graze (< 35ms = 2.1F, e.g. 15ms inside [-35ms, -20ms] then lifted) -> SAFE (JHV)!
+            sess.step(2960.0, 0, 0, 0);
+            assert!(sess.step(2965.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
+            assert!(sess.step(2980.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
+            assert!(sess.step(2985.0, 0, 0, 0).events.is_empty());
+            let o3 = sess.step(3005.0, 0, 0, 0);
+            assert_eq!(o3.events.len(), 1);
+            assert_eq!(o3.events[0].note_id, 3);
+            assert_eq!(o3.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(o3.events[0].is_heaven);
         }
 
-        // Part B: 50ms post-Hold release immunity prevents unfair Mine blow-up
+        // Part B: ZERO fabricated 50ms post-Hold immunity (P0-03)!
+        // Hold ends at 980ms, Mine is at 1000ms: holding continuously through [965ms..1005ms] (>= 35ms)
+        // MUST explode as MISS; releasing promptly at 980ms (15ms < 35ms) naturally survives as JHV.
         {
             let notes = vec![
-                make_note(
-                    1,
-                    NoteKind::Hold,
-                    500.0,
-                    980.0,
-                    4,
-                    2,
-                    vec![500.0, 980.0],
-                    vec![],
-                ),
+                make_note(1, NoteKind::Hold, 500.0, 980.0, 4, 2, vec![500.0, 980.0], vec![]),
                 make_note(2, NoteKind::Mine, 1000.0, 1000.0, 4, 2, vec![], vec![]),
             ];
             let chart = make_chart(14.0, 1500.0, notes);
@@ -779,18 +1018,12 @@ mod tests {
 
             sess.step(500.0, 1u32 << (4 * 2), 0, 0);
             sess.step(980.0, 1u32 << (4 * 2), 0, 0);
-            // Residual finger still touching lane 4 at t=1000ms (20ms <= 50ms after Hold end!) -> IMMUNE!
-            let o_immune = sess.step(1000.0, 1u32 << (4 * 2), 0, 0);
+            // Continuous contact from 965ms through 1005ms (>= 35ms) explodes with NO 50ms immunity!
+            let o_boom = sess.step(1005.0, 1u32 << (4 * 2), 0, 0);
             assert!(
-                o_immune.events.iter().all(|e| e.note_id != 2),
-                "mine must not trigger during 50ms post-Hold release immunity"
+                o_boom.events.iter().any(|e| e.note_id == 2 && e.grade == JudgeGrade::Miss),
+                "authentic Mine has ZERO 50ms post-Hold immunity and must explode once NG=2.1F is reached"
             );
-            // Release before mine late bound passes -> avoids mine safely (JC)!
-            let o_clear = sess.step(1050.0, 0, 0, 0);
-            assert!(o_clear
-                .events
-                .iter()
-                .any(|e| e.note_id == 2 && e.grade == JudgeGrade::JusticeCritical));
         }
     }
 
@@ -811,28 +1044,25 @@ mod tests {
             let o = sess.step(1010.0, 1u32 << (4 * 2 + 1), 0, 0);
             assert_eq!(o.events.len(), 1);
             assert_eq!(o.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(o.events[0].is_heaven);
         }
 
-        // Optional explicit mobile tolerance (`tol = 1`): upper row of lane 3 AND lower row of lane 8 hit lane 4..8.
+        // Legacy `lane_tolerance_half_units = 1` does NOT widen `JudgeTapChecker` (strict `tol = 0`),
+        // while pure geometry helper `lane_mask32` still honors explicit `tol_half_units`.
         {
             let notes = vec![
                 make_note(1, NoteKind::Tap, 1000.0, 1000.0, 4, 4, vec![], vec![]),
-                make_note(2, NoteKind::Tap, 2000.0, 2000.0, 4, 4, vec![], vec![]),
             ];
             let cfg = JudgeConfig {
                 lane_tolerance_half_units: 1,
                 ..JudgeConfig::default()
             };
-            let mut sess = JudgeSession::new(make_chart(12.0, 2500.0, notes), cfg).unwrap();
-
-            let o1 = sess.step(1000.0, 1u32 << (3 * 2), 0, 0);
-            assert_eq!(o1.events.len(), 1);
-            assert_eq!(o1.events[0].grade, JudgeGrade::JusticeCritical);
-            sess.step(1200.0, 0, 0, 0);
-
-            let o2 = sess.step(2000.0, 1u32 << (8 * 2 + 1), 0, 0);
-            assert_eq!(o2.events.len(), 1);
-            assert_eq!(o2.events[0].grade, JudgeGrade::JusticeCritical);
+            let mut sess = JudgeSession::new(make_chart(12.0, 1500.0, notes), cfg).unwrap();
+            assert!(sess.step(1000.0, 1u32 << (3 * 2), 0, 0).events.is_empty());
+            assert!(sess.step(1005.0, 1u32 << (8 * 2 + 1), 0, 0).events.is_empty());
+            let o = sess.step(1008.0, 1u32 << (7 * 2 + 1), 0, 0);
+            assert_eq!(o.events.len(), 1);
+            assert_eq!(o.events[0].grade, JudgeGrade::JusticeCritical);
         }
 
         // Fractional slide lane=4.5, width=2.0 covers lanes 4, 5, 6 on BOTH rows!
@@ -883,12 +1113,15 @@ mod tests {
 
     #[test]
     fn p0_3_flick_stationary_tap_late_attack_early_slash_and_cut0_chord() {
-        // 1. Stationary single-lane tap on Flick -> NEVER JCR; resolves at > +166.67ms to LATE ATTACK.
+        // 1. Stationary single-lane tap on Flick -> Stage 1 emits `sfx_stage == 1` only (0 score/combo);
+        //    resolves at >= +10F (+166.67ms) to LATE ATTACK (`HUD is_late=true`, `Result late_count=0` Cat 0 only!).
         {
             let notes = vec![make_note(1, NoteKind::Flick, 1000.0, 1000.0, 6, 4, vec![], vec![])];
             let mut sess = JudgeSession::new(make_chart(13.0, 1500.0, notes), JudgeConfig::default()).unwrap();
             let o1 = sess.step(1000.0, 1u32 << (7 * 2), 0, 0);
-            assert!(o1.events.is_empty(), "stationary 1-lane tap must not award JCR");
+            assert_eq!(o1.events.len(), 1);
+            assert_eq!(o1.events[0].sfx_stage, 1, "Stage 1 must emit non-scoring Tap SE");
+            assert_eq!(o1.combo, 0, "stationary 1-lane tap must not score or award JCR");
             let o2 = sess.step(1050.0, 1u32 << (7 * 2), 0, 0);
             assert!(o2.events.is_empty(), "holding same single lane must not award JCR");
             let o3 = sess.step(1100.0, 0, 0, 0);
@@ -897,17 +1130,21 @@ mod tests {
             assert_eq!(o4.events.len(), 1);
             assert_eq!(o4.events[0].grade, JudgeGrade::Attack);
             assert!(o4.events[0].is_late && !o4.events[0].is_fast);
-            assert_eq!(sess.result().late_count, 1);
+            assert_eq!(o4.events[0].score_category, 4);
+            // P1-01: Result screen F/L strictly Cat 0 (excludes Flick Cat 4)!
+            assert_eq!(sess.result().late_count, 0);
             assert_eq!(sess.result().fast_count, 0);
         }
 
-        // 1b. Stationary 2-lane simultaneous press on Flick -> MUST NOT instant-clear (`max_cx - min_cx == 0`);
-        //     resolves at timeout to LATE ATTACK!
+        // 1b. Stationary 2-lane simultaneous press on Flick -> Stage 1 only, resolves at +10F to LATE ATTACK!
         {
             let notes = vec![make_note(1, NoteKind::Flick, 1000.0, 1000.0, 6, 4, vec![], vec![])];
             let mut sess = JudgeSession::new(make_chart(13.0, 1500.0, notes), JudgeConfig::default()).unwrap();
             let two_lanes = lane_mask32(6.0, 2.0, 0);
-            assert!(sess.step(1000.0, two_lanes, 0, 0).events.is_empty(), "single-frame 2-lane press must not instant-clear Flick");
+            let s1 = sess.step(1000.0, two_lanes, 0, 0);
+            assert_eq!(s1.events.len(), 1);
+            assert_eq!(s1.events[0].sfx_stage, 1);
+            assert_eq!(s1.combo, 0);
             assert!(sess.step(1020.0, two_lanes, 0, 0).events.is_empty(), "stationary 2-lane hold has 0 centroid displacement");
             assert!(sess.step(1080.0, 0, 0, 0).events.is_empty());
             let o = sess.step(1180.0, 0, 0, 0);
@@ -916,47 +1153,50 @@ mod tests {
             assert!(o.events[0].is_late);
         }
 
-        // 2. Early cross-frame swipe at -125ms -> -120ms held into [-83.33, +83.33] -> JCR with zero FAST/LATE;
-        //    Early cross-frame swipe lifted at -100ms -> FAST JUSTICE (never FAST ATTACK);
-        //    Late swipe at +120ms -> LATE JUSTICE; Untouched -> MISS.
+        // 2. Authentic dual-checker `[FLICK.TAP] (±5F)` + `[FLICK.SLASH] (±10F)` LUT `0x01c1ee08`:
+        //    - Flick 1: touch outside -5F (-100ms) ignored; accurate tap (0ms, JHV=4) + slow slash (+120ms, JUS=2)
+        //      => 4 + 2 = 6 -> LUT[6] = 4 -> JHV (zero FAST/LATE)!
+        //    - Flick 2: early tap (-60ms, FAST JUS=2) + slow slash (+120ms, JUS=2) => 2 + 2 = 4 -> LUT[4] = 2 -> FAST JUSTICE!
+        //    - Flick 3: untouched past +5F (+83.33ms) -> immediate MISS (NOT +166.67ms)!
         {
             let notes = vec![
                 make_note(1, NoteKind::Flick, 1000.0, 1000.0, 4, 4, vec![], vec![]),
                 make_note(2, NoteKind::Flick, 2000.0, 2000.0, 4, 4, vec![], vec![]),
                 make_note(3, NoteKind::Flick, 3000.0, 3000.0, 4, 4, vec![], vec![]),
-                make_note(4, NoteKind::Flick, 4000.0, 4000.0, 4, 4, vec![], vec![]),
             ];
-            let mut sess = JudgeSession::new(make_chart(13.0, 4500.0, notes), JudgeConfig::default()).unwrap();
+            let mut sess = JudgeSession::new(make_chart(13.0, 3500.0, notes), JudgeConfig::default()).unwrap();
 
-            // Flick 1: early cross-frame swipe (`lane 4` -> `lane 5`, disp=1.0) held into -50ms -> JCR (zero FAST/LATE)
-            assert!(sess.step(875.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
-            assert!(sess.step(885.0, 1u32 << (5 * 2), 0, 0).events.is_empty());
-            let o1 = sess.step(950.0, 1u32 << (5 * 2), 0, 0);
-            assert_eq!(o1.events.len(), 1);
-            assert_eq!(o1.events[0].grade, JudgeGrade::JusticeCritical);
-            assert!(!o1.events[0].is_fast && !o1.events[0].is_late);
-            sess.step(1100.0, 0, 0, 0);
+            // Flick 1: -100ms outside [-5F, +5F) -> ignored!
+            assert!(sess.step(900.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
+            sess.step(950.0, 0, 0, 0);
+            // Accurate Stage 1 tap at 0ms -> sfx_stage=1
+            let f1_s1 = sess.step(1000.0, 1u32 << (4 * 2), 0, 0);
+            assert_eq!(f1_s1.events.len(), 1);
+            assert_eq!(f1_s1.events[0].sfx_stage, 1);
+            // Slow Stage 2 slash at +120ms (+7.2F, slash=JUS=2) -> 4+2=6 -> JHV!
+            let f1_s2 = sess.step(1120.0, 1u32 << (5 * 2), 0, 0);
+            assert_eq!(f1_s2.events.len(), 1);
+            assert_eq!(f1_s2.events[0].sfx_stage, 2);
+            assert_eq!(f1_s2.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(f1_s2.events[0].is_heaven);
+            assert!(!f1_s2.events[0].is_fast && !f1_s2.events[0].is_late);
+            sess.step(1200.0, 0, 0, 0);
 
-            // Flick 2: early cross-frame swipe (`lane 4` -> `lane 5`), lifted completely at -100ms -> FAST JUSTICE
-            assert!(sess.step(1875.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
-            assert!(sess.step(1885.0, 1u32 << (5 * 2), 0, 0).events.is_empty());
-            let o2 = sess.step(1900.0, 0, 0, 0);
-            assert_eq!(o2.events.len(), 1);
-            assert_eq!(o2.events[0].grade, JudgeGrade::Justice);
-            assert!(o2.events[0].is_fast && !o2.events[0].is_late);
+            // Flick 2: early Stage 1 tap at -60ms (FAST JUS=2), slow slash at +120ms (JUS=2) -> 2+2=4 -> FAST JUSTICE!
+            let f2_s1 = sess.step(1940.0, 1u32 << (4 * 2), 0, 0);
+            assert_eq!(f2_s1.events[0].sfx_stage, 1);
+            let f2_s2 = sess.step(2120.0, 1u32 << (5 * 2), 0, 0);
+            assert_eq!(f2_s2.events.len(), 1);
+            assert_eq!(f2_s2.events[0].sfx_stage, 2);
+            assert_eq!(f2_s2.events[0].grade, JudgeGrade::Justice);
+            assert!(f2_s2.events[0].is_fast && !f2_s2.events[0].is_late);
+            sess.step(2200.0, 0, 0, 0);
 
-            // Flick 3: touch at +100ms (`lane 5`), slide to `lane 6` at +120ms (disp=1.0) -> LATE JUSTICE
-            assert!(sess.step(3100.0, 1u32 << (5 * 2), 0, 0).events.is_empty());
-            let o3 = sess.step(3120.0, 1u32 << (6 * 2), 0, 0);
-            assert_eq!(o3.events.len(), 1);
-            assert_eq!(o3.events[0].grade, JudgeGrade::Justice);
-            assert!(o3.events[0].is_late && !o3.events[0].is_fast);
-            sess.step(3200.0, 0, 0, 0);
-
-            // Flick 4: untouched past +166.67ms -> MISS
-            let o4 = sess.step(4200.0, 0, 0, 0);
-            assert_eq!(o4.events.len(), 1);
-            assert_eq!(o4.events[0].grade, JudgeGrade::Miss);
+            // Flick 3: untouched past +5F (+83.33ms, at +90ms) -> immediate Stage 1 MISS!
+            let f3 = sess.step(3090.0, 0, 0, 0);
+            assert_eq!(f3.events.len(), 1);
+            assert_eq!(f3.events[0].note_id, 3);
+            assert_eq!(f3.events[0].grade, JudgeGrade::Miss);
         }
 
         // 3. Outer-edge escape (`0x00c448db..0x00c44943`): lane 0 -> -0.5 and lane 15 -> 16.5!
@@ -966,49 +1206,58 @@ mod tests {
                 make_note(2, NoteKind::Flick, 2000.0, 2000.0, 15, 1, vec![], vec![]),
             ];
             let mut sess = JudgeSession::new(make_chart(13.0, 2500.0, notes), JudgeConfig::default()).unwrap();
-            // Left outer edge: touch lane 0 (cx=0.5), slide off left edge (active=0 -> cx=-0.5, disp=1.0) -> JC!
-            assert!(sess.step(1000.0, 1u32 << 0, 0, 0).events.is_empty());
+            // Left outer edge: touch lane 0 (cx=0.5) -> Stage 1, slide off left edge (active=0 -> cx=-0.5, disp=1.0) -> JHV!
+            let ol_s1 = sess.step(1000.0, 1u32 << 0, 0, 0);
+            assert_eq!(ol_s1.events.len(), 1);
+            assert_eq!(ol_s1.events[0].sfx_stage, 1);
             let ol = sess.step(1010.0, 0, 0, 0);
             assert_eq!(ol.events.len(), 1);
             assert_eq!(ol.events[0].note_id, 1);
+            assert_eq!(ol.events[0].sfx_stage, 2);
             assert_eq!(ol.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(ol.events[0].is_heaven);
 
-            // Right outer edge: touch lane 15 (cx=15.5), slide off right edge (active=0 -> cx=16.5, disp=1.0) -> JC!
-            assert!(sess.step(2000.0, 1u32 << (15 * 2), 0, 0).events.is_empty());
+            // Right outer edge: touch lane 15 (cx=15.5) -> Stage 1, slide off right edge (active=0 -> cx=16.5, disp=1.0) -> JHV!
+            let or_s1 = sess.step(2000.0, 1u32 << (15 * 2), 0, 0);
+            assert_eq!(or_s1.events.len(), 1);
+            assert_eq!(or_s1.events[0].sfx_stage, 1);
             let or = sess.step(2010.0, 0, 0, 0);
             assert_eq!(or.events.len(), 1);
             assert_eq!(or.events[0].note_id, 2);
+            assert_eq!(or.events[0].sfx_stage, 2);
             assert_eq!(or.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(or.events[0].is_heaven);
         }
 
-        // 4. Overlapping Tap + Flick chord (CUT=0 on Flick must NEVER steal rising bits from Tap!)
+        // 4. Simultaneous overlapping Tap + Flick chord (read-only `lane_trig16` triggers both cleanly!)
         {
             let notes = vec![
                 make_note(1, NoteKind::Flick, 1000.0, 1000.0, 4, 4, vec![], vec![]),
                 make_note(2, NoteKind::Tap, 1000.0, 1000.0, 4, 4, vec![], vec![]),
             ];
             let mut sess = JudgeSession::new(make_chart(13.0, 1500.0, notes), JudgeConfig::default()).unwrap();
-            // Frame 1: touch lane 4 -> hits Tap immediately (JC) & arms Flick Stage 1
+            // Frame 1: touch lane 4 -> arms Flick Stage 1 (`sfx_stage=1`) AND hits Tap (`JHV`, `sfx_stage=0`)!
             let o1 = sess.step(1000.0, 1u32 << (4 * 2), 0, 0);
-            assert_eq!(o1.events.len(), 1);
-            assert_eq!(o1.events[0].note_id, 2);
-            assert_eq!(o1.events[0].grade, JudgeGrade::JusticeCritical);
-            // Frame 2: slide to lane 5 -> completes Flick Stage 2 (JC)
+            assert_eq!(o1.events.len(), 2);
+            assert!(o1.events.iter().any(|e| e.note_id == 1 && e.sfx_stage == 1));
+            assert!(o1.events.iter().any(|e| e.note_id == 2 && e.sfx_stage == 0 && e.is_heaven));
+            assert_eq!(o1.combo, 1);
+            // Frame 2: slide to lane 5 -> completes Flick Stage 2 (`JHV`, `sfx_stage=2`)
             let o2 = sess.step(1010.0, 1u32 << (5 * 2), 0, 0);
             assert_eq!(o2.events.len(), 1);
             assert_eq!(o2.events[0].note_id, 1);
+            assert_eq!(o2.events[0].sfx_stage, 2);
             assert_eq!(o2.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(o2.events[0].is_heaven);
         }
     }
 
     #[test]
     fn p0_4_keep_and_airhold_four_tier_grading_and_late_recatch() {
-        // Ground Hold [KEEP]: 50ms JCR / 100ms JUS / 150ms ATK / >150ms MIS, OFFSET=-8.333ms
+        // Ground Hold [KEEP]: 3F (50ms) JHV / 6F (100ms) JUS / 9F (150ms) ATK / >9F MIS.
+        // Ground ticks settle IMMEDIATELY at `tick_ms` (NO `-0.5F` mid shift, NO `+150ms` late rescue!),
+        // while tail clock freezes at `duration - 0.5F` (giving 3.5F = 58.33ms tail release tolerance).
         {
-            // Release 30ms before eff_tick (1991.67) -> JCR (no 0ms instant-MISS!)
-            // Release 75ms before eff_tick (2991.67) -> JUS at timeout
-            // Release 125ms before eff_tick (3991.67) -> ATK at timeout
-            // Release 180ms before eff_tick (4991.67) -> MIS at timeout
             let notes = vec![
                 make_note(1, NoteKind::Hold, 1500.0, 2000.0, 0, 4, vec![1500.0, 2000.0], vec![]),
                 make_note(2, NoteKind::Hold, 2500.0, 3000.0, 0, 4, vec![2500.0, 3000.0], vec![]),
@@ -1018,32 +1267,37 @@ mod tests {
             let mut sess = JudgeSession::new(make_chart(13.0, 5500.0, notes), JudgeConfig::default()).unwrap();
             let mask = lane_mask32(0.0, 4.0, 0);
 
-            // Hold 1: hit head at 1500, hold to 1965 (~26.7ms before eff_tick 1991.67), lift -> JCR!
+            // Hold 1: release at 1945ms (clamped tail 1991.67 - 1945 = 46.67ms <= 50ms) -> still pending at 1995ms, settles JHV at 2000ms!
             sess.step(1500.0, mask, 0, 0);
-            sess.step(1965.0, mask, 0, 0);
-            let o1 = sess.step(1995.0, 0, 0, 0);
+            sess.step(1945.0, mask, 0, 0);
+            sess.step(1950.0, 0, 0, 0); // release at 1950ms (41.67ms <= 50ms)
+            assert!(sess.step(1995.0, 0, 0, 0).events.is_empty(), "ground tick must NOT settle early at -0.5F");
+            let o1 = sess.step(2000.0, 0, 0, 0);
             assert_eq!(o1.events.len(), 1);
             assert_eq!(o1.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(o1.events[0].is_heaven);
 
-            // Hold 2: hit head at 2500, hold to 2915 (~76.7ms before eff_tick 2991.67), lift -> JUS at timeout!
+            // Hold 2: release at 2915ms (2991.67 - 2915 = 76.67ms -> JUS) -> settles IMMEDIATELY at 3000ms!
             sess.step(2500.0, mask, 0, 0);
             sess.step(2915.0, mask, 0, 0);
-            assert!(sess.step(3000.0, 0, 0, 0).events.is_empty());
-            let o2 = sess.step(3150.0, 0, 0, 0);
+            sess.step(2920.0, 0, 0, 0);
+            let o2 = sess.step(3000.0, 0, 0, 0);
             assert_eq!(o2.events.len(), 1);
             assert_eq!(o2.events[0].grade, JudgeGrade::Justice);
 
-            // Hold 3: hit head at 3500, hold to 3865 (~126.7ms before eff_tick 3991.67), lift -> ATK at timeout!
+            // Hold 3: release at 3865ms (3991.67 - 3865 = 126.67ms -> ATK) -> settles IMMEDIATELY at 4000ms!
             sess.step(3500.0, mask, 0, 0);
             sess.step(3865.0, mask, 0, 0);
-            let o3 = sess.step(4150.0, 0, 0, 0);
+            sess.step(3870.0, 0, 0, 0);
+            let o3 = sess.step(4000.0, 0, 0, 0);
             assert_eq!(o3.events.len(), 1);
             assert_eq!(o3.events[0].grade, JudgeGrade::Attack);
 
-            // Hold 4: hit head at 4500, hold to 4800 (~191.7ms before eff_tick 4991.67), lift -> MIS at timeout!
+            // Hold 4: release at 4800ms (4991.67 - 4800 = 191.67ms -> MIS) -> settles IMMEDIATELY at 5000ms!
             sess.step(4500.0, mask, 0, 0);
             sess.step(4800.0, mask, 0, 0);
-            let o4 = sess.step(5150.0, 0, 0, 0);
+            sess.step(4805.0, 0, 0, 0);
+            let o4 = sess.step(5000.0, 0, 0, 0);
             assert_eq!(o4.events.len(), 1);
             assert_eq!(o4.events[0].grade, JudgeGrade::Miss);
 
@@ -1053,7 +1307,8 @@ mod tests {
             assert_eq!(res.late_count, 0);
         }
 
-        // Ground Hold late re-catch (+75ms -> JUS, +125ms -> ATK) & AirHold [AIRHOLD] (200/400/600ms)
+        // Peak release span (`maxReleaseSpan`) penalty (no re-catch whitewashing, no late rescue)
+        // + AirHold double `-0.5F` asymmetry & [AIRHOLD] 200/400/600ms thresholds!
         {
             let notes = vec![
                 make_note(1, NoteKind::Hold, 1000.0, 2000.0, 0, 4, vec![1000.0, 1500.0, 2000.0], vec![]),
@@ -1062,27 +1317,38 @@ mod tests {
             let mut sess = JudgeSession::new(make_chart(13.0, 5500.0, notes), JudgeConfig::default()).unwrap();
             let mask = lane_mask32(0.0, 4.0, 0);
 
-            // Miss Hold head (1000ms) -> timeout at 1110ms
-            let m = sess.step(1110.0, 0, 0, 0);
-            assert_eq!(m.events[0].grade, JudgeGrade::Miss);
-            // Late re-catch tick 1 (1500, eff=1491.67) at 1565 (+73.3ms -> JUS)
-            let rc1 = sess.step(1565.0, mask, 0, 0);
-            assert_eq!(rc1.events.len(), 1);
-            assert_eq!(rc1.events[0].grade, JudgeGrade::Justice);
-            // Lift and late re-catch tick 2 (2000, eff=1991.67) at 2115 (+123.3ms -> ATK)
-            sess.step(1700.0, 0, 0, 0);
-            let rc2 = sess.step(2115.0, mask, 0, 0);
-            assert_eq!(rc2.events.len(), 1);
-            assert_eq!(rc2.events[0].grade, JudgeGrade::Attack);
+            // Hold 1: hit head at 1000ms; release at 1150ms -> 1270ms (120ms peak gap -> ATK), re-catch at 1275ms and hold through 1500ms!
+            sess.step(1000.0, mask, 0, 0);
+            sess.step(1150.0, mask, 0, 0);
+            sess.step(1155.0, 0, 0, 0); // release here!
+            sess.step(1265.0, 0, 0, 0);
+            let relit = sess.step(1275.0, mask, 0, 0);
+            assert!(relit.lit_sustain_note_ids.contains(&1), "re-catch must visually re-light ribbon immediately");
+            // At 1500ms: peak release span 120ms (100..150ms) STILL grades Attack (no whitewashing!), then resets!
+            let t1 = sess.step(1500.0, mask, 0, 0);
+            assert_eq!(t1.events.len(), 1);
+            assert_eq!(t1.events[0].grade, JudgeGrade::Attack);
+            // Continuous hold from 1500ms..2000ms after reset -> JHV!
+            let t2 = sess.step(2000.0, mask, 0, 0);
+            assert_eq!(t2.events.len(), 1);
+            assert_eq!(t2.events[0].grade, JudgeGrade::JusticeCritical);
+            assert!(t2.events[0].is_heaven);
 
-            // AirHold tick 1 (3500, eff=3491.67): hand held at 3200 (~291.7ms before -> JUS at timeout 4100)
-            sess.step(3200.0, 0, 0b00_1111, 0);
-            let ah1 = sess.step(4100.0, 0, 0, 0);
-            assert_eq!(ah1.events.len(), 1);
+            // AirHold 2: wave at 3000ms -> hits AirUp head (JHV) and arms AirHold; release at 3220ms
+            // (3491.67 - 3220 = 271.67ms, 200 < 271.67 <= 400ms -> JUS) -> settles early at 3492ms (-0.5F air shift)!
+            let ah_head = sess.step(3000.0, 0, 0b00_0011, 1);
+            assert_eq!(ah_head.events.len(), 1);
+            assert_eq!(ah_head.events[0].note_id, 2);
+            assert!(ah_head.events[0].is_heaven);
+            sess.step(3220.0, 0, 0b00_0011, 0);
+            sess.step(3225.0, 0, 0, 0); // release hand at 3225ms -> gap ~267ms (200..400ms -> JUS)
+            let ah1 = sess.step(3493.0, 0, 0, 0);
+            assert_eq!(ah1.events.len(), 1, "AirHold mid tick settles at tick_ms - 0.5F (3491.67ms)");
             assert_eq!(ah1.events[0].grade, JudgeGrade::Justice);
 
-            // AirHold tick 2 (4500, eff=4491.67): late re-catch at 4950 (+458.3ms -> ATK)
-            let ah2 = sess.step(4950.0, 0, 0b00_1111, 0);
+            // Re-enter zone at 3800ms: continuous release from 3220ms..3800ms (~580ms in 400..600ms -> ATK)!
+            sess.step(3800.0, 0, 0b00_0011, 0);
+            let ah2 = sess.step(4495.0, 0, 0b00_0011, 0);
             assert_eq!(ah2.events.len(), 1);
             assert_eq!(ah2.events[0].grade, JudgeGrade::Attack);
 
@@ -1149,23 +1415,34 @@ mod tests {
     fn p0_8_air_crush_symmetric_window_and_decorative_zero_units() {
         let mut deco_ald = make_note(1, NoteKind::AirCrush, 500.0, 1500.0, 0, 4, vec![], vec![]);
         deco_ald.raw_opcode = "ALD".to_string();
-        let playable_ald = make_note(2, NoteKind::AirCrush, 2000.0, 3000.0, 0, 4, vec![2000.0, 3000.0], vec![]);
-        let mut sess = JudgeSession::new(make_chart(13.0, 3500.0, vec![deco_ald, playable_ald]), JudgeConfig::default()).unwrap();
-        // Decorative ALD = 0 units; playable ALD = 2 units.
+        let mut aso = make_note(2, NoteKind::AirCrush, 1500.0, 1800.0, 0, 4, vec![1600.0], vec![]);
+        aso.raw_opcode = "ASO".to_string();
+        aso.is_air_solid = true;
+        let playable_ald = make_note(3, NoteKind::AirCrush, 2000.0, 3000.0, 0, 4, vec![2000.0, 3000.0], vec![]);
+        let mut sess = JudgeSession::new(
+            make_chart(13.0, 3500.0, vec![deco_ald, aso, playable_ald]),
+            JudgeConfig::default(),
+        )
+        .unwrap();
+        // Decorative ALD = 0 units; ASO (AirSolid) = 0 units; playable ALD = 2 units.
         assert_eq!(sess.total_notes(), 2);
 
-        // Early catch at -240ms (inside [-266.667, +266.667]!) -> JCR!
-        let o1 = sess.step(1760.0, 0, 0b00_0100, 0);
-        assert_eq!(o1.events.len(), 1);
-        assert_eq!(o1.events[0].grade, JudgeGrade::JusticeCritical);
-        assert!(!o1.events[0].is_fast && !o1.events[0].is_late);
+        // Tick 1 (2000ms): Stationary raised hand (`sumAbs == 0`) MUST MISS past +16F (+266.67ms)!
+        sess.step(1700.0, 0, 0b00_0100, 0);
+        assert!(sess.step(2000.0, 0, 0b00_0100, 0).events.is_empty());
+        let o1_miss = sess.step(2280.0, 0, 0b00_0100, 0);
+        assert_eq!(o1_miss.events.len(), 1);
+        assert_eq!(o1_miss.events[0].grade, JudgeGrade::Miss);
 
-        // Late catch at +240ms -> JCR!
-        sess.step(2500.0, 0, 0, 0);
-        let o2 = sess.step(3240.0, 0, 0b00_0100, 0);
+        // Tick 2 (3000ms): Early wave at -200ms (`2800ms`, `sumAbs >= 25`) latches but DEFERS until dt >= 0!
+        sess.step(2750.0, 0, 0, 0);
+        let early = sess.step(2800.0, 0, 0b00_0011, 1);
+        assert!(early.events.is_empty(), "ALD must defer early wave commit until dt >= 0");
+        let o2 = sess.step(3000.0, 0, 0b00_0011, 0);
         assert_eq!(o2.events.len(), 1);
         assert_eq!(o2.events[0].grade, JudgeGrade::JusticeCritical);
-        assert_eq!(sess.result().score, 1_010_000);
+        assert!(o2.events[0].is_heaven);
+        assert!(!o2.events[0].is_fast && !o2.events[0].is_late);
     }
 
     #[test]
@@ -1256,25 +1533,26 @@ mod tests {
             assert_eq!(o_hold.events[0].grade, JudgeGrade::JusticeCritical);
         }
 
-        // 4. Authentic `[SLIDE.01..03]` (`+0.9` / `±0.45`) vs `[SLIDE.04..16]` (`+0.0` exact) body width:
+        // 4. Authentic `SlidePreCalc` (`0x00b3e1a0`): strict AABB culling means STRAIGHT 1..3-lane
+        //    slides NEVER widen to neighbor lanes, and ticks settle IMMEDIATELY at `tick_ms` (zero late rescue).
         {
             let notes = vec![
                 make_note(1, NoteKind::Slide, 1000.0, 1500.0, 4, 2, vec![1000.0, 1500.0], vec![]),
                 make_note(2, NoteKind::Slide, 2000.0, 2500.0, 4, 4, vec![2000.0, 2500.0], vec![]),
             ];
             let mut sess = JudgeSession::new(make_chart(14.0, 3000.0, notes), JudgeConfig::default()).unwrap();
-            // Slide 1 (width=2 <= 3): head requires exact lane 4..5, body tick at 1500ms accepts lane 3 (`4 - 0.45 = 3.55`)!
+            // Slide 1 (straight width=2 on lane 4..6): moving off to neighbor lane 3 at 1100ms MUST MISS at 1500ms!
             assert_eq!(sess.step(1000.0, 1u32 << (4 * 2), 0, 0).events[0].grade, JudgeGrade::JusticeCritical);
+            sess.step(1100.0, 1u32 << (3 * 2), 0, 0);
             let s1_tick = sess.step(1500.0, 1u32 << (3 * 2), 0, 0);
             assert_eq!(s1_tick.events.len(), 1);
-            assert_eq!(s1_tick.events[0].grade, JudgeGrade::JusticeCritical);
+            assert_eq!(s1_tick.events[0].grade, JudgeGrade::Miss, "straight width=2 slide must NEVER widen to lane 3");
 
             sess.step(1700.0, 0, 0, 0);
-            // Slide 2 (width=4 >= 4): head on lane 4..7, body tick at 2500ms MUST NOT accept neighbor lane 3!
+            // Slide 2 (straight width=4 on lane 4..8): neighbor lane 3 MUST MISS immediately at 2500ms!
             assert_eq!(sess.step(2000.0, 1u32 << (4 * 2), 0, 0).events[0].grade, JudgeGrade::JusticeCritical);
             sess.step(2200.0, 1u32 << (3 * 2), 0, 0);
-            assert!(sess.step(2500.0, 1u32 << (3 * 2), 0, 0).events.is_empty());
-            let s2_miss = sess.step(2700.0, 1u32 << (3 * 2), 0, 0);
+            let s2_miss = sess.step(2500.0, 1u32 << (3 * 2), 0, 0);
             assert_eq!(s2_miss.events.len(), 1);
             assert_eq!(s2_miss.events[0].grade, JudgeGrade::Miss);
         }
@@ -1346,5 +1624,392 @@ mod tests {
             assert!(o.events[0].is_late && !o.events[0].is_fast);
             assert_eq!(sess.result().late_count, 1);
         }
+    }
+
+    #[test]
+    fn wave0_full_351_field_judge_timing_manager_and_dead_offset_judge() {
+        let ini_path = Path::new("E:/Game/mate/bin/JudgeTiming.ini");
+        assert!(ini_path.exists(), "real JudgeTiming.ini must exist");
+        let raw = std::fs::read_to_string(ini_path).expect("read JudgeTiming.ini");
+
+        let detailed = parse_judge_timing_ini_detailed(&raw).expect("parse detailed");
+        assert_eq!(detailed.section_count(), 51, "52 raw headers merge into 51 unique sections (dual [MINE])");
+        assert_eq!(detailed.total_field_count(), 351, "stock JudgeTiming.ini has exactly 351 fields");
+
+        let mgr = JudgeTimingManager::from_ini_str(&raw).expect("JudgeTimingManager::from_ini_str");
+        let t = mgr.timing();
+        assert_eq!(t, &NativeJudgeTiming::default(), "parsed real INI must equal NativeJudgeTiming::default()");
+
+        // Verify key authentic values
+        assert_eq!(t.tap_easy.fast_atk, -6.0);
+        assert_eq!(t.tap_hard.fast_atk, -5.0);
+        assert_eq!(t.ext_easy.fast_jhv, -6.0);
+        assert_eq!(t.ext_easy.fast_fix, -2.0);
+        assert!(!t.ext_easy.minimalize);
+        assert_eq!(t.ext_hard.fast_jhv, -5.0);
+        assert_eq!(t.ext_hard.fast_fix, -2.0);
+        assert!(t.flick_tap.cut && t.flick_tap.minimalize);
+        assert_eq!(t.flick_tap.fast_mis, -5.0);
+        assert_eq!(t.flick_slash.fast_mis, -10.0);
+        assert!(!t.mine_tap.cut && !t.mine_tap.minimalize);
+        assert!((t.mine.offset - 0.00001).abs() < 1e-9);
+        assert_eq!(t.mine.in_frame, -2.1);
+        assert_eq!(t.mine.out_frame, 1.0);
+        assert_eq!(t.mine.ng_frame, 2.1);
+        assert_eq!(t.slide_for_width(1).width, 1.9);
+        assert_eq!(t.slide_for_width(3).width, 3.9);
+        assert_eq!(t.slide_for_width(4).width, 4.0);
+        assert_eq!(t.flick_for_width(1).width_move, 0.5);
+        assert_eq!(t.flick_for_width(2).width_move, 0.625);
+        assert_eq!(t.flick_for_width(3).width_move, 0.7);
+        assert_eq!(t.flick_for_width(4).width_move, 1.0);
+        assert_eq!(t.flick_for_width(8).width_move, 1.5);
+        assert_eq!(t.flick_for_width(15).width, 17);
+        assert_eq!(t.flick_for_width(16).width, 16);
+        assert_eq!(t.air.dis_log, 15);
+        assert_eq!(t.air.dis_limit, 14);
+        assert_eq!(t.air_hold.keep_jhv, 12.0);
+        assert_eq!(t.air_hold.height_down, 75);
+        assert_eq!(t.air_hold.height_up, 205);
+        assert_eq!(t.air_category(2).fast_jcr, 0.0, "AIR.TAPUP.FAST_JCR must be 0.0F");
+        assert_eq!(t.air_category(2).log, 6, "AIR.TAPUP.LOG must be 6 frames");
+        assert_eq!(t.offset.answer, -1.0);
+        assert_eq!(t.offset.autoplay, -0.5);
+
+        // Verify dead field [OFFSET].JUDGE is NEVER read/applied
+        let poison = "[OFFSET]\nJUDGE = 99.0\nANSWER = -1.5\n[TAP.HARD]\nFAST_ATK = -4.5\nLATE_ATK = 4.5\n";
+        let mut override_mgr = mgr.clone();
+        override_mgr.apply_override_ini(poison).expect("course override");
+        assert_eq!(override_mgr.timing().offset.answer, -1.5);
+        assert_eq!(override_mgr.timing().tap_hard.fast_atk, -4.5);
+        let cfg = override_mgr.to_judge_config(3, false);
+        assert_eq!(cfg.judge_offset_ms, 0.0, "[OFFSET].JUDGE must never populate judge_offset_ms");
+        assert_eq!(cfg.judge_timing_offset_ms, 0.0, "[OFFSET].JUDGE must never populate judge_timing_offset_ms");
+        assert!(cfg.is_120hz, "JudgeConfig must default to is_120hz = true");
+
+        // Verify legacy JudgeConfig JSON deserialization sets is_120hz = true
+        let minimal_default = JudgeConfig::default();
+        assert!(minimal_default.is_120hz);
+    }
+
+    #[test]
+    fn wave2_p0_01_hard_vs_easy_and_custom_override() {
+        // diff >= 2 (EXP/MAS/ULT/WE) -> HARD (±5F = ±83.33ms); diff < 2 or is_custom -> EASY (±6F = ±100ms).
+        for (diff_idx, is_custom, expect_hard) in [
+            (0u8, false, false),
+            (1, false, false),
+            (2, false, true),
+            (3, false, true),
+            (4, false, true),
+            (5, false, true),
+            (3, true, false),
+            (4, true, false),
+        ] {
+            let notes = vec![
+                make_note(1, NoteKind::Tap, 1000.0, 1000.0, 0, 4, vec![], vec![]),
+                make_note(2, NoteKind::ExTap, 2000.0, 2000.0, 4, 4, vec![], vec![]),
+            ];
+            let mut cfg = JudgeConfig::default();
+            cfg.diff_idx = diff_idx;
+            cfg.is_custom = is_custom;
+            assert_eq!(cfg.uses_hard_profile(), expect_hard);
+            let mut sess = JudgeSession::new(make_chart(14.0, 2500.0, notes), cfg).unwrap();
+
+            // At -90ms (-5.4F): HARD ignores, EASY triggers FAST ATTACK on Tap!
+            let t_early = sess.step(910.0, lane_mask32(0.0, 4.0, 0), 0, 0);
+            if expect_hard {
+                assert!(t_early.events.is_empty(), "HARD diff={diff_idx} must ignore -90ms Tap");
+            } else {
+                assert_eq!(t_early.events.len(), 1, "EASY diff={diff_idx} custom={is_custom} must hit -90ms Tap");
+                assert_eq!(t_early.events[0].grade, JudgeGrade::Attack);
+                assert!(t_early.events[0].is_fast);
+            }
+            sess.step(1200.0, 0, 0, 0);
+
+            // At -90ms on ExTap: HARD ignores, EASY awards JHV!
+            let e_early = sess.step(1910.0, lane_mask32(4.0, 4.0, 0), 0, 0);
+            if expect_hard {
+                assert!(e_early.events.is_empty(), "HARD diff={diff_idx} must ignore -90ms ExTap");
+            } else {
+                assert_eq!(e_early.events.len(), 1);
+                assert!(e_early.events[0].is_heaven);
+            }
+        }
+    }
+
+    #[test]
+    fn wave2_variable_framerate_catchup_and_048f_jitter_edge_alignment() {
+        // 1. Large catch-up `step(0) -> step(500, mask)`: intermediate 0.5F substeps hold prev_mask=0,
+        //    rising edge lands strictly on terminal substep `500.0ms` (`delta_ms == 0.0`).
+        {
+            let notes = vec![
+                make_note(1, NoteKind::Tap, 350.0, 350.0, 0, 4, vec![], vec![]),
+                make_note(2, NoteKind::Tap, 500.0, 500.0, 0, 4, vec![], vec![]),
+            ];
+            let mut sess = JudgeSession::new(make_chart(13.0, 700.0, notes), JudgeConfig::default()).unwrap();
+            assert!(sess.step(0.0, 0, 0, 0).events.is_empty());
+            let out = sess.step(500.0, lane_mask32(0.0, 4.0, 0), 0, 0);
+            assert_eq!(out.events.len(), 2);
+            // Note 1 timed out during catch-up (MISS), Note 2 hit at exact 500.0ms (JHV, delta_ms == 0.0)!
+            assert_eq!(out.events[0].note_id, 1);
+            assert_eq!(out.events[0].grade, JudgeGrade::Miss);
+            assert_eq!(out.events[1].note_id, 2);
+            assert!(out.events[1].is_heaven);
+            assert!(out.events[1].delta_ms.abs() < 1e-6);
+        }
+
+        // 2. Micro-jitter `0.48F` (`8.0ms` step < `0.5F = 8.333ms`): advances directly in 1 substep per call,
+        //    never dropping or deferring a rising edge!
+        {
+            let notes = vec![make_note(1, NoteKind::Tap, 1000.0, 1000.0, 4, 2, vec![], vec![])];
+            let mut sess = JudgeSession::new(make_chart(13.0, 1200.0, notes), JudgeConfig::default()).unwrap();
+            let mut t = 960.0;
+            while t < 999.0 {
+                assert!(sess.step(t, 0, 0, 0).events.is_empty());
+                t += 8.0; // 0.48F micro-jitter
+            }
+            // Final step at 1000.0ms (delta = 0.0ms, ΔF = 0.48F <= 0.75F)
+            let out = sess.step(1000.0, lane_mask32(4.0, 2.0, 0), 0, 0);
+            assert_eq!(out.events.len(), 1);
+            assert!(out.events[0].is_heaven);
+            assert!(out.events[0].delta_ms.abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn wave2_is_120hz_physical_duration_parity_log_and_dis_log() {
+        // Compare 120Hz (`LOG=12, DIS_LOG=30, DIS_LIMIT=29`) vs 60Hz (`LOG=6, DIS_LOG=15, DIS_LIMIT=14`):
+        // Both must yield identical physical duration (~100ms LOG window, ~250ms stuck-beam auto-disable)!
+        for is_120hz in [true, false] {
+            let mut cfg = JudgeConfig::default();
+            cfg.is_120hz = is_120hz;
+            let step_ms = if is_120hz { 1000.0 / 120.0 } else { 1000.0 / 60.0 };
+            let notes = vec![make_note(1, NoteKind::AirUp, 2000.0, 2000.0, 0, 16, vec![], vec![])];
+            let mut sess = JudgeSession::new(make_chart(13.0, 2500.0, notes), cfg).unwrap();
+
+            // Wave at t = 1925ms (-4.5F = -75ms, strictly inside 100ms LOG window in both 60Hz & 120Hz):
+            // 0b00_0001 (h=75) -> 0b00_0110 (h=120, delta=+45 >= 25).
+            // Because LOG == 100ms in BOTH 60Hz (6 frames) and 120Hz (12 frames), `air_trig` stays
+            // active across t = 2000ms so early wave upgrades to JHV at dt >= 0!
+            sess.step(1925.0 - step_ms, 0, 0b00_0001, 0);
+            sess.step(1925.0, 0, 0b00_0110, 0);
+            let mut t = 1925.0 + step_ms;
+            let mut hit_ev = None;
+            while t <= 2015.0 {
+                let out = sess.step(t, 0, 0b00_0110, 0);
+                if let Some(ev) = out.events.into_iter().next() {
+                    hit_ev = Some(ev);
+                    break;
+                }
+                t += step_ms;
+            }
+            let ev = hit_ev.expect("AirUp must commit via 100ms LOG upgrade");
+            assert!(ev.is_heaven, "is_120hz={is_120hz} must upgrade -75ms early wave to JHV via 100ms LOG");
+        }
+
+        // Physical duration of stuck-beam auto-disable (`DIS_LOG/DIS_LIMIT`) in `AirInputState`:
+        let timing = NativeJudgeTiming::default();
+        let st120 = crate::air_engine::AirInputState::new(&timing, true);
+        let st60 = crate::air_engine::AirInputState::new(&timing, false);
+        assert_eq!((st120.dis_log, st120.dis_limit, st120.mode_logs[2]), (30, 29, 12));
+        assert_eq!((st60.dis_log, st60.dis_limit, st60.mode_logs[2]), (15, 14, 6));
+    }
+
+    #[test]
+    fn wave2_p0_02_extap_cut_fix_2f_and_stationary_reject() {
+        // Tap at 500ms + ExTap at 550ms on overlapping lane 4..6 (gap=50ms=3F, half=1.5F < FIX=2.0F):
+        // ExTap lane 4..6 MUST clip to `FAST_FIX = -2.0F (-33.33ms)`!
+        // Stationary pre-hold on ExTap MUST MISS!
+        let notes = vec![
+            make_note(1, NoteKind::Tap, 500.0, 500.0, 4, 2, vec![], vec![]),
+            make_note(2, NoteKind::ExTap, 550.0, 550.0, 4, 4, vec![], vec![]),
+            make_note(3, NoteKind::ExTap, 1000.0, 1000.0, 8, 2, vec![], vec![]),
+        ];
+        let mut sess = JudgeSession::new(make_chart(14.0, 1500.0, notes), JudgeConfig::default()).unwrap();
+        assert_eq!(sess.step(500.0, 1u32 << (4 * 2), 0, 0).events[0].note_id, 1);
+        sess.step(505.0, 0, 0, 0);
+        // -40ms (`510ms`) on overlapped lane 4 is OUTSIDE `FAST_FIX = -33.33ms` -> clipped!
+        assert!(sess.step(510.0, 1u32 << (4 * 2), 0, 0).events.is_empty());
+        sess.step(515.0, 0, 0, 0);
+        // -30ms (`520ms`) on overlapped lane 4 is INSIDE `FAST_FIX = -33.33ms` -> JHV!
+        let o2 = sess.step(520.0, 1u32 << (4 * 2), 0, 0);
+        assert_eq!(o2.events.len(), 1);
+        assert_eq!(o2.events[0].note_id, 2);
+        assert!(o2.events[0].is_heaven);
+
+        // ExTap 3 stationary pre-hold -> MISS!
+        sess.step(850.0, lane_mask32(8.0, 2.0, 0), 0, 0);
+        assert!(sess.step(1000.0, lane_mask32(8.0, 2.0, 0), 0, 0).events.is_empty());
+        let o3 = sess.step(1110.0, lane_mask32(8.0, 2.0, 0), 0, 0);
+        assert_eq!(o3.events.len(), 1);
+        assert_eq!(o3.events[0].note_id, 3);
+        assert_eq!(o3.events[0].grade, JudgeGrade::Miss);
+    }
+
+    #[test]
+    fn wave2_p0_04_flick_3stream_centroid_and_narrow_width_move() {
+        // 1. 3-stream centroid (`row0||row1`, `row0`, `row1`):
+        //    Upper row (`row 0`) holds stationary on lane 4..7 while lower row (`row 1`) slashes lane 4 -> lane 5
+        //    on a width-4 Flick (`WIDTH_MOVE = 1.0`). Combined stream moves < 1.0 (from 5.5 to 5.5),
+        //    yet independent `row 1` stream moves 1.0 lane -> completes Flick Stage 2 JHV!
+        {
+            let notes = vec![make_note(1, NoteKind::Flick, 1000.0, 1000.0, 4, 4, vec![], vec![])];
+            let mut sess = JudgeSession::new(make_chart(14.0, 1500.0, notes), JudgeConfig::default()).unwrap();
+            let row0_hold = (1u32 << (4 * 2)) | (1u32 << (5 * 2)) | (1u32 << (6 * 2)) | (1u32 << (7 * 2));
+            sess.step(900.0, row0_hold, 0, 0);
+            // Tap lower row lane 4 at 1000ms -> Stage 1
+            let s1 = sess.step(1000.0, row0_hold | (1u32 << (4 * 2 + 1)), 0, 0);
+            assert_eq!(s1.events.len(), 1);
+            assert_eq!(s1.events[0].sfx_stage, 1);
+            // Slash lower row lane 4 -> lane 5 at 1010ms (row 0 still holds all 4 lanes -> combined centroid unchanged!)
+            let s2 = sess.step(1010.0, row0_hold | (1u32 << (5 * 2 + 1)), 0, 0);
+            assert_eq!(s2.events.len(), 1);
+            assert_eq!(s2.events[0].sfx_stage, 2);
+            assert!(s2.events[0].is_heaven, "independent row1 centroid stream must trigger Flick despite stationary row0 hold");
+        }
+
+        // 2. Narrow width-1 Flick (`[FLICK.01].WIDTH_MOVE = 0.5`):
+        //    Touch lane 4 (centroid 4.5) -> expand to lanes 4+5 (centroid 5.0, disp = 0.5 >= 0.5) -> immediate Stage 2 JHV!
+        {
+            let notes = vec![make_note(1, NoteKind::Flick, 1000.0, 1000.0, 4, 1, vec![], vec![])];
+            let mut sess = JudgeSession::new(make_chart(14.0, 1500.0, notes), JudgeConfig::default()).unwrap();
+            assert_eq!(sess.step(1000.0, 1u32 << (4 * 2), 0, 0).events[0].sfx_stage, 1);
+            let s2 = sess.step(1010.0, (1u32 << (4 * 2)) | (1u32 << (5 * 2)), 0, 0);
+            assert_eq!(s2.events.len(), 1);
+            assert_eq!(s2.events[0].sfx_stage, 2);
+            assert!(s2.events[0].is_heaven);
+        }
+    }
+
+    #[test]
+    fn wave2_p0_09_slide_area_3f_trig_9f_anti_prehold_and_keep_handover() {
+        // 1. Pre-holding Slide lane > 9F (>150ms) early without release is defeated by TRIG ±9F clearing `can_keep_cell`!
+        {
+            let notes = vec![make_note(1, NoteKind::Slide, 1000.0, 1500.0, 4, 2, vec![1000.0, 1500.0], vec![])];
+            let mut sess = JudgeSession::new(make_chart(14.0, 1800.0, notes), JudgeConfig::default()).unwrap();
+            let m = 1u32 << (4 * 2);
+            // Hold continuously from 700ms (-18F, far outside TRIG -9F = 850ms!) straight through 1500ms:
+            sess.step(700.0, m, 0, 0);
+            sess.step(800.0, m, 0, 0);
+            sess.step(1150.0, m, 0, 0); // head misses at +100ms
+            let tail = sess.step(1500.0, m, 0, 0);
+            assert_eq!(tail.events.len(), 1);
+            assert_eq!(tail.events[0].grade, JudgeGrade::Miss, "stationary pre-hold outside TRIG -9F must NOT satisfy Slide body");
+        }
+
+        // 2. Seamless `keep_claimed32` handover from preceding Hold (500..1000ms) into Slide (1000..1500ms)
+        //    on the same cell keeps Slide body JHV without lifting!
+        {
+            let notes = vec![
+                make_note(1, NoteKind::Hold, 500.0, 1000.0, 4, 2, vec![500.0, 1000.0], vec![]),
+                make_note(2, NoteKind::Slide, 1000.0, 1500.0, 4, 2, vec![1000.0, 1500.0], vec![]),
+            ];
+            let mut sess = JudgeSession::new(make_chart(14.0, 1800.0, notes), JudgeConfig::default()).unwrap();
+            let m = 1u32 << (4 * 2);
+            sess.step(500.0, m, 0, 0);
+            sess.step(1000.0, m, 0, 0);
+            let tail = sess.step(1500.0, m, 0, 0);
+            assert!(
+                tail.events.iter().any(|e| e.note_id == 2 && e.is_heaven),
+                "keep_claimed32 handover from Hold into Slide must allow continuous hold JHV"
+            );
+        }
+
+        // 3. `AREA ±3F` (`±50ms`): on a moving Slide, touching destination lane 30ms before exact geometric crossing
+        //    still counts as held (`state == 5`)!
+        {
+            let path = vec![
+                PathControlPoint { abs_tick: 0, time_ms: 1000.0, lane: 2.0, width: 2.0, is_curve: false, height: 0.0, hi_speed_group: 0, scroll_speed: 1.0 },
+                PathControlPoint { abs_tick: 384, time_ms: 1500.0, lane: 6.0, width: 2.0, is_curve: false, height: 0.0, hi_speed_group: 0, scroll_speed: 1.0 },
+            ];
+            let notes = vec![make_note(1, NoteKind::Slide, 1000.0, 1500.0, 2, 2, vec![1000.0, 1500.0], path)];
+            let pre = crate::keep_slide::SlidePreCalc::build(&notes[0], &NativeJudgeTiming::default(), 0.0);
+            // At t=1470ms (30ms = 1.8F before end, within AREA -3F), lane 7 is already state==5!
+            let states = pre.eval_lane_states(1470.0 * 0.06);
+            assert_eq!(states[7], 5);
+        }
+    }
+
+    #[test]
+    fn wave2_p0_11_air_ir_overtop_215_break_and_armed_gate() {
+        // 1. Over-top 215 break: hand rises into upper beam `0b10_0000` (h=205) then clears all beams `0b00_0000`
+        //    -> prev_h >= 140 => handHeight = 215 > 205 => disconnects AirHold (`is_lit == false` -> MISS)!
+        {
+            let notes = vec![make_note(1, NoteKind::AirHold, 1000.0, 2500.0, 0, 16, vec![2000.0], vec![])];
+            let mut sess = JudgeSession::new(make_chart(14.0, 2800.0, notes), JudgeConfig::default()).unwrap();
+            // Wave up into zone: 0b00_0001(75) -> 0b00_0110(120) -> 0b01_1000(160) -> 0b10_0000(205)
+            sess.step(980.0, 0, 0b00_0001, 0);
+            sess.step(990.0, 0, 0b00_0110, 0);
+            let h = sess.step(1000.0, 0, 0b01_1000, 0);
+            assert!(h.events.iter().any(|e| e.note_id == 1 && e.is_heaven), "head hits JHV");
+            let lit_in = sess.step(1100.0, 0, 0b10_0000, 0);
+            assert!(lit_in.lit_sustain_note_ids.contains(&1), "h=205 must keep AirHold lit");
+            // Push above top beam -> 0b00_0000 while prev_h=205 >= 140 -> handHeight jumps to 215 > 205!
+            sess.step(1110.0, 0, 0b00_0000, 0);
+            // Hold above top beam past 600ms (36F) -> AirHold tick at 2000ms MUST MISS!
+            let miss = sess.step(2000.0, 0, 0b00_0000, 0);
+            assert!(miss.events.iter().any(|e| e.note_id == 1 && e.grade == JudgeGrade::Miss));
+        }
+
+        // 2. `armed` anti-idle-block gate: hand sits motionless at `0b00_0011` (h=95) from t=0 with zero motion
+        //    -> `armed` stays false (never exited zone and never triggered mode 6) -> AirHold body MUST MISS!
+        {
+            let notes = vec![make_note(1, NoteKind::AirHold, 2000.0, 3500.0, 0, 16, vec![3000.0], vec![])];
+            let mut sess = JudgeSession::new(make_chart(14.0, 3800.0, notes), JudgeConfig::default()).unwrap();
+            // Step into zone at t=0 (far before AirHold spawns) and stay completely motionless.
+            sess.step(0.0, 0, 0b00_0011, 0);
+            sess.step(1000.0, 0, 0b00_0011, 0);
+            sess.step(2500.0, 0, 0b00_0011, 0);
+            let tick = sess.step(3000.0, 0, 0b00_0011, 0);
+            assert!(
+                tick.events.iter().any(|e| e.note_id == 1 && e.grade == JudgeGrade::Miss),
+                "unarmed motionless hand sitting in zone must NOT satisfy AirHold"
+            );
+        }
+    }
+
+    #[test]
+    fn wave2_p1_01_dual_aperture_hud_vs_cat0_result_fast_late() {
+        // Tap (+25ms outer JCR -> Cat 0 LATE), Tap (-50ms JUS -> Cat 0 FAST),
+        // Flick (-60ms tap + +120ms slash -> Cat 4 HUD FAST JUS, EXCLUDED from Result!),
+        // AirUp (+180ms -> Cat 3 HUD LATE JUS, EXCLUDED from Result!).
+        let notes = vec![
+            make_note(1, NoteKind::Tap, 1000.0, 1000.0, 0, 4, vec![], vec![]),
+            make_note(2, NoteKind::Tap, 2000.0, 2000.0, 4, 4, vec![], vec![]),
+            make_note(3, NoteKind::Flick, 3000.0, 3000.0, 8, 4, vec![], vec![]),
+            make_note(4, NoteKind::AirUp, 4000.0, 4000.0, 0, 16, vec![], vec![]),
+        ];
+        let mut sess = JudgeSession::new(make_chart(14.0, 4500.0, notes), JudgeConfig::default()).unwrap();
+
+        let e1 = sess.step(1025.0, lane_mask32(0.0, 4.0, 0), 0, 0).events;
+        assert_eq!(e1[0].grade, JudgeGrade::JusticeCritical);
+        assert!(!e1[0].is_heaven && e1[0].is_late && e1[0].score_category == 0);
+        sess.step(1100.0, 0, 0, 0);
+
+        let e2 = sess.step(1950.0, lane_mask32(4.0, 4.0, 0), 0, 0).events;
+        assert_eq!(e2[0].grade, JudgeGrade::Justice);
+        assert!(e2[0].is_fast && e2[0].score_category == 0);
+        sess.step(2100.0, 0, 0, 0);
+
+        // Flick: -60ms tap (FAST JUS=2) + +120ms slash (JUS=2) => 4 -> HUD FAST JUSTICE (Cat 4)
+        sess.step(2940.0, 1u32 << (8 * 2), 0, 0);
+        let e3 = sess.step(3120.0, 1u32 << (9 * 2), 0, 0).events;
+        assert_eq!(e3[0].grade, JudgeGrade::Justice);
+        assert!(e3[0].is_fast, "HUD MUST display FAST on Flick Justice");
+        assert_eq!(e3[0].score_category, 4);
+        sess.step(3300.0, 0, 0, 0);
+
+        // AirUp (Tap parent): +180ms (+10.8F in [9F, 12F)) => HUD LATE JUSTICE (Cat 3)
+        let e4 = sess.step(4180.0, 0, 0b00_0011, 1).events;
+        assert_eq!(e4[0].grade, JudgeGrade::Justice);
+        assert!(e4[0].is_late, "HUD MUST display LATE on AirUp Justice");
+        assert_eq!(e4[0].score_category, 3);
+
+        // Result screen MUST strictly count Cat 0 ONLY (fast=1, late=1), excluding Flick & Air!
+        let res = sess.result();
+        assert_eq!(res.fast_count, 1, "Result fast_count must exclude Flick (Cat 4)");
+        assert_eq!(res.late_count, 1, "Result late_count must exclude Air (Cat 3)");
+        // cat0_judge_detail = [fast_atk, fast_jus, fast_jcr, jhv, late_jcr, late_jus, late_atk]
+        assert_eq!(res.cat0_judge_detail, [0, 1, 0, 0, 1, 0, 0]);
     }
 }

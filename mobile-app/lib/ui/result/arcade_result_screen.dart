@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
@@ -178,7 +179,7 @@ class _ArcadeResultScreenState extends State<ArcadeResultScreen>
     if (widget.bridge != null && _atlas.bridge == null) {
       _atlas.configure(bridge: widget.bridge);
     }
-    _timingAnalysis = ResultTimingAnalysis.fromResult(widget.result);
+    _timingAnalysis = _buildAuthenticTimingAnalysis(widget.result);
     _ratingDrawerOpen = widget.initiallyExpandedRatingDrawer;
 
     _entryController = AnimationController(
@@ -213,7 +214,7 @@ class _ArcadeResultScreenState extends State<ArcadeResultScreen>
       _warmResultTextures();
     }
     if (oldWidget.result != widget.result) {
-      _timingAnalysis = ResultTimingAnalysis.fromResult(widget.result);
+      _timingAnalysis = _buildAuthenticTimingAnalysis(widget.result);
       _offsetApplied = false;
       _warmResultTextures();
     }
@@ -362,6 +363,72 @@ class _ArcadeResultScreenState extends State<ArcadeResultScreen>
     return ((t - begin) / (end - begin)).clamp(0.0, 1.0);
   }
 
+  /// Resolves authentic Combo Honor Ribbon (`AJC` / `AJ` / `FC`), prioritizing
+  /// the explicit `isAllJusticeCritical` flag from native/Dart `ScoreCalc`.
+  static ArcadeComboHonorKind _resolveComboHonor(PlayResult r) {
+    if (r.isAllJusticeCritical) {
+      return ArcadeComboHonorKind.allJusticeCritical;
+    }
+    return ResultAtlasSpecs.comboHonorFor(r);
+  }
+
+  /// Builds 7-column timing analysis backed directly by authentic `Cat 0`
+  /// `cat0JudgeDetail` (`[fastAtk, fastJus, fastJcr, jhv, lateJcr, lateJus, lateAtk]`)
+  /// and strictly `Cat 0` `fastCount` / `lateCount` when available, falling back
+  /// cleanly to [ResultTimingAnalysis.fromResult] for legacy/synthetic results.
+  static ResultTimingAnalysis _buildAuthenticTimingAnalysis(PlayResult result) {
+    final detail = result.cat0JudgeDetail;
+    if (detail.length == 7) {
+      final cat0Total = detail.fold<int>(0, (a, b) => a + b);
+      if (cat0Total > 0) {
+        final cols = List<int>.unmodifiable(detail);
+        final cat0Fast = cols[0] + cols[1] + cols[2];
+        final cat0Late = cols[4] + cols[5] + cols[6];
+        final useResultFl =
+            (result.fastCount + result.lateCount) > 0 || (cat0Fast + cat0Late) == 0;
+        final fastCount = useResultFl ? result.fastCount : cat0Fast;
+        final lateCount = useResultFl ? result.lateCount : cat0Late;
+
+        final deltas = result.deltaHistoryMs;
+        double meanMs;
+        double stdDevMs;
+        if (deltas.isNotEmpty) {
+          double sum = 0.0;
+          for (final d in deltas) {
+            sum += d;
+          }
+          meanMs = sum / deltas.length;
+          double sq = 0.0;
+          for (final d in deltas) {
+            final diff = d - meanMs;
+            sq += diff * diff;
+          }
+          stdDevMs = math.sqrt(sq / deltas.length);
+        } else {
+          final weightedSum = (cols[0] * -78.0) +
+              (cols[1] * -48.0) +
+              (cols[2] * -24.0) +
+              (cols[4] * 24.0) +
+              (cols[5] * 48.0) +
+              (cols[6] * 78.0);
+          meanMs = weightedSum / cat0Total;
+          stdDevMs = (fastCount + lateCount) > 0 ? 18.5 : 4.2;
+        }
+        final suggested = (-meanMs).clamp(-50.0, 50.0);
+        return ResultTimingAnalysis(
+          sampleCount: cat0Total,
+          meanMs: meanMs,
+          stdDevMs: stdDevMs,
+          fastCount: fastCount,
+          lateCount: lateCount,
+          sevenColumnCounts: cols,
+          suggestedOffsetDeltaMs: (suggested * 10).round() / 10.0,
+        );
+      }
+    }
+    return ResultTimingAnalysis.fromResult(result);
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = widget.result;
@@ -370,7 +437,7 @@ class _ArcadeResultScreenState extends State<ArcadeResultScreen>
       clearLabel: widget.clearLabel,
       isCleared: _effectiveCleared,
     );
-    final comboHonor = ResultAtlasSpecs.comboHonorFor(r);
+    final comboHonor = _resolveComboHonor(r);
 
     return FocusableActionDetector(
       autofocus: true,
@@ -1182,25 +1249,45 @@ class _ArcadeResultScreenState extends State<ArcadeResultScreen>
                             digitHeight: 112,
                             alignment: TextAlign.left,
                             skewX: -0.05,
-                            fallbackColor: result.score >= 1009000
+                            fallbackColor: (result.isAllJusticeCritical ||
+                                    result.score >= 1009000)
                                 ? const Color(0xFFFFD000)
                                 : ArcadeXversePalette.xverseInk,
                             fallbackOutlineColor:
                                 ArcadeXversePalette.xverseNavyOutline,
-                            glowColor: result.score >= 1005000
+                            glowColor: (result.isAllJusticeCritical ||
+                                    result.score >= 1005000)
                                 ? const Color(0x88FFE100)
                                 : null,
-                            glowSigma: result.score >= 1005000 ? 6.0 : 0.0,
+                            glowSigma: (result.isAllJusticeCritical ||
+                                    result.score >= 1005000)
+                                ? 6.0
+                                : 0.0,
                           ),
                         ),
                       ),
 
-                      // Bottom row: Clear Stamp + FC/AJ/AJC Honor Ribbon
-                      ArcadeClearHonorRibbons(
-                        clearStamp: clearStamp,
-                        comboHonor: comboHonor,
-                        scoreBatchImage: scoreBatchImg,
-                        result01Image: result01Img,
+                      // Bottom row: Clear Stamp + FC/AJ/AJC Honor Ribbon + JHV/Heaven Combo
+                      Row(
+                        children: <Widget>[
+                          ArcadeClearHonorRibbons(
+                            clearStamp: clearStamp,
+                            comboHonor: comboHonor,
+                            scoreBatchImage: scoreBatchImg,
+                            result01Image: result01Img,
+                          ),
+                          if (result.justiceHeaven > 0 ||
+                              result.heavenCombo > 0) ...<Widget>[
+                            const SizedBox(width: 12),
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: _buildHeavenTelemetryStrip(result),
+                              ),
+                            ),
+                          ],
+                        ],
                       ),
                     ],
                   ),
@@ -1274,6 +1361,91 @@ class _ArcadeResultScreenState extends State<ArcadeResultScreen>
           fontSize: 15,
           fontWeight: FontWeight.w900,
           letterSpacing: 1.4,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeavenTelemetryStrip(PlayResult result) {
+    final isAjc = result.isAllJusticeCritical;
+    return Semantics(
+      label:
+          'JHV ${result.justiceHeaven} HEAVEN COMBO ${result.heavenCombo}',
+      child: ArcadeParallelogramStrip(
+        key: const Key('arcade_result_heaven_telemetry'),
+        skewOffset: 10,
+        showStripes: false,
+        gradient: isAjc
+            ? const LinearGradient(
+                colors: <Color>[
+                  Color(0xFFFFF8C5),
+                  Color(0xFFE0F7FF),
+                ],
+              )
+            : const LinearGradient(
+                colors: <Color>[
+                  Color(0xFFFFF8D6),
+                  Color(0xFFFFFFFF),
+                ],
+              ),
+        borderColor: isAjc
+            ? ArcadeXversePalette.xverseCyan
+            : ArcadeXversePalette.xverseGold,
+        borderWidth: 2.0,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (result.justiceHeaven > 0) ...<Widget>[
+              const Text(
+                'JHV',
+                style: TextStyle(
+                  color: Color(0xFFB45309),
+                  fontSize: 12,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 1.0,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '${result.justiceHeaven}',
+                key: const Key('arcade_result_jhv_count'),
+                style: const TextStyle(
+                  color: ArcadeXversePalette.xverseInk,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+            if (result.justiceHeaven > 0 && result.heavenCombo > 0)
+              Container(
+                width: 1.5,
+                height: 16,
+                margin: const EdgeInsets.symmetric(horizontal: 10),
+                color: const Color(0x660F1B33),
+              ),
+            if (result.heavenCombo > 0) ...<Widget>[
+              const Text(
+                'MAX JHV',
+                style: TextStyle(
+                  color: Color(0xFF0284C7),
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w900,
+                  letterSpacing: 0.9,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                '${result.heavenCombo}',
+                key: const Key('arcade_result_heaven_combo'),
+                style: const TextStyle(
+                  color: ArcadeXversePalette.xverseInk,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+            ],
+          ],
         ),
       ),
     );

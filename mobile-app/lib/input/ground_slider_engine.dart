@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -17,47 +18,53 @@ enum KeyboardLayoutMode {
 }
 
 /// Configuration for the 32-cell (16 lanes x 2 rows) multi-touch Ground Slider.
-/// Aligned with `specs/touch_air_controller.md` v1.0.
+///
+/// Defaults to **Arcade Zero-Hysteresis Pure Mode** aligned with `chusanApp.exe`
+/// `TouchSliderIF` (`0x00a976c0`) + `InputManager` (`0x00c521c0`):
+/// - `hysteresisMargin = 0.0`
+/// - `airLockHysteresisMargin = 0.0`
+/// - `rowHysteresisMargin = 0.0`
+/// - `releaseGraceMs = 0.0`
+/// - `enableChordFootprint = false` (no fat-finger adjacent-lane inflation)
+/// - `enableSupercoverSweep = false` (no 2D Supercover synthetic Tap rising edges)
 class GroundSliderConfig {
   const GroundSliderConfig({
-    this.hysteresisMargin = 0.15,
-    this.airLockHysteresisMargin = 0.50,
+    this.hysteresisMargin = 0.0,
+    this.airLockHysteresisMargin = 0.0,
     this.airLockDurationMs = 85.0,
-    this.rowHysteresisMargin = 0.12,
-    this.releaseGraceMs = 7.0,
-    this.sweepGraceMs = 8.0,
+    this.rowHysteresisMargin = 0.0,
+    this.releaseGraceMs = 0.0,
+    this.sweepGraceMs = 0.0,
     this.afterglowDecayPerSecond = 900.0,
     this.topEdgeSwipeClampTolerance = 2.5,
     this.chordFootprintThresholdLaneUnits = 0.62,
     this.keyboardLayout = KeyboardLayoutMode.pairedRows,
+    this.enableChordFootprint = false,
+    this.enableSupercoverSweep = false,
   });
 
-  /// Horizontal boundary hysteresis in lane units (`h_x`, default `0.15`).
-  /// Entering a new cell activates immediately (Make-Before-Break), while the
-  /// previous cell stays latched until clearing this margin.
+  /// Authentic `chusanApp.exe` zero-hysteresis binary 32-cell preset (default).
+  static const GroundSliderConfig arcadePure = GroundSliderConfig();
+
+  /// Horizontal boundary hysteresis in lane units (`h_x`, arcade default `0.0`).
   final double hysteresisMargin;
 
-  /// Temporarily widened horizontal exit hysteresis (`h_{x,airLock}`, default `0.50`)
-  /// applied while a pointer is executing an upward virtual Air flick so natural
-  /// thumb arc drift never breaks narrow ground Holds.
+  /// Optional widened horizontal exit hysteresis (`h_{x,airLock}`, arcade default `0.0`)
+  /// during upward virtual Air flicks.
   final double airLockHysteresisMargin;
 
-  /// Duration (ms) for which [airLockHysteresisMargin] stays active after an
-  /// upward vertical swipe impulse (`tau_{xLock}`, default `85ms`).
+  /// Duration (ms) for which [airLockHysteresisMargin] stays active when enabled.
   final double airLockDurationMs;
 
   /// Vertical boundary hysteresis between row 0 (upper) and row 1 (lower)
-  /// in normalized row units (`h_y`, default `0.12`).
+  /// in normalized row units (`h_y`, arcade default `0.0`).
   final double rowHysteresisMargin;
 
-  /// Micro-release grace window (`tau_grace`, <= 8.0ms recommended) to bridge
-  /// cross-hand handovers & digitizer scan gaps without blocking 300BPM jacks.
+  /// Optional release grace window (`tau_grace`, arcade default `0.0` for zero
+  /// sticky-release jack swallowing).
   final double releaseGraceMs;
 
   /// Deprecated legacy latch duration retained for config API compatibility.
-  /// Intermediate cells bridged by single-frame 2D Supercover sweep
-  /// interpolation are always emitted as a 1-frame transient pulse cleared on
-  /// the next `tick()` (per `specs/authentic_scrub_and_slider_audit.md` §5).
   final double sweepGraceMs;
 
   /// Afterglow luminance decay speed in intensity units per second (`0..255`).
@@ -69,12 +76,18 @@ class GroundSliderConfig {
   final double topEdgeSwipeClampTolerance;
 
   /// Contact ellipse major radius threshold (in lane-width units, default `0.62`)
-  /// above which fat-finger/tight-chord horizontal projection expands to cover
-  /// adjacent pressed lanes reliably.
+  /// used only when [enableChordFootprint] is explicitly `true`.
   final double chordFootprintThresholdLaneUnits;
 
   /// Desktop keyboard mapping layout.
   final KeyboardLayoutMode keyboardLayout;
+
+  /// Enables fat-finger / adjacent-chord lane expansion (`false` in arcade pure mode).
+  final bool enableChordFootprint;
+
+  /// Enables 2D Slab-Intersection Supercover intermediate sweep synthesis
+  /// (`false` in arcade pure mode: forbidden from synthesizing fake Tap edges).
+  final bool enableSupercoverSweep;
 
   GroundSliderConfig copyWith({
     double? hysteresisMargin,
@@ -87,11 +100,13 @@ class GroundSliderConfig {
     double? topEdgeSwipeClampTolerance,
     double? chordFootprintThresholdLaneUnits,
     KeyboardLayoutMode? keyboardLayout,
+    bool? enableChordFootprint,
+    bool? enableSupercoverSweep,
   }) =>
       GroundSliderConfig(
         hysteresisMargin: (hysteresisMargin ?? this.hysteresisMargin).clamp(0.0, 0.45),
         airLockHysteresisMargin:
-            (airLockHysteresisMargin ?? this.airLockHysteresisMargin).clamp(0.15, 0.75),
+            (airLockHysteresisMargin ?? this.airLockHysteresisMargin).clamp(0.0, 0.75),
         airLockDurationMs: (airLockDurationMs ?? this.airLockDurationMs).clamp(0.0, 200.0),
         rowHysteresisMargin:
             (rowHysteresisMargin ?? this.rowHysteresisMargin).clamp(0.0, 0.4),
@@ -105,7 +120,31 @@ class GroundSliderConfig {
                 this.chordFootprintThresholdLaneUnits)
             .clamp(0.35, 1.5),
         keyboardLayout: keyboardLayout ?? this.keyboardLayout,
+        enableChordFootprint: enableChordFootprint ?? this.enableChordFootprint,
+        enableSupercoverSweep: enableSupercoverSweep ?? this.enableSupercoverSweep,
       );
+}
+
+/// Consumed intra-frame 120Hz half-frame + current 32-cell slider mask pair
+/// produced by [GroundSliderEngine.consumeSubstepState].
+class SliderSubstepState {
+  const SliderSubstepState({
+    required this.midSliderMask32,
+    required this.curSliderMask32,
+    required this.hasIntraFrameTransient,
+  });
+
+  /// Half-frame substep (`nowMs - 8.333333ms`) 32-cell mask preserving fast
+  /// intra-frame tap-lift (`0->1->0`), jack release-repress (`1->0->1`), and
+  /// physically visited cross-cell snapshots.
+  final int midSliderMask32;
+
+  /// Current live 32-cell mask at `nowMs`.
+  final int curSliderMask32;
+
+  /// `true` when an intra-frame transient edge (`0->1->0` or `1->0->1`) would
+  /// otherwise be swallowed by single-sample rendering.
+  final bool hasIntraFrameTransient;
 }
 
 /// Snapshot of a single tracked touch pointer on the Ground Slider.
@@ -181,6 +220,16 @@ class GroundSliderEngine extends ChangeNotifier {
   final Float64List _cellGraceUntilMs = Float64List(cellCount);
   final Float64List _cellIntensitiesFloat = Float64List(cellCount);
   final List<int> _cellIntensitiesInt = List<int>.filled(cellCount, 0);
+
+  // Zero-GC intra-frame discrete touch snapshot history for 120Hz dual-substep
+  // capture (prevents 0->1->0 fast tap/lift or 1->0->1 jack swallowing at 60Hz).
+  static const int _maxFrameEventCap = 64;
+  final Float64List _frameEventTimesMs = Float64List(_maxFrameEventCap);
+  final Uint32List _frameEventMasks32 = Uint32List(_maxFrameEventCap);
+  int _frameEventCount = 0;
+  int _lastEmittedMask32 = 0;
+  int _intraFramePressedMask32 = 0;
+  int _intraFrameReleasedMask32 = 0;
 
   int _externalHidMask32 = 0;
   int _externalWirelessMask32 = 0;
@@ -259,9 +308,13 @@ class GroundSliderEngine extends ChangeNotifier {
     return out;
   }
 
-  /// Engages temporary widened horizontal hysteresis (`0.50` lane width for
-  /// `85ms`) on [pointerId] during an upward Air swipe (Spec Iron Rule 4).
+  /// Engages temporary widened horizontal hysteresis on [pointerId] during an
+  /// upward Air swipe (no-op in arcade zero-hysteresis pure mode).
   void notifyPointerAirLock(int pointerId, {double? timestampMs}) {
+    if (_sliderConfig.airLockHysteresisMargin <= 0.0 ||
+        _sliderConfig.airLockDurationMs <= 0.0) {
+      return;
+    }
     final track = _pointers[pointerId];
     if (track == null) return;
     final nowMs = timestampMs ?? _clockMsProvider();
@@ -366,28 +419,28 @@ class GroundSliderEngine extends ChangeNotifier {
     final newLane = _laneFromNormX(cx);
     final newRow = _rowFromNormY(cy);
 
-    // Iron Rule 4: Detect fast vertical-dominant motion and widen horizontal
-    // exit hysteresis to 0.50 lane widths so thumb arc never slips off narrow Holds.
-    final dtSec = math.max(0.001, (nowMs - track.lastMoveTimeMs) / 1000.0);
-    final rawVy = (normY - prevNormY) / dtSec;
-    final rawVx = (cx - prevNormX) / dtSec;
-    if (rawVy < -1.0 && rawVy.abs() > rawVx.abs() * 1.5) {
-      track.airLockUntilMs =
-          math.max(track.airLockUntilMs, nowMs + _sliderConfig.airLockDurationMs);
+    // Optional air-lock horizontal hysteresis (disabled by default in arcade pure mode).
+    if (_sliderConfig.airLockHysteresisMargin > 0.0 &&
+        _sliderConfig.airLockDurationMs > 0.0) {
+      final dtSec = math.max(0.001, (nowMs - track.lastMoveTimeMs) / 1000.0);
+      final rawVy = (normY - prevNormY) / dtSec;
+      final rawVx = (cx - prevNormX) / dtSec;
+      if (rawVy < -1.0 && rawVy.abs() > rawVx.abs() * 1.5) {
+        track.airLockUntilMs =
+            math.max(track.airLockUntilMs, nowMs + _sliderConfig.airLockDurationMs);
+      }
     }
 
-    // Expire any unconsumed transient Supercover pulse from a previous timestamp.
+    // Expire any unconsumed transient pulse from a previous timestamp.
     if (_transientSweepMask32 != 0 && nowMs > _transientSweepTimestampMs) {
       _transientSweepMask32 = 0;
     }
 
-    // 1. Exact 2D Slab-Intersection Supercover sweep interpolation ONLY when a
-    //    fast move skips across >1 lane or jumps diagonally across lanes & rows.
-    //    Intermediate cells are emitted as a 1-frame transient pulse (cleared on
-    //    the next `tick()`) instead of lingering via `sweepGraceMs`, and there is
-    //    NO non-authentic single-lane `dx >= 0.45` fake neighbor pulse.
-    if ((newLane - prevLane).abs() > 1 ||
-        (newLane != prevLane && newRow != prevRow)) {
+    // 1. Arcade pure mode forbids 2D Supercover from synthesizing fake Tap
+    //    rising edges; only run if explicitly opted in via `enableSupercoverSweep`.
+    if (_sliderConfig.enableSupercoverSweep &&
+        ((newLane - prevLane).abs() > 1 ||
+            (newLane != prevLane && newRow != prevRow))) {
       _bridgeSweepSlabSupercover(
         u0: prevNormX * laneCount,
         v0: prevNormY * rowCount,
@@ -402,7 +455,7 @@ class GroundSliderEngine extends ChangeNotifier {
       );
     }
 
-    // 2. Compute new occupied mask with 2D Schmitt retention domain B_out(c, r).
+    // 2. Exact binary 32-cell mapping (zero-hysteresis arcade pure mode by default).
     int newOccupied = _computeFootprintMask(
       cx: cx,
       row: newRow,
@@ -410,23 +463,27 @@ class GroundSliderEngine extends ChangeNotifier {
       radiusMajorLaneUnits: radiusMajorLaneUnits,
     );
 
-    final laneCoord = cx * laneCount; // u in [0, 16)
-    final rowCoord = cy * rowCount; // v in [0, 2)
     final hX = nowMs < track.airLockUntilMs
         ? _sliderConfig.airLockHysteresisMargin
         : _sliderConfig.hysteresisMargin;
     final hY = _sliderConfig.rowHysteresisMargin;
 
-    // Retain any previously occupied cell (c, r) as long as (u, v) remains
-    // inside B_out(c, r) = [c - hX, c + 1 + hX] x [r - hY, r + 1 + hY].
-    for (int cell = 0; cell < cellCount; cell++) {
-      if ((prevOccupied & (1 << cell)) == 0) continue;
-      final c = cell >> 1;
-      final r = cell & 1;
-      final inX = laneCoord >= (c - hX) && laneCoord <= (c + 1.0 + hX);
-      final inY = rowCoord >= (r - hY) && rowCoord <= (r + 1.0 + hY);
-      if (inX && inY) {
-        newOccupied |= (1 << cell);
+    if (hX > 0.0 || hY > 0.0) {
+      final laneCoord = cx * laneCount; // u in [0, 16)
+      final rowCoord = cy * rowCount; // v in [0, 2)
+      for (int cell = 0; cell < cellCount; cell++) {
+        if ((prevOccupied & (1 << cell)) == 0) continue;
+        final c = cell >> 1;
+        final r = cell & 1;
+        final inX = hX > 0.0
+            ? (laneCoord >= (c - hX) && laneCoord <= (c + 1.0 + hX))
+            : (c == newLane);
+        final inY = hY > 0.0
+            ? (rowCoord >= (r - hY) && rowCoord <= (r + 1.0 + hY))
+            : (r == newRow);
+        if (inX && inY) {
+          newOccupied |= (1 << cell);
+        }
       }
     }
 
@@ -490,19 +547,30 @@ class GroundSliderEngine extends ChangeNotifier {
     final masked = risingMask32 & 0xFFFFFFFF;
     if (masked == 0) return;
     final nowMs = timestampMs ?? _clockMsProvider();
-    final pulseUntil = nowMs + (durationMs ?? _sliderConfig.releaseGraceMs);
-    for (int c = 0; c < cellCount; c++) {
-      if ((masked & (1 << c)) != 0) {
-        if (pulseUntil > _cellGraceUntilMs[c]) {
-          _cellGraceUntilMs[c] = pulseUntil;
+    final effectiveDur = durationMs ?? _sliderConfig.releaseGraceMs;
+    if (effectiveDur > 0.0) {
+      final pulseUntil = nowMs + effectiveDur;
+      for (int c = 0; c < cellCount; c++) {
+        if ((masked & (1 << c)) != 0) {
+          if (pulseUntil > _cellGraceUntilMs[c]) {
+            _cellGraceUntilMs[c] = pulseUntil;
+          }
+          _cellIntensitiesFloat[c] = 255.0;
         }
-        _cellIntensitiesFloat[c] = 255.0;
+      }
+    } else {
+      _transientSweepMask32 = (_transientSweepMask32 | masked) & 0xFFFFFFFF;
+      _transientSweepTimestampMs = nowMs;
+      for (int c = 0; c < cellCount; c++) {
+        if ((masked & (1 << c)) != 0) {
+          _cellIntensitiesFloat[c] = 255.0;
+        }
       }
     }
     _recomputeMasks(nowMs, notify: true);
   }
 
-  /// Clears all active pointers and grace timers (e.g., on pause/focus loss).
+  /// Clears all active pointers, grace timers, and intra-frame history (e.g., on pause/focus loss).
   void resetPointers({double? timestampMs}) {
     final nowMs = timestampMs ?? _clockMsProvider();
     _pointers.clear();
@@ -510,6 +578,10 @@ class GroundSliderEngine extends ChangeNotifier {
     _transientSweepTimestampMs = -1e9;
     _cellGraceUntilMs.fillRange(0, cellCount, 0.0);
     _recomputeMasks(nowMs, notify: true);
+    _frameEventCount = 0;
+    _intraFramePressedMask32 = 0;
+    _intraFrameReleasedMask32 = 0;
+    _lastEmittedMask32 = _lastCombinedMask32;
   }
 
   /// Updates keyboard key state for desktop play & testing.
@@ -626,15 +698,83 @@ class GroundSliderEngine extends ChangeNotifier {
     int extraPointerCount = 0,
   }) {
     final t = nowMs ?? _clockMsProvider();
+    final mask32 = _computeCombinedMask32(t);
+    _transientSweepMask32 = 0;
+    _clearIntraFrameHistory(mask32);
+    return finalizeSubstepFrame(
+      nowMs: t,
+      curSliderMask32: mask32,
+      airMask6: airMask6,
+      airMotion: airMotion,
+      extraPointerCount: extraPointerCount,
+    );
+  }
+
+  /// Consumes discrete intra-frame touch snapshots since the last [tick] or
+  /// [consumeSubstepState] call and returns the half-frame (`nowMs - halfFrameMs`)
+  /// and live (`nowMs`) 32-cell masks so fast `0->1->0` taps, `1->0->1` jacks,
+  /// and rapid cross-cell touches are never swallowed on 60Hz render frames.
+  SliderSubstepState consumeSubstepState({
+    required double nowMs,
+    double halfFrameMs = 1000.0 / 120.0,
+  }) {
+    final curMask = _computeCombinedMask32(nowMs);
+    final prevMask = _lastEmittedMask32;
+
+    // Cells that rose & fell (`0->1->0`) or fell & re-rose (`1->0->1`) within
+    // this frame would be invisible to single-point sampling at `nowMs`.
+    final transientPulseBits =
+        (~prevMask & ~curMask) & _intraFramePressedMask32 & 0xFFFFFFFF;
+    final transientDropBits =
+        (prevMask & curMask) & _intraFrameReleasedMask32 & 0xFFFFFFFF;
+    final hasTransient = transientPulseBits != 0 || transientDropBits != 0;
+
+    int midMask;
+    if (_frameEventCount == 0) {
+      midMask = curMask;
+    } else {
+      final lastEvTs = _frameEventTimesMs[_frameEventCount - 1];
+      final refNow =
+          (lastEvTs - nowMs).abs() <= 500.0 ? nowMs : _clockMsProvider();
+      final midCutoff = refNow - halfFrameMs * 0.5;
+      midMask = prevMask;
+      for (int i = 0; i < _frameEventCount; i++) {
+        if (_frameEventTimesMs[i] <= midCutoff) {
+          midMask = _frameEventMasks32[i];
+        } else {
+          break;
+        }
+      }
+    }
+
+    // Guarantee every intra-frame 0->1->0 pulse is present in the half-frame
+    // substep and every 1->0->1 jack release is visible prior to `nowMs`.
+    midMask = ((midMask | transientPulseBits) & ~transientDropBits) & 0xFFFFFFFF;
+
+    _transientSweepMask32 = 0;
+    _clearIntraFrameHistory(curMask);
+    return SliderSubstepState(
+      midSliderMask32: midMask,
+      curSliderMask32: curMask,
+      hasIntraFrameTransient: hasTransient,
+    );
+  }
+
+  /// Finalizes per-cell visual afterglow decay and builds an [InputFrameState]
+  /// for a substepped frame already consumed via [consumeSubstepState].
+  InputFrameState finalizeSubstepFrame({
+    required double nowMs,
+    required int curSliderMask32,
+    int airMask6 = 0,
+    int airMotion = 0,
+    int extraPointerCount = 0,
+  }) {
     final dtSec = _lastTickMs < 0.0
         ? 0.0
-        : math.max(0.0, (t - _lastTickMs) / 1000.0).clamp(0.0, 0.25);
-    _lastTickMs = t;
+        : math.max(0.0, (nowMs - _lastTickMs) / 1000.0).clamp(0.0, 0.25);
+    _lastTickMs = nowMs;
 
-    final mask32 = _computeCombinedMask32(t);
-    // Intermediate Supercover cells are strictly a 1-frame transient pulse:
-    // consume them in this tick and release immediately for the next frame.
-    _transientSweepMask32 = 0;
+    final mask32 = curSliderMask32 & 0xFFFFFFFF;
     final decay = _sliderConfig.afterglowDecayPerSecond * dtSec;
 
     for (int c = 0; c < cellCount; c++) {
@@ -665,6 +805,39 @@ class GroundSliderEngine extends ChangeNotifier {
     return _computeCombinedMask32(t);
   }
 
+  /// Bitwise OR of all 32 cells observed pressed since the last tick/substep consume.
+  int get intraFramePressedMask32 => _intraFramePressedMask32;
+
+  /// Whether any discrete cell mask transitions are queued since the last consume.
+  bool get hasPendingIntraFrameEvents => _frameEventCount > 0;
+
+  void _clearIntraFrameHistory(int emittedMask32) {
+    _frameEventCount = 0;
+    _intraFramePressedMask32 = 0;
+    _intraFrameReleasedMask32 = 0;
+    _lastEmittedMask32 = emittedMask32 & 0xFFFFFFFF;
+  }
+
+  void _recordIntraFrameSnapshot(double eventMs, int mask32) {
+    final m = mask32 & 0xFFFFFFFF;
+    _intraFramePressedMask32 |= m;
+    _intraFrameReleasedMask32 |= (~m & 0xFFFFFFFF);
+    if (_frameEventCount == 0 || _frameEventMasks32[_frameEventCount - 1] != m) {
+      if (_frameEventCount < _maxFrameEventCap) {
+        _frameEventTimesMs[_frameEventCount] = eventMs;
+        _frameEventMasks32[_frameEventCount] = m;
+        _frameEventCount++;
+      } else {
+        for (int i = 1; i < _maxFrameEventCap; i++) {
+          _frameEventTimesMs[i - 1] = _frameEventTimesMs[i];
+          _frameEventMasks32[i - 1] = _frameEventMasks32[i];
+        }
+        _frameEventTimesMs[_maxFrameEventCap - 1] = eventMs;
+        _frameEventMasks32[_maxFrameEventCap - 1] = m;
+      }
+    }
+  }
+
   /// Current pure-touch (excluding HID/wireless/keyboard) 32-bit slider mask.
   int get lastTouchMask32 => _lastTouchMask32;
 
@@ -689,7 +862,8 @@ class GroundSliderEngine extends ChangeNotifier {
     required double radiusMajorLaneUnits,
   }) {
     int mask = 1 << cellIndexOf(primaryLane, row);
-    if (radiusMajorLaneUnits > _sliderConfig.chordFootprintThresholdLaneUnits) {
+    if (_sliderConfig.enableChordFootprint &&
+        radiusMajorLaneUnits > _sliderConfig.chordFootprintThresholdLaneUnits) {
       final rho = math.min(0.55, math.max(0.0, radiusMajorLaneUnits - 0.35));
       final u = cx * laneCount;
       final minLane = (u - rho).floor().clamp(0, laneCount - 1);
@@ -732,6 +906,7 @@ class GroundSliderEngine extends ChangeNotifier {
   void _recomputeMasks(double nowMs, {required bool notify}) {
     final mask32 = _computeCombinedMask32(nowMs);
     _lastCombinedMask32 = mask32;
+    _recordIntraFrameSnapshot(nowMs, mask32);
     for (int c = 0; c < cellCount; c++) {
       if ((mask32 & (1 << c)) != 0 && _cellIntensitiesFloat[c] < 220.0) {
         _cellIntensitiesFloat[c] = 255.0;

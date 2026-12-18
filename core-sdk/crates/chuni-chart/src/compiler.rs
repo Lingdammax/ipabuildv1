@@ -1,12 +1,17 @@
-//! Dual-view `.c2s` timeline compiler:
-//! - Judge view: exact audio timestamps `time_ms`, `end_time_ms`, `judge_ticks_ms` (via
-//!   `PROGJUDGE_BPM` & `PROGJUDGE_AER`), `total_judge_count`, `duration_ms`.
-//! - Render view: chained Slide / Air-Slide geometry `path: Vec<PathControlPoint>` with smooth
-//!   Catmull-Rom curve subdivision for `SLC` / `SXC` / `ASC` segments, plus `speed_events`.
+//! Dual-view `.c2s` timeline compiler matching `chusanApp.exe` (`0x011fb9b0`, `0x011f1a70`,
+//! `0x011faac0`, `0x011f5cf0`):
+//! - Judge view: exact audio timestamps `time_ms`, `end_time_ms`, `prog_judge_ticks` (including
+//!   `is_judge = false` `KeepChecker::resetMaxRelease()` control points), backward-compatible
+//!   `judge_ticks_ms`, `total_judge_count`, `duration_ms`, and `is_tutorial`.
+//! - Render view: strictly piecewise-linear chained Slide / HeavenHold / AirHold / AirSlide /
+//!   AirCrush / AirSolid geometry (`path: Vec<PathControlPoint>`, zero Catmull-Rom bulge) plus
+//!   `speed_events`, `SLA` `hi_speed_group`, and `DCM`/`DCS` `scroll_speed`.
 
-use crate::parser::{RawChart, RawNote, RawNoteOp};
+use crate::parser::{RawChart, RawNoteOp};
 use crate::timeline::Timeline;
-use chuni_types::{ChartMeta, CompiledChart, NoteEvent, NoteKind, PathControlPoint};
+use chuni_types::{
+    ChartMeta, CompiledChart, NoteEvent, NoteKind, PathControlPoint, ProgJudgeTick,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -23,13 +28,14 @@ pub struct ChartCompileOpts {
     /// Horizontally mirror the 16-lane playfield (`lane' = 16 - lane - width`).
     #[serde(default)]
     pub mirror: bool,
-    /// Number of subdivision samples per curved slide/air-slide segment (`SLC`/`SXC`/`ASC`).
+    /// Legacy option retained for serde/API compatibility. `SLC`/`SXC`/`ASC` paths are compiled
+    /// as authentic piecewise-linear polylines (zero Catmull-Rom subdivision).
     #[serde(default = "default_curve_subdivisions")]
     pub curve_subdivisions: usize,
     /// Optional override for `PROGJUDGE_BPM` (> 0).
     #[serde(default)]
     pub override_progjudge_bpm: Option<f64>,
-    /// Optional override for `PROGJUDGE_AER` (> 0).
+    /// Optional override for `PROGJUDGE_AER` (any finite value: `>= 0.0` active, `< 0.0` disabled).
     #[serde(default)]
     pub override_progjudge_aer: Option<f64>,
 }
@@ -46,179 +52,43 @@ impl Default for ChartCompileOpts {
     }
 }
 
-/// Raw segment attached to a chain (Slide or Air-Slide).
-#[derive(Debug, Clone)]
-struct ChainSegment {
-    start_tick: i64,
-    end_tick: i64,
-    start_lane: f64,
-    start_width: f64,
-    start_height: f64,
-    end_lane: f64,
-    end_width: f64,
-    end_height: f64,
-    is_curve: bool,
-}
-
-#[derive(Debug, Clone)]
-struct PendingChain {
-    kind: NoteKind,
-    raw_opcode: String,
-    measure: i32,
-    tick: i32,
-    start_tick: i64,
-    end_tick: i64,
-    start_lane: i32,
-    start_width: i32,
-    end_lane: i32,
-    end_width: i32,
-    start_height: f64,
-    end_height: f64,
-    parent_type: Option<String>,
-    segments: Vec<ChainSegment>,
-    extended: bool,
+/// Authentic `chusanApp.exe` `fold_step` (`0x011fa3f0`).
+///
+/// Starts at `step = 384` (fixed regardless of `RESOLUTION`) and halves `step` while
+/// `bpm < progjudge_bpm * 4.0`. Never multiplies by `PROGJUDGE_AER`.
+#[inline]
+pub fn fold_step(bpm: f64, progjudge_bpm: f64) -> i64 {
+    let mut step: i64 = 384;
+    let limit = progjudge_bpm * 4.0;
+    let mut b = bpm;
+    if !b.is_finite() || b <= 0.0 || !limit.is_finite() || limit <= 0.0 {
+        return step;
+    }
+    while b < limit && step > 1 {
+        b += b;
+        step /= 2;
+    }
+    step.max(1)
 }
 
 /// Computes the CHUNITHM `PROGJUDGE` sampling step in ticks at a given BPM.
 ///
-/// Starting from 1 quarter-note (`resolution / 4`), halves the step while the effective
-/// tick rate (`bpm * quarter / step`) is below `progjudge_bpm * progjudge_aer`, and doubles
-/// the step if `bpm >= progjudge_bpm * progjudge_aer * 2`.
+/// Retains the 4-argument public signature for crate compatibility and delegates directly
+/// to authentic [`fold_step`] (`0x011fa3f0`), ignoring `_progjudge_aer` and `_resolution`.
+#[inline]
 pub fn compute_progjudge_step_ticks(
     bpm: f64,
     progjudge_bpm: f64,
-    progjudge_aer: f64,
-    resolution: i64,
+    _progjudge_aer: f64,
+    _resolution: i64,
 ) -> i64 {
-    let quarter = (resolution.max(4) / 4).max(1) as f64;
-    let threshold = (progjudge_bpm.max(1.0) * progjudge_aer.max(0.01)).max(1.0);
-    let safe_bpm = bpm.max(1.0);
-
-    let mut step = quarter;
-    // Subdivide when BPM is slower than threshold (e.g. 170 < 239.76 -> step = 48 = 1/8 note).
-    while safe_bpm * (quarter / step) < threshold && step > 6.0 {
-        step *= 0.5;
-    }
-    // Coarsen when BPM is >= 2x threshold (e.g. 500 >= 479.52 -> step = 192 = 1/2 note).
-    while safe_bpm * (quarter / step) >= threshold * 2.0 && step < (resolution as f64) * 2.0 {
-        step *= 2.0;
-    }
-
-    (step.round() as i64).max(1)
-}
-
-/// Generates internal judge tick timestamps (in ms) for Hold / Slide / AirHold notes.
-///
-/// - `include_end`: `true` for Slides (tail is judged), `false` for Holds and AirHolds
-///   (internal ticks strictly before `end_tick`, matching official `.c2s` `T_JUDGE_*`).
-fn generate_progressive_judge_ticks(
-    timeline: &Timeline,
-    start_tick: i64,
-    end_tick: i64,
-    progjudge_bpm: f64,
-    progjudge_aer: f64,
-    include_end: bool,
-    offset_ms: f64,
-) -> Vec<f64> {
-    let mut ticks_ms = Vec::new();
-    // Always include head judge at start_tick.
-    ticks_ms.push(timeline.abs_tick_to_time_ms(start_tick) + offset_ms);
-
-    if end_tick <= start_tick {
-        return ticks_ms;
-    }
-
-    let mut cur = start_tick;
-    let mut guard = 0usize;
-    const MAX_TICKS_PER_NOTE: usize = 65_536;
-
-    while guard < MAX_TICKS_PER_NOTE {
-        guard += 1;
-        let bpm = timeline.bpm_at_tick(cur);
-        let step = compute_progjudge_step_ticks(bpm, progjudge_bpm, progjudge_aer, timeline.resolution);
-        let next = cur.saturating_add(step);
-        if include_end {
-            if next > end_tick {
-                break;
-            }
-        } else if next >= end_tick {
-            break;
-        }
-        ticks_ms.push(timeline.abs_tick_to_time_ms(next) + offset_ms);
-        cur = next;
-    }
-
-    ticks_ms
-}
-
-/// Generates strictly interior `[AIRHOLD]` presence judge ticks in `(start_tick, end_tick)`
-/// (no judge unit at `start_tick` where the player's hand is on the ground slider hitting
-/// the parent note, and excluding segment endpoint ticks where an `AirAction` joint/tail sits).
-fn generate_air_hold_interior_ticks(
-    timeline: &Timeline,
-    start_tick: i64,
-    end_tick: i64,
-    progjudge_bpm: f64,
-    progjudge_aer: f64,
-    excluded_ticks: &[i64],
-    offset_ms: f64,
-) -> Vec<f64> {
-    let mut ticks_ms = Vec::new();
-    if end_tick <= start_tick {
-        return ticks_ms;
-    }
-
-    let mut cur = start_tick;
-    let mut guard = 0usize;
-    const MAX_TICKS_PER_NOTE: usize = 65_536;
-
-    while guard < MAX_TICKS_PER_NOTE {
-        guard += 1;
-        let bpm = timeline.bpm_at_tick(cur);
-        let step =
-            compute_progjudge_step_ticks(bpm, progjudge_bpm, progjudge_aer, timeline.resolution);
-        let next = cur.saturating_add(step);
-        if next >= end_tick {
-            break;
-        }
-        if !excluded_ticks.contains(&next) {
-            ticks_ms.push(timeline.abs_tick_to_time_ms(next) + offset_ms);
-        }
-        cur = next;
-    }
-
-    ticks_ms
-}
-
-/// Generates Air-Crush (`ALD`) judge ticks based on its `density` interval.
-/// `density == 0` is decorative / visual-only in CHUNITHM (0 judge ticks).
-fn generate_air_crush_judge_ticks(
-    timeline: &Timeline,
-    start_tick: i64,
-    end_tick: i64,
-    density: i64,
-    offset_ms: f64,
-) -> Vec<f64> {
-    if density <= 0 {
-        return Vec::new();
-    }
-    let mut ticks_ms = Vec::new();
-    let mut cur = start_tick;
-    let mut guard = 0usize;
-    const MAX_TICKS: usize = 65_536;
-
-    while cur <= end_tick && guard < MAX_TICKS {
-        guard += 1;
-        ticks_ms.push(timeline.abs_tick_to_time_ms(cur) + offset_ms);
-        if density >= end_tick.saturating_sub(start_tick).saturating_add(1) {
-            break;
-        }
-        cur = cur.saturating_add(density);
-    }
-    ticks_ms
+    fold_step(bpm, progjudge_bpm)
 }
 
 /// Evaluates a 1D Catmull-Rom spline at `t in [0, 1]` through knots `(p0, p1, p2, p3)`.
+///
+/// Retained as a standalone math export for crate API compatibility; NOT used for Slide/AirSlide
+/// compilation (authentic `chusanApp.exe` `SlidePreCalc` is strictly piecewise-linear).
 #[inline]
 pub fn catmull_rom(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     let t2 = t * t;
@@ -259,100 +129,317 @@ pub fn interpolate_path(path: &[PathControlPoint], time_ms: f64) -> Option<(f64,
     ))
 }
 
-/// Builds render path control points for a chained Slide or Air-Slide, subdividing curved
-/// segments (`SLC`/`SXC`/`ASC`) using Catmull-Rom interpolation across chain knots.
-fn build_chain_path(
+/// Pre-mirror resolved `SLA` speed layer area `[start_tick, end_tick)` covering lanes
+/// `[lane, lane + width)` for `hi_speed_group = group`.
+#[derive(Debug, Clone, Copy)]
+struct SlaArea {
+    start_tick: i64,
+    end_tick: i64,
+    lane: i32,
+    width: i32,
+    group: i32,
+}
+
+#[inline]
+fn resolve_hi_speed_group(sla_areas: &[SlaArea], abs_tick: i64, lane: i32, width: i32) -> i32 {
+    let mut group = 0;
+    let note_end = lane + width;
+    for sla in sla_areas {
+        if sla.start_tick <= abs_tick
+            && abs_tick < sla.end_tick
+            && sla.lane <= lane
+            && note_end <= sla.lane + sla.width
+        {
+            group = sla.group;
+        }
+    }
+    group
+}
+
+#[inline]
+fn resolve_visual_speed_attrs(
+    sla_areas: &[SlaArea],
     timeline: &Timeline,
-    segments: &[ChainSegment],
-    subdivisions: usize,
+    abs_tick: i64,
+    lane: i32,
+    width: i32,
+) -> (i32, f64) {
+    (
+        resolve_hi_speed_group(sla_areas, abs_tick, lane, width),
+        timeline.dcm_speed_at_tick(abs_tick),
+    )
+}
+
+/// Authentic `MeasureBeat::neq` (`0x011e8e90`): `1/192 beat = 0.5 tick` tolerance.
+/// On integer ticks this enforces exact zero-tick gap (`|a - b| <= 0.5`).
+#[inline]
+fn ticks_match_chusan(a: i64, b: i64) -> bool {
+    ((a - b) as f64).abs() <= 0.5
+}
+
+/// Authentic `cvttss2si(h * 10.0f + 0.5f)` height quantization used for chaining matches.
+#[inline]
+fn quantize_height_x10(h: f64) -> i32 {
+    (h * 10.0 + 0.5).floor() as i32
+}
+
+/// Maps `.c2s` parent opcode strings to `chusanApp.exe` internal `NoteType` IDs (`0..=13`).
+fn parent_type_code(s: Option<&str>) -> i32 {
+    match s.map(|v| v.trim()) {
+        Some(v) if v.eq_ignore_ascii_case("TAP") => 0,
+        Some(v) if v.eq_ignore_ascii_case("HLD") || v.eq_ignore_ascii_case("HXD") => 1,
+        Some(v)
+            if v.eq_ignore_ascii_case("SLD")
+                || v.eq_ignore_ascii_case("SLC")
+                || v.eq_ignore_ascii_case("SXD")
+                || v.eq_ignore_ascii_case("SXC") =>
+        {
+            2
+        }
+        Some(v)
+            if v.eq_ignore_ascii_case("AIR")
+                || v.eq_ignore_ascii_case("AUP")
+                || v.eq_ignore_ascii_case("AUR")
+                || v.eq_ignore_ascii_case("AUL")
+                || v.eq_ignore_ascii_case("ADW")
+                || v.eq_ignore_ascii_case("ADR")
+                || v.eq_ignore_ascii_case("ADL") =>
+        {
+            3
+        }
+        Some(v)
+            if v.eq_ignore_ascii_case("CHR")
+                || v.eq_ignore_ascii_case("XTP")
+                || v.eq_ignore_ascii_case("XTR") =>
+        {
+            4
+        }
+        Some(v) if v.eq_ignore_ascii_case("AHD") || v.eq_ignore_ascii_case("AHX") => 5,
+        Some(v) if v.eq_ignore_ascii_case("FLK") => 6,
+        Some(v) if v.eq_ignore_ascii_case("ASD") || v.eq_ignore_ascii_case("ASC") => 8,
+        Some(v) if v.eq_ignore_ascii_case("ALD") || v.eq_ignore_ascii_case("ACR") => 9,
+        Some(v) if v.eq_ignore_ascii_case("ASO") => 10,
+        Some(v) if v.eq_ignore_ascii_case("MNE") || v.eq_ignore_ascii_case("DMG") => 11,
+        Some(v) if v.eq_ignore_ascii_case("SLA") => 12,
+        Some(v) if v.eq_ignore_ascii_case("HHD") || v.eq_ignore_ascii_case("HHX") => 13,
+        _ => -1,
+    }
+}
+
+/// Maps `chusanApp.exe` internal ground `NoteType` ID to `chuni_types::NoteKind` for `air_parent_kind`.
+fn ground_code_to_note_kind(code: i32) -> Option<NoteKind> {
+    match code {
+        0 => Some(NoteKind::Tap),
+        1 | 13 => Some(NoteKind::Hold),
+        2 => Some(NoteKind::Slide),
+        4 => Some(NoteKind::ExTap),
+        6 => Some(NoteKind::Flick),
+        11 => Some(NoteKind::Mine),
+        _ => None,
+    }
+}
+
+/// One piecewise-linear segment inside a ground chain (`SLD/SLC/SXD/SXC`, `HHD/HHX`, `ALD`, `ASO`).
+#[derive(Debug, Clone)]
+struct GroundSeg {
+    start_tick: i64,
+    end_tick: i64,
+    start_lane: i32,
+    start_width: i32,
+    start_height: f64,
+    end_lane: i32,
+    end_width: i32,
+    end_height: f64,
+    end_height_x10: i32,
+    end_height2_x10: i32,
+    /// `true` for `SLD`/`SXD` (emits `kind=3` joint and resets step grid); `false` for `SLC`/`SXC`.
+    is_joint: bool,
+    /// `true` for `SLC`/`SXC` visual relay-hiding flag (geometry remains strictly piecewise-linear).
+    is_curve: bool,
+}
+
+/// One piecewise-linear segment inside an `AHD`/`AHX`/`ASD`/`ASC` chain.
+#[derive(Debug, Clone)]
+struct AirSeg {
+    start_tick: i64,
+    end_tick: i64,
+    start_lane: i32,
+    start_width: i32,
+    start_height: f64,
+    end_lane: i32,
+    end_width: i32,
+    end_height: f64,
+    end_height_x10: i32,
+    /// `true` for `AHD`/`ASD` (emits `AirAction` at segment end); `false` for `AHX`/`ASC`.
+    is_action: bool,
+    is_curve: bool,
+}
+
+#[derive(Debug, Clone)]
+struct AttachedAirImpulse {
+    kind: NoteKind,
+    raw_opcode: String,
+    measure: i32,
+    tick: i32,
+    abs_tick: i64,
+    lane: i32,
+    width: i32,
+}
+
+#[derive(Debug, Clone)]
+struct AttachedAirSustain {
+    /// `5` = `AHD`/`AHX`, `8` = `ASD`/`ASC`.
+    air_type: i32,
+    raw_opcode: String,
+    measure: i32,
+    tick: i32,
+    start_tick: i64,
+    end_tick: i64,
+    lane: i32,
+    width: i32,
+    start_height: f64,
+    /// For `air_type == 5`, tracks whether the latest appended segment is `AHD` (`true`) vs `AHX` (`false`).
+    /// For `air_type == 8`, mirrors `segs.last().is_action`.
+    has_end_action: bool,
+    segs: Vec<AirSeg>,
+    /// Ground parent kind (for orphan fallback or attached ground note).
+    air_parent_kind: Option<NoteKind>,
+}
+
+/// Mutable draft note matching `chusanApp.exe` `NoteData` during `parseNotePass` (`0x011fc8a0`).
+#[derive(Debug, Clone)]
+struct DraftNote {
+    /// Authentic `chusanApp.exe` `NoteType` (`0,1,2,4,6,7,9,10,11,13`).
+    note_type: i32,
+    raw_opcode: String,
+    is_ex: bool,
+    is_heaven_hold: bool,
+    modifier: Option<String>,
+    measure: i32,
+    tick: i32,
+    start_tick: i64,
+    end_tick: i64,
+    lane: i32,
+    width: i32,
+    end_lane: i32,
+    end_width: i32,
+    start_height: f64,
+    slide_group: i32,
+    ground_segs: Vec<GroundSeg>,
+    ald_density: i64,
+    ald_color: String,
+    /// `-1` = none, `3` = `AIR*`, `5` = `AHD/AHX`, `8` = `ASD/ASC` (strictly mutually exclusive).
+    air_type: i32,
+    attached_impulse: Option<AttachedAirImpulse>,
+    attached_sustain: Option<AttachedAirSustain>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum ParentLink {
+    None,
+    Ground(usize),
+    AirHold(usize),
+}
+
+/// Builds a strictly piecewise-linear render/judge polyline from ground segments (zero Catmull-Rom).
+fn build_ground_linear_path(
+    timeline: &Timeline,
+    sla_areas: &[SlaArea],
+    segments: &[GroundSeg],
     offset_ms: f64,
 ) -> Vec<PathControlPoint> {
     if segments.is_empty() {
         return Vec::new();
     }
-
-    // Collect knots: K[0] is start of seg 0, K[i+1] is end of seg i.
-    let mut knots: Vec<(i64, f64, f64, f64, bool)> = Vec::with_capacity(segments.len() + 1);
+    let mut path = Vec::with_capacity(segments.len() + 1);
     let s0 = &segments[0];
-    knots.push((
+    let (g0, d0) = resolve_visual_speed_attrs(
+        sla_areas,
+        timeline,
         s0.start_tick,
         s0.start_lane,
         s0.start_width,
-        s0.start_height,
-        s0.is_curve,
-    ));
+    );
+    path.push(PathControlPoint {
+        abs_tick: s0.start_tick,
+        time_ms: timeline.abs_tick_to_time_ms(s0.start_tick) + offset_ms,
+        lane: s0.start_lane as f64,
+        width: s0.start_width as f64,
+        is_curve: s0.is_curve,
+        height: s0.start_height,
+        hi_speed_group: g0,
+        scroll_speed: d0,
+    });
     for seg in segments {
-        knots.push((
+        let (ge, de) = resolve_visual_speed_attrs(
+            sla_areas,
+            timeline,
             seg.end_tick,
             seg.end_lane,
             seg.end_width,
-            seg.end_height,
-            seg.is_curve,
-        ));
+        );
+        path.push(PathControlPoint {
+            abs_tick: seg.end_tick,
+            time_ms: timeline.abs_tick_to_time_ms(seg.end_tick) + offset_ms,
+            lane: seg.end_lane as f64,
+            width: seg.end_width as f64,
+            is_curve: seg.is_curve,
+            height: seg.end_height,
+            hi_speed_group: ge,
+            scroll_speed: de,
+        });
     }
+    path
+}
 
-    let subdiv = subdivisions.max(1);
-    let mut path = Vec::with_capacity(segments.len() * subdiv + 1);
-
-    // Emit initial knot.
-    let k0 = knots[0];
+/// Builds a strictly piecewise-linear render polyline from AirHold/AirSlide segments (zero Catmull-Rom).
+fn build_air_linear_path(
+    timeline: &Timeline,
+    sla_areas: &[SlaArea],
+    segments: &[AirSeg],
+    offset_ms: f64,
+) -> Vec<PathControlPoint> {
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    let mut path = Vec::with_capacity(segments.len() + 1);
+    let s0 = &segments[0];
+    let (g0, d0) = resolve_visual_speed_attrs(
+        sla_areas,
+        timeline,
+        s0.start_tick,
+        s0.start_lane,
+        s0.start_width,
+    );
     path.push(PathControlPoint {
-        abs_tick: k0.0,
-        time_ms: timeline.abs_tick_to_time_ms(k0.0) + offset_ms,
-        lane: k0.1,
-        width: k0.2,
-        is_curve: k0.4,
-        height: k0.3,
+        abs_tick: s0.start_tick,
+        time_ms: timeline.abs_tick_to_time_ms(s0.start_tick) + offset_ms,
+        lane: s0.start_lane as f64,
+        width: s0.start_width as f64,
+        is_curve: s0.is_curve,
+        height: s0.start_height,
+        hi_speed_group: g0,
+        scroll_speed: d0,
     });
-
-    for (seg_idx, seg) in segments.iter().enumerate() {
-        if !seg.is_curve || subdiv <= 1 || seg.end_tick <= seg.start_tick {
-            path.push(PathControlPoint {
-                abs_tick: seg.end_tick,
-                time_ms: timeline.abs_tick_to_time_ms(seg.end_tick) + offset_ms,
-                lane: seg.end_lane,
-                width: seg.end_width,
-                is_curve: seg.is_curve,
-                height: seg.end_height,
-            });
-            continue;
-        }
-
-        let p1 = knots[seg_idx];
-        let p2 = knots[seg_idx + 1];
-        let p0 = if seg_idx > 0 { knots[seg_idx - 1] } else { p1 };
-        let p3 = if seg_idx + 2 < knots.len() {
-            knots[seg_idx + 2]
-        } else {
-            p2
-        };
-
-        for step in 1..=subdiv {
-            let t = (step as f64) / (subdiv as f64);
-            let tick_f = (p1.0 as f64) + ((p2.0 - p1.0) as f64) * t;
-            let abs_tick = tick_f.round() as i64;
-            let time_ms = timeline.abs_tick_f64_to_time_ms(tick_f) + offset_ms;
-
-            let (lane, width, height) = if step == subdiv {
-                (p2.1, p2.2, p2.3)
-            } else {
-                let l = catmull_rom(p0.1, p1.1, p2.1, p3.1, t).clamp(0.0, 16.0);
-                let w = catmull_rom(p0.2, p1.2, p2.2, p3.2, t).clamp(1.0, 16.0);
-                let h = catmull_rom(p0.3, p1.3, p2.3, p3.3, t).max(0.0);
-                (l, w, h)
-            };
-
-            path.push(PathControlPoint {
-                abs_tick,
-                time_ms,
-                lane,
-                width,
-                is_curve: true,
-                height,
-            });
-        }
+    for seg in segments {
+        let (ge, de) = resolve_visual_speed_attrs(
+            sla_areas,
+            timeline,
+            seg.end_tick,
+            seg.end_lane,
+            seg.end_width,
+        );
+        path.push(PathControlPoint {
+            abs_tick: seg.end_tick,
+            time_ms: timeline.abs_tick_to_time_ms(seg.end_tick) + offset_ms,
+            lane: seg.end_lane as f64,
+            width: seg.end_width as f64,
+            is_curve: seg.is_curve,
+            height: seg.end_height,
+            hi_speed_group: ge,
+            scroll_speed: de,
+        });
     }
-
     path
 }
 
@@ -374,16 +461,232 @@ fn mirror_kind(kind: NoteKind) -> NoteKind {
     }
 }
 
-fn is_slide_continuation_parent(parent_type: &Option<String>) -> bool {
-    match parent_type.as_deref() {
-        Some("SLD" | "SLC" | "SXD" | "SXC") => true,
-        None => true,
-        _ => false,
+/// Generates `prog_air` ticks for an `AHD`/`AHX`/`ASD`/`ASC` sustain chain (`0x011f1b08..0x011f3780`),
+/// applying air-tail `PROGJUDGE_AER` exclusion (only when `!has_end_action`) and `TUTORIAL SFL==0`
+/// open-interval suppression.
+fn build_air_prog_ticks(
+    timeline: &Timeline,
+    sustain: &AttachedAirSustain,
+    progjudge_bpm: f64,
+    progjudge_aer: f64,
+    is_tutorial: bool,
+    sfl_zero_ms: &[(f64, f64)],
+    offset_ms: f64,
+) -> Vec<ProgJudgeTick> {
+    let mut prog_air = Vec::new();
+    let segs = &sustain.segs;
+    if segs.is_empty() {
+        return prog_air;
     }
+
+    const MAX_TICKS: usize = 65_536;
+    let mut guard = 0usize;
+
+    let mut skip_first = true;
+    let mut cur = segs[0]
+        .start_tick
+        .saturating_add(fold_step(timeline.bpm_at_tick(segs[0].start_tick), progjudge_bpm));
+
+    for (si, seg) in segs.iter().enumerate() {
+        if si > 0 && segs[si - 1].is_action {
+            // Intermediate AirAction joint (`kind=6, is_judge=false`): resets `KeepChecker`
+            // and step grid, and skips the first body tick after the AirAction (`0x011f36a6`).
+            prog_air.push(ProgJudgeTick {
+                abs_tick: seg.start_tick,
+                time_ms: timeline.abs_tick_to_time_ms(seg.start_tick) + offset_ms,
+                kind: 6,
+                is_judge: false,
+            });
+            skip_first = true;
+            cur = seg
+                .start_tick
+                .saturating_add(fold_step(timeline.bpm_at_tick(seg.start_tick), progjudge_bpm));
+        }
+        while cur < seg.end_tick && guard < MAX_TICKS {
+            guard += 1;
+            prog_air.push(ProgJudgeTick {
+                abs_tick: cur,
+                time_ms: timeline.abs_tick_to_time_ms(cur) + offset_ms,
+                kind: 5,
+                is_judge: !skip_first,
+            });
+            skip_first = false;
+            let step = fold_step(timeline.bpm_at_tick(cur), progjudge_bpm);
+            cur = cur.saturating_add(step);
+        }
+    }
+
+    let final_end = segs.last().unwrap().end_tick;
+    prog_air.push(ProgJudgeTick {
+        abs_tick: final_end,
+        time_ms: timeline.abs_tick_to_time_ms(final_end) + offset_ms,
+        kind: 7,
+        is_judge: false,
+    });
+
+    // Air `PROGJUDGE_AER` tail exclusion (`0x011f3a7a..0x011f3c7b`):
+    // ONLY when ending segment has NO tail AirAction (`AHX` or final `ASC`).
+    let no_end_action = (sustain.air_type == 5 && !sustain.has_end_action)
+        || (sustain.air_type == 8 && !segs.last().unwrap().is_action);
+    if no_end_action && progjudge_aer >= 0.0 {
+        for p in &mut prog_air {
+            let step = fold_step(timeline.bpm_at_tick(p.abs_tick), progjudge_bpm);
+            let aer_margin = ((step as f64) * progjudge_aer).floor() as i64;
+            if p.abs_tick.saturating_add(aer_margin) >= sustain.end_tick {
+                p.is_judge = false;
+            }
+        }
+    }
+
+    if is_tutorial && !sfl_zero_ms.is_empty() {
+        for p in &mut prog_air {
+            let raw_ms = p.time_ms - offset_ms;
+            if sfl_zero_ms.iter().any(|&(s0, s1)| s0 < raw_ms && raw_ms < s1) {
+                p.is_judge = false;
+            }
+        }
+    }
+
+    prog_air
 }
 
-fn is_air_slide_continuation_parent(parent_type: &Option<String>) -> bool {
-    matches!(parent_type.as_deref(), Some("ASC" | "ASD" | "AHD" | "AHX"))
+/// Emits one `NoteKind::AirHold` (`AHD`/`AHX`/`ASD`/`ASC`) and any `is_action` `NoteKind::AirAction`s.
+#[allow(clippy::too_many_arguments)]
+fn materialize_air_sustain(
+    sustain: &AttachedAirSustain,
+    parent_link: ParentLink,
+    air_hold_slot: usize,
+    timeline: &Timeline,
+    sla_areas: &[SlaArea],
+    progjudge_bpm: f64,
+    progjudge_aer: f64,
+    is_tutorial: bool,
+    sfl_zero_ms: &[(f64, f64)],
+    offset_ms: f64,
+    out: &mut Vec<(u8, ParentLink, Option<usize>, Option<usize>, usize, NoteEvent)>,
+    order_counter: &mut usize,
+) {
+    let time_ms = timeline.abs_tick_to_time_ms(sustain.start_tick) + offset_ms;
+    let end_time_ms = timeline.abs_tick_to_time_ms(sustain.end_tick) + offset_ms;
+    let prog_air = build_air_prog_ticks(
+        timeline,
+        sustain,
+        progjudge_bpm,
+        progjudge_aer,
+        is_tutorial,
+        sfl_zero_ms,
+        offset_ms,
+    );
+
+    // Authentic `AHD/AHX/ASD/ASC`: retains `+1` initial AirUp head judge at `start_tick`
+    // (`time_ms`), followed by all `prog_air` body ticks with `is_judge == true`.
+    let mut judge_ticks_ms = Vec::with_capacity(prog_air.len() + 1);
+    judge_ticks_ms.push(time_ms);
+    for p in &prog_air {
+        if p.is_judge {
+            judge_ticks_ms.push(p.time_ms);
+        }
+    }
+
+    let path = build_air_linear_path(timeline, sla_areas, &sustain.segs, offset_ms);
+    let (hi_speed_group, scroll_speed) = path
+        .first()
+        .map(|p| (p.hi_speed_group, p.scroll_speed))
+        .unwrap_or_else(|| {
+            resolve_visual_speed_attrs(
+                sla_areas,
+                timeline,
+                sustain.start_tick,
+                sustain.lane,
+                sustain.width,
+            )
+        });
+
+    let has_end_action = if sustain.air_type == 8 {
+        sustain.segs.last().map(|s| s.is_action).unwrap_or(false)
+    } else {
+        sustain.has_end_action
+    };
+
+    let ord = *order_counter;
+    *order_counter += 1;
+    out.push((
+        1,
+        parent_link,
+        None,
+        Some(air_hold_slot),
+        ord,
+        NoteEvent {
+            id: 0,
+            kind: NoteKind::AirHold,
+            measure: sustain.measure,
+            tick: sustain.tick,
+            abs_tick: sustain.start_tick,
+            time_ms,
+            end_abs_tick: sustain.end_tick,
+            end_time_ms,
+            lane: sustain.lane,
+            width: sustain.width,
+            height: sustain.start_height,
+            raw_opcode: sustain.raw_opcode.clone(),
+            judge_ticks_ms,
+            path,
+            parent_id: None,
+            hi_speed_group,
+            scroll_speed,
+            is_air_slide: sustain.air_type == 8,
+            prog_judge_ticks: prog_air,
+            has_end_action,
+            air_parent_kind: sustain.air_parent_kind,
+            ..NoteEvent::default()
+        },
+    ));
+
+    // Emit one `AirAction` for EVERY segment with `is_action == true` (i.e. `AHD` and `ASD` ONLY;
+    // `AHX` and `ASC` NEVER emit ghost `AirAction`s). No fictitious `air_hold_tail_suppressors`.
+    const RES: i64 = 384;
+    for seg in &sustain.segs {
+        if !seg.is_action {
+            continue;
+        }
+        let seg_end_ms = timeline.abs_tick_to_time_ms(seg.end_tick) + offset_ms;
+        let (aac_group, aac_speed) = resolve_visual_speed_attrs(
+            sla_areas,
+            timeline,
+            seg.end_tick,
+            seg.end_lane,
+            seg.end_width,
+        );
+        let a_ord = *order_counter;
+        *order_counter += 1;
+        out.push((
+            2,
+            ParentLink::AirHold(air_hold_slot),
+            None,
+            None,
+            a_ord,
+            NoteEvent {
+                id: 0,
+                kind: NoteKind::AirAction,
+                measure: (seg.end_tick / RES) as i32,
+                tick: (seg.end_tick % RES) as i32,
+                abs_tick: seg.end_tick,
+                time_ms: seg_end_ms,
+                end_abs_tick: seg.end_tick,
+                end_time_ms: seg_end_ms,
+                lane: seg.end_lane,
+                width: seg.end_width,
+                height: seg.end_height,
+                raw_opcode: "AAC".to_string(),
+                judge_ticks_ms: vec![seg_end_ms],
+                path: Vec::new(),
+                parent_id: None,
+                hi_speed_group: aac_group,
+                scroll_speed: aac_speed,
+                ..NoteEvent::default()
+            },
+        ));
+    }
 }
 
 /// Compiles a parsed [`RawChart`] into a [`CompiledChart`] with both judge and render views.
@@ -396,472 +699,260 @@ pub fn compile_raw_chart(
 ) -> CompiledChart {
     let timeline = Timeline::build(raw);
 
+    // Pre-mirror SLA areas resolved in chart-native lane coordinates before `opts.mirror`.
+    let sla_areas: Vec<SlaArea> = raw
+        .speed_areas
+        .iter()
+        .filter(|s| s.duration_ticks > 0)
+        .map(|s| {
+            let start_tick = timeline.measure_tick_to_abs_tick(s.measure, s.tick);
+            SlaArea {
+                start_tick,
+                end_tick: start_tick.saturating_add(s.duration_ticks),
+                lane: s.lane,
+                width: s.width,
+                group: s.group,
+            }
+        })
+        .collect();
+
     let progjudge_bpm = opts
         .override_progjudge_bpm
         .filter(|v| *v > 0.0 && v.is_finite())
         .unwrap_or(raw.header.progjudge_bpm);
     let progjudge_aer = opts
         .override_progjudge_aer
-        .filter(|v| *v > 0.0 && v.is_finite())
+        .filter(|v| v.is_finite())
         .unwrap_or(raw.header.progjudge_aer);
+    let is_tutorial = raw.header.tutorial;
 
-    // Resolve abs_tick for every raw note and sort stably by (abs_tick, line_no).
-    let mut resolved_notes: Vec<(i64, &RawNote)> = raw
-        .notes
-        .iter()
-        .map(|n| (timeline.measure_tick_to_abs_tick(n.measure, n.tick), n))
-        .collect();
-    resolved_notes.sort_by_key(|(t, n)| (*t, n.line_no));
+    // Precompute `SFL == 0` raw-ms intervals for `TUTORIAL != 0` strict open-interval suppression
+    // (`0x011fb740`: `sfl.start_ms < p.time_ms && p.time_ms < sfl.end_ms && sfl.speed == 0.0`).
+    let sfl_zero_ms: Vec<(f64, f64)> = if is_tutorial {
+        raw.speed_events
+            .iter()
+            .filter(|s| {
+                s.opcode.eq_ignore_ascii_case("SFL")
+                    && s.duration_ticks > 0
+                    && s.speed.abs() < 1e-6
+            })
+            .map(|s| {
+                let st = timeline.measure_tick_to_abs_tick(s.measure, s.tick);
+                let en = st.saturating_add(s.duration_ticks);
+                (
+                    timeline.abs_tick_to_time_ms(st),
+                    timeline.abs_tick_to_time_ms(en),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
-    // Collect `(abs_tick, lane, width)` of Air* and Flick children that can attach to a Slide tail
-    // (per specs/c2s_judge_math.md §2.2: Slide suppresses its tail tick if an AIR* or FLK attaches
-    // at `t == end_tick` on overlapping lanes).
-    // Also collect `(abs_tick, lane, width)` of explicit AIR*, explicit AAC, and playable ALD
-    // (`density > 0`) that suppress an AirHold (`AHD`/`AHX`/`ASD`/`ASC`) segment tail `AirAction`
-    // (per P1-8 verified on 0003_00.c2s, 0428_04.c2s, 8206_05.c2s).
-    let mut slide_tail_children: HashMap<i64, Vec<(i32, i32)>> = HashMap::new();
-    let mut air_hold_tail_suppressors: HashMap<i64, Vec<(i32, i32)>> = HashMap::new();
-    for (abs_tick, n) in &resolved_notes {
-        let is_air_or_flick = matches!(
-            n.op,
-            RawNoteOp::Flick
-                | RawNoteOp::AirUp
-                | RawNoteOp::AirDown
-                | RawNoteOp::AirUpLeft
-                | RawNoteOp::AirUpRight
-                | RawNoteOp::AirDownLeft
-                | RawNoteOp::AirDownRight
-                | RawNoteOp::AirHold
-                | RawNoteOp::AirHoldEx
-                | RawNoteOp::AirSlideStraight
-                | RawNoteOp::AirSlideCurve
-        );
-        if is_air_or_flick {
-            slide_tail_children
-                .entry(*abs_tick)
-                .or_default()
-                .push((n.lane, n.width));
-        }
+    // Pass 1: Authentic `FumenData::parseNotePass` (`0x011fc8a0`):
+    // Process raw notes strictly in file appearance order (`line_no`) with forward-scan chaining
+    // and attachment, enforcing `0.5 tick` (`1/192 beat`) tolerance, `slide_group`, `parent_type`,
+    // and `air_type == -1` mutual exclusion.
+    let mut drafts: Vec<DraftNote> = Vec::with_capacity(raw.notes.len());
+    // Synthetic-test fallbacks for orphan AIR/AHD/ASD lines with no preceding ground parent
+    // (0 occurrences across the entire official corpus).
+    let mut orphan_impulses: Vec<(AttachedAirImpulse, Option<NoteKind>)> = Vec::new();
+    let mut orphan_sustains: Vec<AttachedAirSustain> = Vec::new();
 
-        let suppresses_air_hold_tail = matches!(
-            n.op,
-            RawNoteOp::AirUp
-                | RawNoteOp::AirDown
-                | RawNoteOp::AirUpLeft
-                | RawNoteOp::AirUpRight
-                | RawNoteOp::AirDownLeft
-                | RawNoteOp::AirDownRight
-                | RawNoteOp::AirAction
-        ) || (matches!(n.op, RawNoteOp::AirCrush)
-            && n.air_crush_density.unwrap_or(0) > 0);
-        if suppresses_air_hold_tail {
-            air_hold_tail_suppressors
-                .entry(*abs_tick)
-                .or_default()
-                .push((n.lane, n.width));
-        }
-    }
-
-    // Separate notes into:
-    // 1. Ground point/hold notes (non-chain)
-    // 2. Chained Slide notes (`SLD`/`SLC`/`SXD`/`SXC`)
-    // 3. Chained Air-Slide notes (`ASC`/`ASD`)
-    // 4. Air / AirHold / AirCrush / AirAction notes
-    let mut ground_notes: Vec<NoteEvent> = Vec::new();
-    let mut slide_chains: Vec<PendingChain> = Vec::new();
-    let mut air_slide_chains: Vec<PendingChain> = Vec::new();
-    let mut air_attachments: Vec<(i64, &RawNote)> = Vec::new();
-
-    for (abs_tick, n) in resolved_notes {
+    for n in &raw.notes {
+        let st = timeline.measure_tick_to_abs_tick(n.measure, n.tick);
         match n.op {
             RawNoteOp::Tap | RawNoteOp::ExTap | RawNoteOp::Flick | RawNoteOp::Mine => {
-                let kind = match n.op {
-                    RawNoteOp::Tap => NoteKind::Tap,
-                    RawNoteOp::ExTap => NoteKind::ExTap,
-                    RawNoteOp::Flick => NoteKind::Flick,
-                    RawNoteOp::Mine => NoteKind::Mine,
+                let nt = match n.op {
+                    RawNoteOp::Tap => 0,
+                    RawNoteOp::ExTap => 4,
+                    RawNoteOp::Flick => 6,
+                    RawNoteOp::Mine => 11,
                     _ => unreachable!(),
                 };
-                let time_ms = timeline.abs_tick_to_time_ms(abs_tick) + opts.offset_ms;
-                ground_notes.push(NoteEvent {
-                    id: 0,
-                    kind,
+                drafts.push(DraftNote {
+                    note_type: nt,
+                    raw_opcode: n.raw_opcode.clone(),
+                    is_ex: matches!(n.op, RawNoteOp::ExTap),
+                    is_heaven_hold: false,
+                    modifier: n.modifier.clone(),
                     measure: n.measure,
                     tick: n.tick,
-                    abs_tick,
-                    time_ms,
-                    end_abs_tick: abs_tick,
-                    end_time_ms: time_ms,
+                    start_tick: st,
+                    end_tick: st,
                     lane: n.lane,
                     width: n.width,
-                    height: 0.0,
-                    raw_opcode: n.raw_opcode.clone(),
-                    judge_ticks_ms: vec![time_ms],
-                    path: Vec::new(),
-                    parent_id: None,
+                    end_lane: n.lane,
+                    end_width: n.width,
+                    start_height: 0.0,
+                    slide_group: 0,
+                    ground_segs: Vec::new(),
+                    ald_density: 0,
+                    ald_color: String::new(),
+                    air_type: -1,
+                    attached_impulse: None,
+                    attached_sustain: None,
                 });
             }
             RawNoteOp::Hold | RawNoteOp::ExHold => {
-                let end_tick = abs_tick.saturating_add(n.duration_ticks);
-                let time_ms = timeline.abs_tick_to_time_ms(abs_tick) + opts.offset_ms;
-                let end_time_ms = timeline.abs_tick_to_time_ms(end_tick) + opts.offset_ms;
-                // Per specs/c2s_judge_math.md §2.2 & GV-3: Hold uses include_end = false (strictly interior ticks).
-                let judge_ticks_ms = generate_progressive_judge_ticks(
-                    &timeline,
-                    abs_tick,
-                    end_tick,
-                    progjudge_bpm,
-                    progjudge_aer,
-                    false,
-                    opts.offset_ms,
-                );
-                let path = vec![
-                    PathControlPoint {
-                        abs_tick,
-                        time_ms,
-                        lane: n.lane as f64,
-                        width: n.width as f64,
-                        is_curve: false,
-                        height: 0.0,
-                    },
-                    PathControlPoint {
-                        abs_tick: end_tick,
-                        time_ms: end_time_ms,
-                        lane: n.lane as f64,
-                        width: n.width as f64,
-                        is_curve: false,
-                        height: 0.0,
-                    },
-                ];
-                ground_notes.push(NoteEvent {
-                    id: 0,
-                    kind: NoteKind::Hold,
+                let en = st.saturating_add(n.duration_ticks);
+                drafts.push(DraftNote {
+                    note_type: 1,
+                    raw_opcode: n.raw_opcode.clone(),
+                    is_ex: matches!(n.op, RawNoteOp::ExHold),
+                    is_heaven_hold: false,
+                    modifier: n.modifier.clone(),
                     measure: n.measure,
                     tick: n.tick,
-                    abs_tick,
-                    time_ms,
-                    end_abs_tick: end_tick,
-                    end_time_ms,
+                    start_tick: st,
+                    end_tick: en,
                     lane: n.lane,
                     width: n.width,
-                    height: 0.0,
-                    raw_opcode: n.raw_opcode.clone(),
-                    judge_ticks_ms,
-                    path,
-                    parent_id: None,
+                    end_lane: n.lane,
+                    end_width: n.width,
+                    start_height: 0.0,
+                    slide_group: 0,
+                    ground_segs: Vec::new(),
+                    ald_density: 0,
+                    ald_color: String::new(),
+                    air_type: -1,
+                    attached_impulse: None,
+                    attached_sustain: None,
                 });
+            }
+            RawNoteOp::HeavenHold | RawNoteOp::ExHeavenHold => {
+                let en = st.saturating_add(n.duration_ticks);
+                let is_ex = matches!(n.op, RawNoteOp::ExHeavenHold);
+                let sh_x10 = quantize_height_x10(n.start_height);
+                let eh_x10 = quantize_height_x10(n.end_height);
+                let seg = GroundSeg {
+                    start_tick: st,
+                    end_tick: en,
+                    start_lane: n.lane,
+                    start_width: n.width,
+                    start_height: n.start_height,
+                    end_lane: n.end_lane,
+                    end_width: n.end_width,
+                    end_height: n.end_height,
+                    end_height_x10: eh_x10,
+                    end_height2_x10: 0,
+                    is_joint: true,
+                    is_curve: false,
+                };
+                // Forward scan `0x011fd5a0..0x011fd67a` for HHD/HHX visual segment chaining.
+                let matched = drafts.iter_mut().find(|d| {
+                    if d.note_type != 13
+                        || d.is_ex != is_ex
+                        || d.slide_group != n.slide_group
+                        || d.ground_segs.is_empty()
+                    {
+                        return false;
+                    }
+                    if is_ex && d.modifier != n.modifier {
+                        return false;
+                    }
+                    let last = d.ground_segs.last().unwrap();
+                    last.end_lane == n.lane
+                        && last.end_width == n.width
+                        && ticks_match_chusan(last.end_tick, st)
+                        && last.end_height_x10 == sh_x10
+                });
+                if let Some(parent) = matched {
+                    parent.ground_segs.push(seg);
+                    parent.end_tick = en;
+                    parent.end_lane = n.end_lane;
+                    parent.end_width = n.end_width;
+                } else {
+                    drafts.push(DraftNote {
+                        note_type: 13,
+                        raw_opcode: n.raw_opcode.clone(),
+                        is_ex,
+                        is_heaven_hold: true,
+                        modifier: n.modifier.clone(),
+                        measure: n.measure,
+                        tick: n.tick,
+                        start_tick: st,
+                        end_tick: en,
+                        lane: n.lane,
+                        width: n.width,
+                        end_lane: n.end_lane,
+                        end_width: n.end_width,
+                        start_height: n.start_height,
+                        slide_group: n.slide_group,
+                        ground_segs: vec![seg],
+                        ald_density: 0,
+                        ald_color: String::new(),
+                        air_type: -1,
+                        attached_impulse: None,
+                        attached_sustain: None,
+                    });
+                }
             }
             RawNoteOp::SlideStraight
             | RawNoteOp::SlideCurve
             | RawNoteOp::ExSlideStraight
             | RawNoteOp::ExSlideCurve => {
-                let end_tick = abs_tick.saturating_add(n.duration_ticks);
+                let en = st.saturating_add(n.duration_ticks);
+                let is_joint = matches!(n.op, RawNoteOp::SlideStraight | RawNoteOp::ExSlideStraight);
                 let is_curve = matches!(n.op, RawNoteOp::SlideCurve | RawNoteOp::ExSlideCurve);
-                let seg = ChainSegment {
-                    start_tick: abs_tick,
-                    end_tick,
-                    start_lane: n.lane as f64,
-                    start_width: n.width as f64,
+                let seg = GroundSeg {
+                    start_tick: st,
+                    end_tick: en,
+                    start_lane: n.lane,
+                    start_width: n.width,
                     start_height: 0.0,
-                    end_lane: n.end_lane as f64,
-                    end_width: n.end_width as f64,
+                    end_lane: n.end_lane,
+                    end_width: n.end_width,
                     end_height: 0.0,
+                    end_height_x10: 0,
+                    end_height2_x10: 0,
+                    is_joint,
                     is_curve,
                 };
-
-                // Try extending an existing open slide chain ending at (abs_tick, lane, width) (FIFO pairing).
-                let attached = if is_slide_continuation_parent(&n.parent_type) {
-                    slide_chains
-                        .iter_mut()
-                        .find(|c| {
-                            !c.extended
-                                && c.end_tick == abs_tick
-                                && c.end_lane == n.lane
-                                && c.end_width == n.width
-                        })
+                // Authentic `0x011fcd59..0x011fcdba`: forward scan matching `type==2`,
+                // `slide_group`, `last.end_lane == lane`, `last.end_width == width`,
+                // `MeasureBeat::neq(last.end, st) == false` (does NOT check `is_ex`).
+                let matched = drafts.iter_mut().find(|d| {
+                    if d.note_type != 2 || d.slide_group != n.slide_group || d.ground_segs.is_empty()
+                    {
+                        return false;
+                    }
+                    let last = d.ground_segs.last().unwrap();
+                    last.end_lane == n.lane
+                        && last.end_width == n.width
+                        && ticks_match_chusan(last.end_tick, st)
+                });
+                if let Some(parent) = matched {
+                    parent.ground_segs.push(seg);
+                    parent.end_tick = en;
+                    parent.end_lane = n.end_lane;
+                    parent.end_width = n.end_width;
                 } else {
-                    None
-                };
-
-                if let Some(chain) = attached {
-                    chain.end_tick = end_tick;
-                    chain.end_lane = n.end_lane;
-                    chain.end_width = n.end_width;
-                    chain.segments.push(seg);
-                } else {
-                    slide_chains.push(PendingChain {
-                        kind: NoteKind::Slide,
+                    drafts.push(DraftNote {
+                        note_type: 2,
                         raw_opcode: n.raw_opcode.clone(),
+                        is_ex: matches!(n.op, RawNoteOp::ExSlideStraight | RawNoteOp::ExSlideCurve),
+                        is_heaven_hold: false,
+                        modifier: n.modifier.clone(),
                         measure: n.measure,
                         tick: n.tick,
-                        start_tick: abs_tick,
-                        end_tick,
-                        start_lane: n.lane,
-                        start_width: n.width,
+                        start_tick: st,
+                        end_tick: en,
+                        lane: n.lane,
+                        width: n.width,
                         end_lane: n.end_lane,
                         end_width: n.end_width,
                         start_height: 0.0,
-                        end_height: 0.0,
-                        parent_type: n.parent_type.clone(),
-                        segments: vec![seg],
-                        extended: false,
+                        slide_group: n.slide_group,
+                        ground_segs: vec![seg],
+                        ald_density: 0,
+                        ald_color: String::new(),
+                        air_type: -1,
+                        attached_impulse: None,
+                        attached_sustain: None,
                     });
                 }
             }
-            RawNoteOp::AirHold
-            | RawNoteOp::AirHoldEx
-            | RawNoteOp::AirSlideStraight
-            | RawNoteOp::AirSlideCurve => {
-                let end_tick = abs_tick.saturating_add(n.duration_ticks);
-                let is_curve = matches!(n.op, RawNoteOp::AirSlideCurve);
-                let is_ahd = matches!(n.op, RawNoteOp::AirHold | RawNoteOp::AirHoldEx);
-                let mut seg = ChainSegment {
-                    start_tick: abs_tick,
-                    end_tick,
-                    start_lane: n.lane as f64,
-                    start_width: n.width as f64,
-                    start_height: n.start_height,
-                    end_lane: n.end_lane as f64,
-                    end_width: n.end_width as f64,
-                    end_height: n.end_height,
-                    is_curve,
-                };
-
-                let attached = if is_air_slide_continuation_parent(&n.parent_type) {
-                    air_slide_chains.iter_mut().find(|c| {
-                        !c.extended
-                            && c.end_tick == abs_tick
-                            && c.end_lane == n.lane
-                            && c.end_width == n.width
-                            && (is_ahd || (c.end_height - n.start_height).abs() < 0.05)
-                    })
-                } else {
-                    None
-                };
-
-                if let Some(chain) = attached {
-                    if is_ahd {
-                        seg.start_height = chain.end_height;
-                        seg.end_height = chain.end_height;
-                    }
-                    chain.end_tick = end_tick;
-                    chain.end_lane = n.end_lane;
-                    chain.end_width = n.end_width;
-                    chain.end_height = seg.end_height;
-                    chain.segments.push(seg);
-                } else {
-                    air_slide_chains.push(PendingChain {
-                        kind: NoteKind::AirHold,
-                        raw_opcode: n.raw_opcode.clone(),
-                        measure: n.measure,
-                        tick: n.tick,
-                        start_tick: abs_tick,
-                        end_tick,
-                        start_lane: n.lane,
-                        start_width: n.width,
-                        end_lane: n.end_lane,
-                        end_width: n.end_width,
-                        start_height: n.start_height,
-                        end_height: n.end_height,
-                        parent_type: n.parent_type.clone(),
-                        segments: vec![seg],
-                        extended: false,
-                    });
-                }
-            }
-            RawNoteOp::AirUp
-            | RawNoteOp::AirDown
-            | RawNoteOp::AirUpLeft
-            | RawNoteOp::AirUpRight
-            | RawNoteOp::AirDownLeft
-            | RawNoteOp::AirDownRight
-            | RawNoteOp::AirCrush
-            | RawNoteOp::AirAction => {
-                air_attachments.push((abs_tick, n));
-            }
-        }
-    }
-
-    // Materialize chained slides into ground_notes.
-    for chain in slide_chains {
-        let time_ms = timeline.abs_tick_to_time_ms(chain.start_tick) + opts.offset_ms;
-        let end_time_ms = timeline.abs_tick_to_time_ms(chain.end_tick) + opts.offset_ms;
-        let has_tail_child = slide_tail_children
-            .get(&chain.end_tick)
-            .map(|children| {
-                let s0 = chain.end_lane;
-                let s1 = chain.end_lane + chain.end_width;
-                children.iter().any(|&(cl, cw)| {
-                    let c0 = cl;
-                    let c1 = cl + cw;
-                    c0 < s1 && s0 < c1
-                })
-            })
-            .unwrap_or(false);
-        let judge_ticks_ms = generate_progressive_judge_ticks(
-            &timeline,
-            chain.start_tick,
-            chain.end_tick,
-            progjudge_bpm,
-            progjudge_aer,
-            !has_tail_child,
-            opts.offset_ms,
-        );
-        let path = build_chain_path(&timeline, &chain.segments, opts.curve_subdivisions, opts.offset_ms);
-        ground_notes.push(NoteEvent {
-            id: 0,
-            kind: chain.kind,
-            measure: chain.measure,
-            tick: chain.tick,
-            abs_tick: chain.start_tick,
-            time_ms,
-            end_abs_tick: chain.end_tick,
-            end_time_ms,
-            lane: chain.start_lane,
-            width: chain.start_width,
-            height: 0.0,
-            raw_opcode: chain.raw_opcode,
-            judge_ticks_ms,
-            path,
-            parent_id: None,
-        });
-    }
-
-    // Sort ground notes deterministically and assign temporary IDs so air notes can link parent_id.
-    ground_notes.sort_by(|a, b| {
-        a.abs_tick
-            .cmp(&b.abs_tick)
-            .then_with(|| a.lane.cmp(&b.lane))
-            .then_with(|| a.width.cmp(&b.width))
-    });
-
-    // Build lookup index for parent ground notes by (end_abs_tick, lane, width) and (abs_tick, lane, width).
-    let mut parent_index_start: HashMap<(i64, i32, i32), usize> = HashMap::new();
-    let mut parent_index_end: HashMap<(i64, i32, i32), usize> = HashMap::new();
-    for (idx, gn) in ground_notes.iter().enumerate() {
-        parent_index_start.insert((gn.abs_tick, gn.lane, gn.width), idx);
-        let (end_l, end_w) = gn
-            .path
-            .last()
-            .map(|p| (p.lane.round() as i32, p.width.round() as i32))
-            .unwrap_or((gn.lane, gn.width));
-        parent_index_end.insert((gn.end_abs_tick, end_l, end_w), idx);
-    }
-
-    let find_parent_idx = |abs_tick: i64, lane: i32, width: i32, parent_type: &Option<String>| -> Option<usize> {
-        // Hold/Slide tail airs match parent end_abs_tick; Tap/ExTap/Flick airs match start abs_tick.
-        if matches!(
-            parent_type.as_deref(),
-            Some("HLD" | "HXD" | "SLD" | "SLC" | "SXD" | "SXC")
-        ) {
-            parent_index_end
-                .get(&(abs_tick, lane, width))
-                .or_else(|| parent_index_start.get(&(abs_tick, lane, width)))
-                .copied()
-        } else {
-            parent_index_start
-                .get(&(abs_tick, lane, width))
-                .or_else(|| parent_index_end.get(&(abs_tick, lane, width)))
-                .copied()
-        }
-    };
-
-    // Materialize chained Air-Hold / Air-Slide chains (`AHD`/`AHX`/`ASD`/`ASC`).
-    // Per P1-8: no judge unit at `start_tick`; interior `[AIRHOLD]` presence ticks strictly in
-    // `(start_tick, end_tick)` excluding segment endpoints, plus a purple `AirAction` (`AAC`)
-    // check at every segment's `end_tick` (unless suppressed by an explicit `AIR*`, explicit
-    // `AAC`, or playable `ALD` overlapping at that endpoint).
-    let mut air_notes: Vec<(Option<usize>, NoteEvent)> = Vec::new();
-    let res_i64 = timeline.resolution.max(1);
-    for chain in air_slide_chains {
-        let time_ms = timeline.abs_tick_to_time_ms(chain.start_tick) + opts.offset_ms;
-        let end_time_ms = timeline.abs_tick_to_time_ms(chain.end_tick) + opts.offset_ms;
-        let seg_end_ticks: Vec<i64> = chain.segments.iter().map(|s| s.end_tick).collect();
-        let judge_ticks_ms = generate_air_hold_interior_ticks(
-            &timeline,
-            chain.start_tick,
-            chain.end_tick,
-            progjudge_bpm,
-            progjudge_aer,
-            &seg_end_ticks,
-            opts.offset_ms,
-        );
-        let path = build_chain_path(&timeline, &chain.segments, opts.curve_subdivisions, opts.offset_ms);
-        let parent_idx = find_parent_idx(
-            chain.start_tick,
-            chain.start_lane,
-            chain.start_width,
-            &chain.parent_type,
-        );
-        air_notes.push((
-            parent_idx,
-            NoteEvent {
-                id: 0,
-                kind: NoteKind::AirHold,
-                measure: chain.measure,
-                tick: chain.tick,
-                abs_tick: chain.start_tick,
-                time_ms,
-                end_abs_tick: chain.end_tick,
-                end_time_ms,
-                lane: chain.start_lane,
-                width: chain.start_width,
-                height: chain.start_height,
-                raw_opcode: chain.raw_opcode,
-                judge_ticks_ms,
-                path,
-                parent_id: None,
-            },
-        ));
-
-        for seg in &chain.segments {
-            if seg.end_tick <= seg.start_tick {
-                continue;
-            }
-            let seg_lane = seg.end_lane.round() as i32;
-            let seg_width = seg.end_width.round().max(1.0) as i32;
-            let is_suppressed = air_hold_tail_suppressors
-                .get(&seg.end_tick)
-                .map(|children| {
-                    let s0 = seg_lane;
-                    let s1 = seg_lane + seg_width;
-                    children.iter().any(|&(cl, cw)| {
-                        let c0 = cl;
-                        let c1 = cl + cw;
-                        c0 < s1 && s0 < c1
-                    })
-                })
-                .unwrap_or(false);
-            if !is_suppressed {
-                let seg_end_ms = timeline.abs_tick_to_time_ms(seg.end_tick) + opts.offset_ms;
-                air_notes.push((
-                    None,
-                    NoteEvent {
-                        id: 0,
-                        kind: NoteKind::AirAction,
-                        measure: (seg.end_tick / res_i64) as i32,
-                        tick: (seg.end_tick % res_i64) as i32,
-                        abs_tick: seg.end_tick,
-                        time_ms: seg_end_ms,
-                        end_abs_tick: seg.end_tick,
-                        end_time_ms: seg_end_ms,
-                        lane: seg_lane,
-                        width: seg_width,
-                        height: seg.end_height,
-                        raw_opcode: "AAC".to_string(),
-                        judge_ticks_ms: vec![seg_end_ms],
-                        path: Vec::new(),
-                        parent_id: None,
-                    },
-                ));
-            }
-        }
-    }
-
-    // Materialize standalone Air / AirHold / AirCrush / AirAction notes.
-    for (abs_tick, n) in air_attachments {
-        let time_ms = timeline.abs_tick_to_time_ms(abs_tick) + opts.offset_ms;
-        match n.op {
             RawNoteOp::AirUp
             | RawNoteOp::AirDown
             | RawNoteOp::AirUpLeft
@@ -877,133 +968,1079 @@ pub fn compile_raw_chart(
                     RawNoteOp::AirDownRight => NoteKind::AirDownRight,
                     _ => unreachable!(),
                 };
-                let parent_idx = find_parent_idx(abs_tick, n.lane, n.width, &n.parent_type);
-                air_notes.push((
-                    parent_idx,
+                let ptype = parent_type_code(n.parent_type.as_deref());
+                let impulse = AttachedAirImpulse {
+                    kind,
+                    raw_opcode: n.raw_opcode.clone(),
+                    measure: n.measure,
+                    tick: n.tick,
+                    abs_tick: st,
+                    lane: n.lane,
+                    width: n.width,
+                };
+                // Authentic `0x011fd6f0..0x011fd73b`: forward scan with `air_type == -1`
+                // mutual exclusion and exact `parent_type` match.
+                let matched = drafts.iter_mut().find(|d| {
+                    d.air_type == -1
+                        && (ptype < 0 || d.note_type == ptype)
+                        && d.end_lane == n.lane
+                        && d.end_width == n.width
+                        && ticks_match_chusan(d.end_tick, st)
+                });
+                if let Some(parent) = matched {
+                    parent.air_type = 3;
+                    parent.attached_impulse = Some(impulse);
+                } else {
+                    orphan_impulses.push((impulse, ground_code_to_note_kind(ptype)));
+                }
+            }
+            RawNoteOp::AirHold | RawNoteOp::AirHoldEx => {
+                let en = st.saturating_add(n.duration_ticks);
+                let has_end = matches!(n.op, RawNoteOp::AirHold);
+                let ptype = parent_type_code(n.parent_type.as_deref());
+                let seg = AirSeg {
+                    start_tick: st,
+                    end_tick: en,
+                    start_lane: n.lane,
+                    start_width: n.width,
+                    start_height: n.start_height,
+                    end_lane: n.lane,
+                    end_width: n.width,
+                    end_height: n.end_height,
+                    end_height_x10: quantize_height_x10(n.end_height),
+                    is_action: has_end,
+                    is_curve: false,
+                };
+
+                // Authentic `0x011fd910..0x011fd9d9` single forward scan.
+                let mut attached = false;
+                for d in &mut drafts {
+                    if d.end_lane != n.lane || d.end_width != n.width {
+                        continue;
+                    }
+                    if d.air_type == 5 && ptype == 5 {
+                        if let Some(ref mut sus) = d.attached_sustain {
+                            if ticks_match_chusan(sus.end_tick, st) {
+                                // `0x011fd95b`: push intermediate split ONLY if previous segment
+                                // had `has_end_action == true` (`AHD`); `AHX` merely extends `end`.
+                                if sus.has_end_action {
+                                    sus.segs.push(seg.clone());
+                                } else if let Some(last) = sus.segs.last_mut() {
+                                    last.end_tick = en;
+                                    last.is_action = has_end;
+                                }
+                                sus.end_tick = en;
+                                sus.has_end_action = has_end;
+                                attached = true;
+                                break;
+                            }
+                        }
+                    } else if (ptype < 0 || d.note_type == ptype)
+                        && ticks_match_chusan(d.end_tick, st)
+                        && d.air_type == -1
+                    {
+                        d.air_type = 5;
+                        d.attached_sustain = Some(AttachedAirSustain {
+                            air_type: 5,
+                            raw_opcode: n.raw_opcode.clone(),
+                            measure: n.measure,
+                            tick: n.tick,
+                            start_tick: st,
+                            end_tick: en,
+                            lane: n.lane,
+                            width: n.width,
+                            start_height: n.start_height,
+                            has_end_action: has_end,
+                            segs: vec![seg.clone()],
+                            air_parent_kind: ground_code_to_note_kind(d.note_type),
+                        });
+                        attached = true;
+                        break;
+                    }
+                }
+                if !attached {
+                    // Synthetic-test orphan fallback.
+                    let mut extended_orphan = false;
+                    if ptype == 5 {
+                        for sus in &mut orphan_sustains {
+                            if sus.air_type == 5
+                                && sus.lane == n.lane
+                                && sus.width == n.width
+                                && ticks_match_chusan(sus.end_tick, st)
+                            {
+                                if sus.has_end_action {
+                                    sus.segs.push(seg.clone());
+                                } else if let Some(last) = sus.segs.last_mut() {
+                                    last.end_tick = en;
+                                    last.is_action = has_end;
+                                }
+                                sus.end_tick = en;
+                                sus.has_end_action = has_end;
+                                extended_orphan = true;
+                                break;
+                            }
+                        }
+                    }
+                    if !extended_orphan {
+                        orphan_sustains.push(AttachedAirSustain {
+                            air_type: 5,
+                            raw_opcode: n.raw_opcode.clone(),
+                            measure: n.measure,
+                            tick: n.tick,
+                            start_tick: st,
+                            end_tick: en,
+                            lane: n.lane,
+                            width: n.width,
+                            start_height: n.start_height,
+                            has_end_action: has_end,
+                            segs: vec![seg],
+                            air_parent_kind: ground_code_to_note_kind(ptype),
+                        });
+                    }
+                }
+            }
+            RawNoteOp::AirSlideStraight | RawNoteOp::AirSlideCurve => {
+                let en = st.saturating_add(n.duration_ticks);
+                let is_action = matches!(n.op, RawNoteOp::AirSlideStraight);
+                let is_curve = matches!(n.op, RawNoteOp::AirSlideCurve);
+                let sh_x10 = quantize_height_x10(n.start_height);
+                let eh_x10 = quantize_height_x10(n.end_height);
+                let seg = AirSeg {
+                    start_tick: st,
+                    end_tick: en,
+                    start_lane: n.lane,
+                    start_width: n.width,
+                    start_height: n.start_height,
+                    end_lane: n.end_lane,
+                    end_width: n.end_width,
+                    end_height: n.end_height,
+                    end_height_x10: eh_x10,
+                    is_action,
+                    is_curve,
+                };
+                let pstr = n.parent_type.as_deref().map(|s| s.trim());
+                let is_cont = matches!(pstr, Some(v) if v.eq_ignore_ascii_case("ASD") || v.eq_ignore_ascii_case("ASC"));
+                if is_cont {
+                    let want_act = matches!(pstr, Some(v) if v.eq_ignore_ascii_case("ASD"));
+                    // Authentic `0x011fdcf2..0x011fdd8d`: forward scan matching `air_type == 8`,
+                    // `end_tick`, `end_lane`, `end_width`, `end_height_x10`, and `is_action == want_act`.
+                    let mut attached = false;
+                    for d in &mut drafts {
+                        if d.air_type != 8 {
+                            continue;
+                        }
+                        if let Some(ref mut sus) = d.attached_sustain {
+                            if let Some(last) = sus.segs.last() {
+                                if ticks_match_chusan(last.end_tick, st)
+                                    && last.end_lane == n.lane
+                                    && last.end_width == n.width
+                                    && last.end_height_x10 == sh_x10
+                                    && last.is_action == want_act
+                                {
+                                    sus.segs.push(seg.clone());
+                                    sus.end_tick = en;
+                                    sus.has_end_action = is_action;
+                                    attached = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !attached {
+                        for sus in &mut orphan_sustains {
+                            if sus.air_type != 8 {
+                                continue;
+                            }
+                            if let Some(last) = sus.segs.last() {
+                                if ticks_match_chusan(last.end_tick, st)
+                                    && last.end_lane == n.lane
+                                    && last.end_width == n.width
+                                    && last.end_height_x10 == sh_x10
+                                    && last.is_action == want_act
+                                {
+                                    sus.segs.push(seg.clone());
+                                    sus.end_tick = en;
+                                    sus.has_end_action = is_action;
+                                    attached = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if !attached {
+                        orphan_sustains.push(AttachedAirSustain {
+                            air_type: 8,
+                            raw_opcode: n.raw_opcode.clone(),
+                            measure: n.measure,
+                            tick: n.tick,
+                            start_tick: st,
+                            end_tick: en,
+                            lane: n.lane,
+                            width: n.width,
+                            start_height: n.start_height,
+                            has_end_action: is_action,
+                            segs: vec![seg],
+                            air_parent_kind: None,
+                        });
+                    }
+                } else {
+                    let ptype = parent_type_code(pstr);
+                    // Authentic `0x011fdbc0..0x011fdcd0`: forward scan matching ground parent
+                    // with `air_type == -1`.
+                    let matched = drafts.iter_mut().find(|d| {
+                        d.air_type == -1
+                            && (ptype < 0 || d.note_type == ptype)
+                            && ticks_match_chusan(d.end_tick, st)
+                            && d.end_lane == n.lane
+                            && d.end_width == n.width
+                    });
+                    if let Some(parent) = matched {
+                        parent.air_type = 8;
+                        parent.attached_sustain = Some(AttachedAirSustain {
+                            air_type: 8,
+                            raw_opcode: n.raw_opcode.clone(),
+                            measure: n.measure,
+                            tick: n.tick,
+                            start_tick: st,
+                            end_tick: en,
+                            lane: n.lane,
+                            width: n.width,
+                            start_height: n.start_height,
+                            has_end_action: is_action,
+                            segs: vec![seg],
+                            air_parent_kind: ground_code_to_note_kind(parent.note_type),
+                        });
+                    } else {
+                        orphan_sustains.push(AttachedAirSustain {
+                            air_type: 8,
+                            raw_opcode: n.raw_opcode.clone(),
+                            measure: n.measure,
+                            tick: n.tick,
+                            start_tick: st,
+                            end_tick: en,
+                            lane: n.lane,
+                            width: n.width,
+                            start_height: n.start_height,
+                            has_end_action: is_action,
+                            segs: vec![seg],
+                            air_parent_kind: ground_code_to_note_kind(ptype),
+                        });
+                    }
+                }
+            }
+            RawNoteOp::AirCrush => {
+                let en = st.saturating_add(n.duration_ticks);
+                let density = n.air_crush_density.unwrap_or(0);
+                let color = n.modifier.as_deref().unwrap_or("DEF");
+                let sh_x10 = quantize_height_x10(n.start_height);
+                let eh_x10 = quantize_height_x10(n.end_height);
+                let seg = GroundSeg {
+                    start_tick: st,
+                    end_tick: en,
+                    start_lane: n.lane,
+                    start_width: n.width,
+                    start_height: n.start_height,
+                    end_lane: n.end_lane,
+                    end_width: n.end_width,
+                    end_height: n.end_height,
+                    end_height_x10: eh_x10,
+                    end_height2_x10: 0,
+                    is_joint: false,
+                    is_curve: false,
+                };
+                // Authentic `0x011fcf70..0x011fcfde`: forward chain merge on identical
+                // `(density, color, end_lane, end_width, end_tick, end_height_x10)`.
+                let matched = drafts.iter_mut().find(|d| {
+                    if d.note_type != 9
+                        || d.ald_density != density
+                        || d.ald_color != color
+                        || d.ground_segs.is_empty()
+                    {
+                        return false;
+                    }
+                    let last = d.ground_segs.last().unwrap();
+                    last.end_lane == n.lane
+                        && last.end_width == n.width
+                        && ticks_match_chusan(last.end_tick, st)
+                        && last.end_height_x10 == sh_x10
+                });
+                if let Some(parent) = matched {
+                    parent.ground_segs.push(seg);
+                    parent.end_tick = en;
+                    parent.end_lane = n.end_lane;
+                    parent.end_width = n.end_width;
+                } else {
+                    drafts.push(DraftNote {
+                        note_type: 9,
+                        raw_opcode: n.raw_opcode.clone(),
+                        is_ex: false,
+                        is_heaven_hold: false,
+                        modifier: n.modifier.clone(),
+                        measure: n.measure,
+                        tick: n.tick,
+                        start_tick: st,
+                        end_tick: en,
+                        lane: n.lane,
+                        width: n.width,
+                        end_lane: n.end_lane,
+                        end_width: n.end_width,
+                        start_height: n.start_height,
+                        slide_group: 0,
+                        ground_segs: vec![seg],
+                        ald_density: density,
+                        ald_color: color.to_string(),
+                        air_type: -1,
+                        attached_impulse: None,
+                        attached_sustain: None,
+                    });
+                }
+            }
+            RawNoteOp::AirSolid => {
+                let en = st.saturating_add(n.duration_ticks);
+                let color = n.modifier.as_deref().unwrap_or("DEF");
+                let sh_x10 = quantize_height_x10(n.start_height);
+                let sh2_x10 = quantize_height_x10(n.start_height2);
+                let eh_x10 = quantize_height_x10(n.end_height);
+                let eh2_x10 = quantize_height_x10(n.end_height2);
+                let seg = GroundSeg {
+                    start_tick: st,
+                    end_tick: en,
+                    start_lane: n.lane,
+                    start_width: n.width,
+                    start_height: n.start_height,
+                    end_lane: n.end_lane,
+                    end_width: n.end_width,
+                    end_height: n.end_height,
+                    end_height_x10: eh_x10,
+                    end_height2_x10: eh2_x10,
+                    is_joint: false,
+                    is_curve: false,
+                };
+                // Authentic `0x011fd25e..0x011fd345`: forward chain merge for decorative AirSolid.
+                let matched = drafts.iter_mut().find(|d| {
+                    if d.note_type != 10 || d.ald_color != color || d.ground_segs.is_empty() {
+                        return false;
+                    }
+                    let last = d.ground_segs.last().unwrap();
+                    last.end_lane == n.lane
+                        && last.end_width == n.width
+                        && ticks_match_chusan(last.end_tick, st)
+                        && last.end_height_x10 == sh_x10
+                        && last.end_height2_x10 == sh2_x10
+                });
+                if let Some(parent) = matched {
+                    parent.ground_segs.push(seg);
+                    parent.end_tick = en;
+                    parent.end_lane = n.end_lane;
+                    parent.end_width = n.end_width;
+                } else {
+                    drafts.push(DraftNote {
+                        note_type: 10,
+                        raw_opcode: n.raw_opcode.clone(),
+                        is_ex: false,
+                        is_heaven_hold: false,
+                        modifier: n.modifier.clone(),
+                        measure: n.measure,
+                        tick: n.tick,
+                        start_tick: st,
+                        end_tick: en,
+                        lane: n.lane,
+                        width: n.width,
+                        end_lane: n.end_lane,
+                        end_width: n.end_width,
+                        start_height: n.start_height,
+                        slide_group: 0,
+                        ground_segs: vec![seg],
+                        ald_density: 0,
+                        ald_color: color.to_string(),
+                        air_type: -1,
+                        attached_impulse: None,
+                        attached_sustain: None,
+                    });
+                }
+            }
+            RawNoteOp::AirAction => {
+                drafts.push(DraftNote {
+                    note_type: 7,
+                    raw_opcode: n.raw_opcode.clone(),
+                    is_ex: false,
+                    is_heaven_hold: false,
+                    modifier: None,
+                    measure: n.measure,
+                    tick: n.tick,
+                    start_tick: st,
+                    end_tick: st,
+                    lane: n.lane,
+                    width: n.width,
+                    end_lane: n.lane,
+                    end_width: n.width,
+                    start_height: n.start_height,
+                    slide_group: 0,
+                    ground_segs: Vec::new(),
+                    ald_density: 0,
+                    ald_color: String::new(),
+                    air_type: -1,
+                    attached_impulse: None,
+                    attached_sustain: None,
+                });
+            }
+        }
+    }
+
+    // Pass 2: Build `ProgJudge` ticks (`0x011f1a70`), `AirLadder` ticks (`0x011faac0`),
+    // `PROGJUDGE_AER` two-stage tail exclusion (`0x011f3802..0x011f3c7b`), `TUTORIAL SFL==0`
+    // open-interval suppression (`0x011fb740`), and materialize all `NoteEvent`s.
+    // Tuple layout: `(layer, parent_link, ground_slot, air_hold_slot, order, NoteEvent)`
+    // where `layer`: `0` = ground, `1` = AirImpulse/AirHold/AirCrush/AirSolid, `2` = AirAction.
+    let mut staged: Vec<(u8, ParentLink, Option<usize>, Option<usize>, usize, NoteEvent)> =
+        Vec::with_capacity(drafts.len() * 2);
+    let mut next_ground_slot: usize = 0;
+    let mut next_air_hold_slot: usize = 0;
+    let mut order_counter: usize = 0;
+
+    const MAX_TICKS: usize = 65_536;
+
+    for d in &drafts {
+        let time_ms = timeline.abs_tick_to_time_ms(d.start_tick) + opts.offset_ms;
+        let end_time_ms = timeline.abs_tick_to_time_ms(d.end_tick) + opts.offset_ms;
+        let mut ground_slot_for_children: Option<usize> = None;
+
+        match d.note_type {
+            0 | 4 | 6 | 11 => {
+                let kind = match d.note_type {
+                    0 => NoteKind::Tap,
+                    4 => NoteKind::ExTap,
+                    6 => NoteKind::Flick,
+                    11 => NoteKind::Mine,
+                    _ => unreachable!(),
+                };
+                let (hi_speed_group, scroll_speed) = resolve_visual_speed_attrs(
+                    &sla_areas,
+                    &timeline,
+                    d.start_tick,
+                    d.lane,
+                    d.width,
+                );
+                let g_slot = next_ground_slot;
+                next_ground_slot += 1;
+                ground_slot_for_children = Some(g_slot);
+                let ord = order_counter;
+                order_counter += 1;
+                staged.push((
+                    0,
+                    ParentLink::None,
+                    Some(g_slot),
+                    None,
+                    ord,
                     NoteEvent {
                         id: 0,
                         kind,
-                        measure: n.measure,
-                        tick: n.tick,
-                        abs_tick,
+                        measure: d.measure,
+                        tick: d.tick,
+                        abs_tick: d.start_tick,
                         time_ms,
-                        end_abs_tick: abs_tick,
+                        end_abs_tick: d.start_tick,
                         end_time_ms: time_ms,
-                        lane: n.lane,
-                        width: n.width,
+                        lane: d.lane,
+                        width: d.width,
                         height: 0.0,
-                        raw_opcode: n.raw_opcode.clone(),
+                        raw_opcode: d.raw_opcode.clone(),
                         judge_ticks_ms: vec![time_ms],
                         path: Vec::new(),
                         parent_id: None,
+                        hi_speed_group,
+                        scroll_speed,
+                        ..NoteEvent::default()
                     },
                 ));
             }
-            RawNoteOp::AirCrush => {
-                let end_tick = abs_tick.saturating_add(n.duration_ticks);
-                let end_time_ms = timeline.abs_tick_to_time_ms(end_tick) + opts.offset_ms;
-                let density = n.air_crush_density.unwrap_or(0);
-                let judge_ticks_ms =
-                    generate_air_crush_judge_ticks(&timeline, abs_tick, end_tick, density, opts.offset_ms);
-                let path = vec![
-                    PathControlPoint {
-                        abs_tick,
-                        time_ms,
-                        lane: n.lane as f64,
-                        width: n.width as f64,
-                        is_curve: false,
-                        height: n.start_height,
-                    },
-                    PathControlPoint {
-                        abs_tick: end_tick,
-                        time_ms: end_time_ms,
-                        lane: n.end_lane as f64,
-                        width: n.end_width as f64,
-                        is_curve: false,
-                        height: n.end_height,
-                    },
-                ];
-                air_notes.push((
+            1 | 13 => {
+                // Hold (`HLD`/`HXD`) & HeavenHold (`HHD`/`HHX`) (`0x011f2593..0x011f2c6f`):
+                // Head is `+1` (`T_JUDGE_TAP`); body ticks `kind=0` step from `start + step < end`;
+                // tail `kind=1, is_judge=true` is ALWAYS pushed before AER filtering.
+                let mut prog_ground = Vec::new();
+                let dur = d.end_tick.saturating_sub(d.start_tick);
+                let mut offset = fold_step(timeline.bpm_at_tick(d.start_tick), progjudge_bpm);
+                let mut guard = 0usize;
+                while offset < dur && guard < MAX_TICKS {
+                    guard += 1;
+                    let t = d.start_tick.saturating_add(offset);
+                    prog_ground.push(ProgJudgeTick {
+                        abs_tick: t,
+                        time_ms: timeline.abs_tick_to_time_ms(t) + opts.offset_ms,
+                        kind: 0,
+                        is_judge: true,
+                    });
+                    offset = offset.saturating_add(fold_step(timeline.bpm_at_tick(t), progjudge_bpm));
+                }
+                prog_ground.push(ProgJudgeTick {
+                    abs_tick: d.end_tick,
+                    time_ms: end_time_ms,
+                    kind: 1,
+                    is_judge: true,
+                });
+
+                // Ground `PROGJUDGE_AER` exclusion (`0x011f3822..0x011f3a47`):
+                // ONLY when `air_type ∈ {3, 5, 8}` (`FLK` NEVER triggers this!).
+                if matches!(d.air_type, 3 | 5 | 8) {
+                    if is_tutorial {
+                        for p in &mut prog_ground {
+                            p.is_judge = false;
+                        }
+                    } else if progjudge_aer >= 0.0 {
+                        for p in &mut prog_ground {
+                            let step = fold_step(timeline.bpm_at_tick(p.abs_tick), progjudge_bpm);
+                            let aer_margin = ((step as f64) * progjudge_aer).floor() as i64;
+                            if p.abs_tick.saturating_add(aer_margin) >= d.end_tick {
+                                p.is_judge = false;
+                            }
+                        }
+                    }
+                }
+                if is_tutorial && !sfl_zero_ms.is_empty() {
+                    for p in &mut prog_ground {
+                        let raw_ms = p.time_ms - opts.offset_ms;
+                        if sfl_zero_ms.iter().any(|&(s0, s1)| s0 < raw_ms && raw_ms < s1) {
+                            p.is_judge = false;
+                        }
+                    }
+                }
+
+                let mut judge_ticks_ms = Vec::with_capacity(prog_ground.len() + 1);
+                judge_ticks_ms.push(time_ms);
+                for p in &prog_ground {
+                    if p.is_judge {
+                        judge_ticks_ms.push(p.time_ms);
+                    }
+                }
+
+                let (head_group, head_speed) = resolve_visual_speed_attrs(
+                    &sla_areas,
+                    &timeline,
+                    d.start_tick,
+                    d.lane,
+                    d.width,
+                );
+                let path = if !d.ground_segs.is_empty() {
+                    build_ground_linear_path(&timeline, &sla_areas, &d.ground_segs, opts.offset_ms)
+                } else {
+                    let (tail_group, tail_speed) = resolve_visual_speed_attrs(
+                        &sla_areas,
+                        &timeline,
+                        d.end_tick,
+                        d.lane,
+                        d.width,
+                    );
+                    vec![
+                        PathControlPoint {
+                            abs_tick: d.start_tick,
+                            time_ms,
+                            lane: d.lane as f64,
+                            width: d.width as f64,
+                            is_curve: false,
+                            height: d.start_height,
+                            hi_speed_group: head_group,
+                            scroll_speed: head_speed,
+                        },
+                        PathControlPoint {
+                            abs_tick: d.end_tick,
+                            time_ms: end_time_ms,
+                            lane: d.end_lane as f64,
+                            width: d.end_width as f64,
+                            is_curve: false,
+                            height: d.start_height,
+                            hi_speed_group: tail_group,
+                            scroll_speed: tail_speed,
+                        },
+                    ]
+                };
+
+                let g_slot = next_ground_slot;
+                next_ground_slot += 1;
+                ground_slot_for_children = Some(g_slot);
+                let ord = order_counter;
+                order_counter += 1;
+                staged.push((
+                    0,
+                    ParentLink::None,
+                    Some(g_slot),
                     None,
+                    ord,
                     NoteEvent {
                         id: 0,
-                        kind: NoteKind::AirCrush,
-                        measure: n.measure,
-                        tick: n.tick,
-                        abs_tick,
+                        kind: NoteKind::Hold,
+                        measure: d.measure,
+                        tick: d.tick,
+                        abs_tick: d.start_tick,
                         time_ms,
-                        end_abs_tick: end_tick,
+                        end_abs_tick: d.end_tick,
                         end_time_ms,
-                        lane: n.lane,
-                        width: n.width,
-                        height: n.start_height,
-                        raw_opcode: n.raw_opcode.clone(),
+                        lane: d.lane,
+                        width: d.width,
+                        height: d.start_height,
+                        raw_opcode: d.raw_opcode.clone(),
                         judge_ticks_ms,
                         path,
                         parent_id: None,
+                        hi_speed_group: head_group,
+                        scroll_speed: head_speed,
+                        is_heaven_hold: d.is_heaven_hold,
+                        prog_judge_ticks: prog_ground,
+                        slide_group: d.slide_group,
+                        ..NoteEvent::default()
                     },
                 ));
             }
-            RawNoteOp::AirAction => {
-                air_notes.push((
+            2 => {
+                // Slide (`SLD`/`SLC`/`SXD`/`SXC`) (`0x011f1b53..0x011f258e`):
+                // Head is `+1` (`T_JUDGE_TAP`); `SLD`/`SXD` (`is_joint == true`) emits `kind=3`
+                // and resets grid; `SLC`/`SXC` (`is_joint == false`) steps continuously across
+                // segment boundaries; tail `kind=4, is_judge=true` is ALWAYS pushed before AER.
+                let mut prog_ground = Vec::new();
+                if !d.ground_segs.is_empty() {
+                    let segs = &d.ground_segs;
+                    let mut cur = segs[0].start_tick.saturating_add(fold_step(
+                        timeline.bpm_at_tick(segs[0].start_tick),
+                        progjudge_bpm,
+                    ));
+                    let mut guard = 0usize;
+                    for (si, seg) in segs.iter().enumerate() {
+                        if si > 0 && segs[si - 1].is_joint {
+                            prog_ground.push(ProgJudgeTick {
+                                abs_tick: seg.start_tick,
+                                time_ms: timeline.abs_tick_to_time_ms(seg.start_tick)
+                                    + opts.offset_ms,
+                                kind: 3,
+                                is_judge: true,
+                            });
+                            cur = seg.start_tick.saturating_add(fold_step(
+                                timeline.bpm_at_tick(seg.start_tick),
+                                progjudge_bpm,
+                            ));
+                        }
+                        while cur < seg.end_tick && guard < MAX_TICKS {
+                            guard += 1;
+                            prog_ground.push(ProgJudgeTick {
+                                abs_tick: cur,
+                                time_ms: timeline.abs_tick_to_time_ms(cur) + opts.offset_ms,
+                                kind: 2,
+                                is_judge: true,
+                            });
+                            cur = cur.saturating_add(fold_step(
+                                timeline.bpm_at_tick(cur),
+                                progjudge_bpm,
+                            ));
+                        }
+                    }
+                    let last_end = segs.last().unwrap().end_tick;
+                    prog_ground.push(ProgJudgeTick {
+                        abs_tick: last_end,
+                        time_ms: timeline.abs_tick_to_time_ms(last_end) + opts.offset_ms,
+                        kind: 4,
+                        is_judge: true,
+                    });
+                }
+
+                // Ground `PROGJUDGE_AER` exclusion (`0x011f3822..0x011f3a47`).
+                if matches!(d.air_type, 3 | 5 | 8) {
+                    if is_tutorial {
+                        for p in &mut prog_ground {
+                            p.is_judge = false;
+                        }
+                    } else if progjudge_aer >= 0.0 {
+                        for p in &mut prog_ground {
+                            let step = fold_step(timeline.bpm_at_tick(p.abs_tick), progjudge_bpm);
+                            let aer_margin = ((step as f64) * progjudge_aer).floor() as i64;
+                            if p.abs_tick.saturating_add(aer_margin) >= d.end_tick {
+                                p.is_judge = false;
+                            }
+                        }
+                    }
+                }
+                if is_tutorial && !sfl_zero_ms.is_empty() {
+                    for p in &mut prog_ground {
+                        let raw_ms = p.time_ms - opts.offset_ms;
+                        if sfl_zero_ms.iter().any(|&(s0, s1)| s0 < raw_ms && raw_ms < s1) {
+                            p.is_judge = false;
+                        }
+                    }
+                }
+
+                let mut judge_ticks_ms = Vec::with_capacity(prog_ground.len() + 1);
+                judge_ticks_ms.push(time_ms);
+                for p in &prog_ground {
+                    if p.is_judge {
+                        judge_ticks_ms.push(p.time_ms);
+                    }
+                }
+
+                let path =
+                    build_ground_linear_path(&timeline, &sla_areas, &d.ground_segs, opts.offset_ms);
+                let (hi_speed_group, scroll_speed) = path
+                    .first()
+                    .map(|p| (p.hi_speed_group, p.scroll_speed))
+                    .unwrap_or_else(|| {
+                        resolve_visual_speed_attrs(
+                            &sla_areas,
+                            &timeline,
+                            d.start_tick,
+                            d.lane,
+                            d.width,
+                        )
+                    });
+
+                let g_slot = next_ground_slot;
+                next_ground_slot += 1;
+                ground_slot_for_children = Some(g_slot);
+                let ord = order_counter;
+                order_counter += 1;
+                staged.push((
+                    0,
+                    ParentLink::None,
+                    Some(g_slot),
                     None,
+                    ord,
+                    NoteEvent {
+                        id: 0,
+                        kind: NoteKind::Slide,
+                        measure: d.measure,
+                        tick: d.tick,
+                        abs_tick: d.start_tick,
+                        time_ms,
+                        end_abs_tick: d.end_tick,
+                        end_time_ms,
+                        lane: d.lane,
+                        width: d.width,
+                        height: 0.0,
+                        raw_opcode: d.raw_opcode.clone(),
+                        judge_ticks_ms,
+                        path,
+                        parent_id: None,
+                        hi_speed_group,
+                        scroll_speed,
+                        prog_judge_ticks: prog_ground,
+                        slide_group: d.slide_group,
+                        ..NoteEvent::default()
+                    },
+                ));
+            }
+            9 => {
+                // AirLadder / AirCrush (`ALD`/`ACR`, `0x011faac0`):
+                // Built across the merged chain; `density <= 0 || end <= start` emits 0 ticks;
+                // otherwise `for (t = start; t < end; t += density) emit(t); if (t == end) emit(end);`.
+                let mut prog_ticks = Vec::new();
+                let mut judge_ticks_ms = Vec::new();
+                if d.ald_density > 0 && d.end_tick > d.start_tick {
+                    let mut t = d.start_tick;
+                    let mut guard = 0usize;
+                    while t < d.end_tick && guard < MAX_TICKS {
+                        guard += 1;
+                        let t_ms = timeline.abs_tick_to_time_ms(t) + opts.offset_ms;
+                        prog_ticks.push(ProgJudgeTick {
+                            abs_tick: t,
+                            time_ms: t_ms,
+                            kind: 8,
+                            is_judge: true,
+                        });
+                        judge_ticks_ms.push(t_ms);
+                        t = t.saturating_add(d.ald_density);
+                    }
+                    if t == d.end_tick {
+                        let t_ms = timeline.abs_tick_to_time_ms(d.end_tick) + opts.offset_ms;
+                        prog_ticks.push(ProgJudgeTick {
+                            abs_tick: d.end_tick,
+                            time_ms: t_ms,
+                            kind: 8,
+                            is_judge: true,
+                        });
+                        judge_ticks_ms.push(t_ms);
+                    }
+                }
+                let path =
+                    build_ground_linear_path(&timeline, &sla_areas, &d.ground_segs, opts.offset_ms);
+                let (hi_speed_group, scroll_speed) = path
+                    .first()
+                    .map(|p| (p.hi_speed_group, p.scroll_speed))
+                    .unwrap_or_else(|| {
+                        resolve_visual_speed_attrs(
+                            &sla_areas,
+                            &timeline,
+                            d.start_tick,
+                            d.lane,
+                            d.width,
+                        )
+                    });
+                let ord = order_counter;
+                order_counter += 1;
+                staged.push((
+                    1,
+                    ParentLink::None,
+                    None,
+                    None,
+                    ord,
+                    NoteEvent {
+                        id: 0,
+                        kind: NoteKind::AirCrush,
+                        measure: d.measure,
+                        tick: d.tick,
+                        abs_tick: d.start_tick,
+                        time_ms,
+                        end_abs_tick: d.end_tick,
+                        end_time_ms,
+                        lane: d.lane,
+                        width: d.width,
+                        height: d.start_height,
+                        raw_opcode: d.raw_opcode.clone(),
+                        judge_ticks_ms,
+                        path,
+                        parent_id: None,
+                        hi_speed_group,
+                        scroll_speed,
+                        prog_judge_ticks: prog_ticks,
+                        ..NoteEvent::default()
+                    },
+                ));
+            }
+            10 => {
+                // AirSolid (`ASO`, `0x011fd0aa`): pure decorative 3D prism, 0 judge units.
+                let path =
+                    build_ground_linear_path(&timeline, &sla_areas, &d.ground_segs, opts.offset_ms);
+                let (hi_speed_group, scroll_speed) = path
+                    .first()
+                    .map(|p| (p.hi_speed_group, p.scroll_speed))
+                    .unwrap_or_else(|| {
+                        resolve_visual_speed_attrs(
+                            &sla_areas,
+                            &timeline,
+                            d.start_tick,
+                            d.lane,
+                            d.width,
+                        )
+                    });
+                let ord = order_counter;
+                order_counter += 1;
+                staged.push((
+                    1,
+                    ParentLink::None,
+                    None,
+                    None,
+                    ord,
+                    NoteEvent {
+                        id: 0,
+                        kind: NoteKind::AirCrush,
+                        measure: d.measure,
+                        tick: d.tick,
+                        abs_tick: d.start_tick,
+                        time_ms,
+                        end_abs_tick: d.end_tick,
+                        end_time_ms,
+                        lane: d.lane,
+                        width: d.width,
+                        height: d.start_height,
+                        raw_opcode: d.raw_opcode.clone(),
+                        judge_ticks_ms: Vec::new(),
+                        path,
+                        parent_id: None,
+                        hi_speed_group,
+                        scroll_speed,
+                        is_air_solid: true,
+                        prog_judge_ticks: Vec::new(),
+                        ..NoteEvent::default()
+                    },
+                ));
+            }
+            7 => {
+                // Explicit standalone `AAC` / `AACT`.
+                let (hi_speed_group, scroll_speed) = resolve_visual_speed_attrs(
+                    &sla_areas,
+                    &timeline,
+                    d.start_tick,
+                    d.lane,
+                    d.width,
+                );
+                let ord = order_counter;
+                order_counter += 1;
+                staged.push((
+                    2,
+                    ParentLink::None,
+                    None,
+                    None,
+                    ord,
                     NoteEvent {
                         id: 0,
                         kind: NoteKind::AirAction,
-                        measure: n.measure,
-                        tick: n.tick,
-                        abs_tick,
+                        measure: d.measure,
+                        tick: d.tick,
+                        abs_tick: d.start_tick,
                         time_ms,
-                        end_abs_tick: abs_tick,
+                        end_abs_tick: d.start_tick,
                         end_time_ms: time_ms,
-                        lane: n.lane,
-                        width: n.width,
-                        height: n.start_height,
-                        raw_opcode: n.raw_opcode.clone(),
+                        lane: d.lane,
+                        width: d.width,
+                        height: d.start_height,
+                        raw_opcode: d.raw_opcode.clone(),
                         judge_ticks_ms: vec![time_ms],
                         path: Vec::new(),
                         parent_id: None,
+                        hi_speed_group,
+                        scroll_speed,
+                        ..NoteEvent::default()
                     },
                 ));
             }
             _ => {}
         }
+
+        // Materialize attached Air impulse (`air_type == 3`) or AirHold/AirSlide (`air_type == 5|8`).
+        if let Some(ref imp) = d.attached_impulse {
+            let imp_ms = timeline.abs_tick_to_time_ms(imp.abs_tick) + opts.offset_ms;
+            let (hi_speed_group, scroll_speed) =
+                resolve_visual_speed_attrs(&sla_areas, &timeline, imp.abs_tick, imp.lane, imp.width);
+            let p_link = ground_slot_for_children
+                .map(ParentLink::Ground)
+                .unwrap_or(ParentLink::None);
+            let ord = order_counter;
+            order_counter += 1;
+            staged.push((
+                1,
+                p_link,
+                None,
+                None,
+                ord,
+                NoteEvent {
+                    id: 0,
+                    kind: imp.kind,
+                    measure: imp.measure,
+                    tick: imp.tick,
+                    abs_tick: imp.abs_tick,
+                    time_ms: imp_ms,
+                    end_abs_tick: imp.abs_tick,
+                    end_time_ms: imp_ms,
+                    lane: imp.lane,
+                    width: imp.width,
+                    height: 0.0,
+                    raw_opcode: imp.raw_opcode.clone(),
+                    judge_ticks_ms: vec![imp_ms],
+                    path: Vec::new(),
+                    parent_id: None,
+                    hi_speed_group,
+                    scroll_speed,
+                    air_parent_kind: ground_code_to_note_kind(d.note_type),
+                    ..NoteEvent::default()
+                },
+            ));
+        }
+
+        if let Some(ref sus) = d.attached_sustain {
+            let p_link = ground_slot_for_children
+                .map(ParentLink::Ground)
+                .unwrap_or(ParentLink::None);
+            let ah_slot = next_air_hold_slot;
+            next_air_hold_slot += 1;
+            materialize_air_sustain(
+                sus,
+                p_link,
+                ah_slot,
+                &timeline,
+                &sla_areas,
+                progjudge_bpm,
+                progjudge_aer,
+                is_tutorial,
+                &sfl_zero_ms,
+                opts.offset_ms,
+                &mut staged,
+                &mut order_counter,
+            );
+        }
     }
 
-    // Merge ground and air notes, assign final stable 1-based IDs, and resolve parent_id.
-    let mut tagged: Vec<(bool, Option<usize>, usize, NoteEvent)> =
-        Vec::with_capacity(ground_notes.len() + air_notes.len());
-    for (g_idx, gn) in ground_notes.into_iter().enumerate() {
-        tagged.push((true, None, g_idx, gn));
-    }
-    for (p_idx, an) in air_notes {
-        tagged.push((false, p_idx, usize::MAX, an));
+    // Materialize any synthetic-test orphan Air impulses & AirHold/AirSlide chains.
+    for (imp, parent_kind) in &orphan_impulses {
+        let imp_ms = timeline.abs_tick_to_time_ms(imp.abs_tick) + opts.offset_ms;
+        let (hi_speed_group, scroll_speed) =
+            resolve_visual_speed_attrs(&sla_areas, &timeline, imp.abs_tick, imp.lane, imp.width);
+        let ord = order_counter;
+        order_counter += 1;
+        staged.push((
+            1,
+            ParentLink::None,
+            None,
+            None,
+            ord,
+            NoteEvent {
+                id: 0,
+                kind: imp.kind,
+                measure: imp.measure,
+                tick: imp.tick,
+                abs_tick: imp.abs_tick,
+                time_ms: imp_ms,
+                end_abs_tick: imp.abs_tick,
+                end_time_ms: imp_ms,
+                lane: imp.lane,
+                width: imp.width,
+                height: 0.0,
+                raw_opcode: imp.raw_opcode.clone(),
+                judge_ticks_ms: vec![imp_ms],
+                path: Vec::new(),
+                parent_id: None,
+                hi_speed_group,
+                scroll_speed,
+                air_parent_kind: *parent_kind,
+                ..NoteEvent::default()
+            },
+        ));
     }
 
-    // Sort all notes by (abs_tick, is_air, lane, width) so ground notes precede attached air notes.
-    tagged.sort_by(|a, b| {
-        a.3.abs_tick
-            .cmp(&b.3.abs_tick)
-            .then_with(|| (!a.0).cmp(&(!b.0)))
-            .then_with(|| a.3.lane.cmp(&b.3.lane))
-            .then_with(|| a.3.width.cmp(&b.3.width))
+    for sus in &orphan_sustains {
+        let ah_slot = next_air_hold_slot;
+        next_air_hold_slot += 1;
+        materialize_air_sustain(
+            sus,
+            ParentLink::None,
+            ah_slot,
+            &timeline,
+            &sla_areas,
+            progjudge_bpm,
+            progjudge_aer,
+            is_tutorial,
+            &sfl_zero_ms,
+            opts.offset_ms,
+            &mut staged,
+            &mut order_counter,
+        );
+    }
+
+    // Sort deterministically: (abs_tick, layer [ground < air < action], lane, width, order).
+    staged.sort_by(|a, b| {
+        a.5.abs_tick
+            .cmp(&b.5.abs_tick)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.5.lane.cmp(&b.5.lane))
+            .then_with(|| a.5.width.cmp(&b.5.width))
+            .then_with(|| a.4.cmp(&b.4))
     });
 
-    // Map old ground index -> final 1-based NoteEvent::id.
-    let mut ground_idx_to_id: HashMap<usize, u32> = HashMap::new();
-    for (final_idx, (is_ground, _, g_idx, note)) in tagged.iter_mut().enumerate() {
+    // Assign final stable 1-based IDs and build slot -> id lookup tables.
+    let mut ground_slot_to_id: HashMap<usize, u32> = HashMap::with_capacity(next_ground_slot);
+    let mut air_hold_slot_to_id: HashMap<usize, u32> = HashMap::with_capacity(next_air_hold_slot);
+    for (final_idx, (_, _, g_slot, ah_slot, _, note)) in staged.iter_mut().enumerate() {
         let id = (final_idx + 1) as u32;
         note.id = id;
-        if *is_ground {
-            ground_idx_to_id.insert(*g_idx, id);
+        if let Some(g) = *g_slot {
+            ground_slot_to_id.insert(g, id);
+        }
+        if let Some(ah) = *ah_slot {
+            air_hold_slot_to_id.insert(ah, id);
         }
     }
 
-    let mut notes: Vec<NoteEvent> = Vec::with_capacity(tagged.len());
-    for (_, parent_g_idx, _, mut note) in tagged {
-        if let Some(pg) = parent_g_idx {
-            note.parent_id = ground_idx_to_id.get(&pg).copied();
-        }
+    let mut notes: Vec<NoteEvent> = Vec::with_capacity(staged.len());
+    for (_, parent_link, _, _, _, mut note) in staged {
+        note.parent_id = match parent_link {
+            ParentLink::None => None,
+            ParentLink::Ground(g) => ground_slot_to_id.get(&g).copied(),
+            ParentLink::AirHold(ah) => air_hold_slot_to_id.get(&ah).copied(),
+        };
         if opts.mirror {
             note.lane = mirror_lane_i32(note.lane, note.width);
             note.kind = mirror_kind(note.kind);
@@ -1014,10 +2051,9 @@ pub fn compile_raw_chart(
         notes.push(note);
     }
 
-    // Compute total_judge_count (per specs/c2s_judge_math.md §1.1 & §2.2: includes Mine = +1 unit,
-    // matching official T_JUDGE_ALL and JudgeSession::total_notes()) and duration_ms.
-    // Decorative visual-only AirCrush notes (empty judge_ticks_ms) contribute 0 units and do not
-    // extend playable duration_ms.
+    // Compute exact `total_judge_count` (`T_JUDGE_ALL`) and `duration_ms`.
+    // Decorative visual-only `ALD (density <= 0 || end <= start)` and `ASO` have empty
+    // `judge_ticks_ms` (0 judge units) and do not extend playable `duration_ms`.
     let mut total_judge_count: u32 = 0;
     let mut duration_ms: f64 = 0.0;
     let mut max_any_end_ms: f64 = 0.0;
@@ -1039,7 +2075,7 @@ pub fn compile_raw_chart(
         }
     }
 
-    // Apply offset_ms to timeline segments as well so all timestamps share the same clock.
+    // Apply `offset_ms` to timeline segments so all timestamps share the same clock.
     let mut bpm_segments = timeline.bpm_segments;
     let mut meter_segments = timeline.meter_segments;
     let mut speed_events = timeline.speed_events;
@@ -1072,7 +2108,7 @@ pub fn compile_raw_chart(
         click_def: raw.header.click_def,
         progjudge_bpm,
         progjudge_aer,
-        tutorial: raw.header.tutorial,
+        tutorial: is_tutorial,
         total_judge_count,
         duration_ms,
         constant,
@@ -1085,5 +2121,6 @@ pub fn compile_raw_chart(
         speed_events,
         notes,
         warnings: raw.warnings.clone(),
+        is_tutorial,
     }
 }

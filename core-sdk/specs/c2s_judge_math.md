@@ -38,7 +38,7 @@ All event positions `(bar, tick)` satisfy $0 \le \text{lane} < 16$, $1 \le \text
 | **Visual Scroll** | `SFL` | `SFL <bar> <tick> <dur> <speed>` (5) | Global visual scroll multiplier over $[t, t+\text{dur})$. |
 | | `SLP` | `SLP <bar> <tick> <dur> <speed> <grp>` (6) | Per-group (`grp`) visual scroll multiplier over $[t, t+\text{dur})$. |
 | | `SLA` | `SLA <bar> <tick> <lane> <w> <dur> <grp>` (7) | Binds lanes $[\text{lane}, \text{lane}+w)$ during $[t, t+\text{dur})$ to `SLP` group `grp`. |
-| | `DCM` (`DCS`) | `DCM <bar> <tick> <dur> <speed>` (5) | Visual scroll speed/deceleration modifier over $[t, t+\text{dur})$. |
+| | `DCM` (`DCS`) | `DCM <bar> <tick> <dur> <speed>` (5) | Per-note / per-vertex Donkama scroll multiplier over half-open $[t, t+\text{dur})$; **never alters the global `SFL`/`SLP` timeline integral**. |
 | | `STP` | `STP <bar> <tick> <dur>` (4) | Visual scroll freeze ($\text{speed} = 0$) over $[t, t+\text{dur})$; **never pauses audio/judge time**. |
 | **Ground Tap** | `TAP` | `TAP <bar> <tick> <lane> <w>` (5) | Normal Tap (`NoteKind::Tap`). |
 | | `CHR` (`XTP`,`XTR`) | `CHR <bar> <tick> <lane> <w> [eff]` (5~6) | ExTap (`NoteKind::ExTap`, `eff` $\in \{\text{UP,DW,CE,RC,LC,RS,LS,BS}\}$); any non-Miss hit $\to$ `JCR`. |
@@ -81,8 +81,9 @@ All event positions `(bar, tick)` satisfy $0 \le \text{lane} < 16$, $1 \le \text
    Inverse mapping for $\tau = \text{time\_ms} - \text{offset\_ms}$ with $k = \max \{i \mid T_{\text{ms}}(t_i) \le \tau\}$:
    $$t(\tau) = t_k + (\tau - T_{\text{ms}}(t_k)) \cdot \frac{B_k \cdot Q}{60,000}$$
 4. **Visual Scroll Displacement Integral (Render View Only — `SFL`/`SLP`/`SLA`/`DCM`/`STP` Invariance)**:
-   Visual modifiers **must never** alter `time_ms(t)` or `judge_ticks_ms`. For a lane $\ell$ (matching `SLP` group via `SLA`, falling back to global `SFL`/`DCM`/`STP`, default $v = 1.0$), visual scroll coordinate $Y_\ell(\tau)$ is integrated solely for rendering:
-   $$Y_\ell(\tau) = \int_{0}^{\tau} v_\ell(u)\,du, \qquad \Delta Y_{\text{note}}(\tau_{\text{now}}) = \text{HiSpeed} \cdot \left(Y_\ell(\tau_{\text{note}}) - Y_\ell(\tau_{\text{now}})\right)$$
+   Visual modifiers **must never** alter `time_ms(t)` or `judge_ticks_ms`. Each note / path control point $p$ resolves its pre-mirror `SLA` group $g_p \in \mathbb{Z}_{\ge 0}$ (`0` = main highway; `>= 1` via full-containment `SLA` over half-open $[t, t+\text{dur})$) and its per-vertex Donkama multiplier $s_p$ (`DCM`/`DCS` over half-open $[t, t+\text{dur})$, default $1.0$). Each group $g$ integrates strictly its own `speed_events` (`SFL`/`STP` on group `0`, `SLP` on group `grp`; unlisted groups integrate at identity $1.0\times$ without falling back to group `0`):
+   $$Y_g(\tau) = \int_{0}^{\tau} v_g(u)\,du, \qquad \Delta Y_p(\tau_{\text{now}}) = \text{HiSpeed} \cdot s_p \cdot \left(Y_{g_p}(\tau_p) - Y_{g_p}(\tau_{\text{now}})\right)$$
+   Because $\Delta Y_p(\tau_p) = 0$ regardless of $g_p$ or $s_p$, every note reaches the judgment line at its exact audio timestamp $\tau_p$.
 
 ### 1.4 Chained Slide & 3D Air-Slide Path Interpolation (`SLD`/`SLC`/`SXD`/`SXC` & `ASD`/`ASC`)
 
@@ -263,14 +264,14 @@ $$\text{constant} = L + \frac{D}{100.0}$$
 - **Input** (`RESOLUTION = 384`, `offset_ms = 0.0`):
   - `BPM`: `(0,0) -> 120.0`, `(2,0)[768] -> 240.0`, `(3,96)[1248] -> 180.0`
   - `MET`: `(0,0) -> 4 4` (bar=384), `(1,0) -> 4 3` (bar=288), `(2,0) -> 8 7` (bar=336), `(3,0) -> 4 4` (bar=384)
-  - Visual modifiers: `SFL 1 0 288 0.0`, `STP 2 0 96`, `DCM 2 96 96 2.0`
+  - Visual modifiers: `SFL 1 0 288 0.0`, `STP 2 0 96`, `SLP 2 96 96 2.0 0`, `DCM 3 0 1 2.5` (per-note Donkama on `TAP (3, 0)`; does not alter $Y_0$)
 - **Expected Judge Timestamps**:
   - `TAP (1, 0)` $\to$ `abs_tick = 384`, `time_ms = 2000.000000`
   - `TAP (2, 0)` $\to$ `abs_tick = 768`, `time_ms = 4000.000000`
-  - `TAP (3, 0)` $\to$ `abs_tick = 1152`, `time_ms = 5000.000000`
-  - `TAP (3, 192)` $\to$ `abs_tick = 1344`, `time_ms = 5583.333333333333` (`5250.0 + 1000.0 / 3.0`)
-- **Expected Visual Scroll Tick Integral $Y(t)$**:
-  - $Y(0) = 0.0$, $Y(384) = 384.0$, $Y(672) = 384.0$, $Y(768) = 480.0$, $Y(864) = 480.0$, $Y(960) = 672.0$, $Y(1152) = 864.0$.
+  - `TAP (3, 0)` $\to$ `abs_tick = 1152`, `time_ms = 5000.000000` (`scroll_speed = 2.5`)
+  - `TAP (3, 192)` $\to$ `abs_tick = 1344`, `time_ms = 5583.333333333333` (`5250.0 + 1000.0 / 3.0`, `scroll_speed = 1.0`)
+- **Expected Visual Scroll Tick Integral $Y_0(t)$**:
+  - $Y_0(0) = 0.0$, $Y_0(384) = 384.0$, $Y_0(672) = 384.0$, $Y_0(768) = 480.0$, $Y_0(864) = 480.0$, $Y_0(960) = 672.0$, $Y_0(1152) = 864.0$, $Y_0(1344) = 1056.0$.
 
 ### GV-2: Real Corpus Complex Tempo & Meter Benchmarks (`0003_00.c2s`, `8206_05.c2s`, `0428_04.c2s`)
 | Chart File | `BPM` / `MET` / `SFL` Count | `T_FIRST_RES` $\to$ Exact ms (`T_FIRST_MSEC`) | `T_FINAL_RES` $\to$ Exact ms (`T_FINAL_MSEC`) | `T_JUDGE_ALL` Breakdown |

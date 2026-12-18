@@ -16,7 +16,7 @@ mod tests;
 
 pub use chuni_types::*;
 pub use compiler::{
-    catmull_rom, compile_raw_chart, compute_progjudge_step_ticks, interpolate_path,
+    catmull_rom, compile_raw_chart, compute_progjudge_step_ticks, fold_step, interpolate_path,
     ChartCompileOpts,
 };
 pub use decode::decode_c2s_bytes;

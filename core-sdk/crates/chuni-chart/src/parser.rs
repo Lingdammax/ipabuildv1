@@ -4,9 +4,9 @@
 //! - Headers: `VERSION`, `MUSIC`, `MUSICID`, `SEQUENCEID`, `DIFFICULT`, `LEVEL`, `CREATOR`,
 //!   `BPM_DEF`, `MET_DEF`, `RESOLUTION`, `CLK_DEF`, `PROGJUDGE_BPM`, `PROGJUDGE_AER`, `TUTORIAL`.
 //! - Timeline: `BPM`, `MET`, `SFL`, `SLP`, `SLA`, `DCM`, `DCS`, `STP`, `CLK`.
-//! - Notes: `TAP`, `CHR`/`XTP`/`XTR`, `FLK`, `MNE`, `HLD`, `HXD`, `SLD`, `SLC`, `SXD`, `SXC`,
-//!   `AIR`/`AUP`, `ADW`, `AUL`, `AUR`, `ADL`, `ADR`, `AHD`, `AHX`, `ASC`, `ASD`, `ALD`/`ACR`,
-//!   `AAC`/`AACT`.
+//! - Notes: `TAP`, `CHR`/`XTP`/`XTR`, `FLK`, `MNE`/`DMG`, `HLD`, `HXD`, `HHD`, `HHX`,
+//!   `SLD`, `SLC`, `SXD`, `SXC`, `AIR`/`AUP`, `ADW`, `AUL`, `AUR`, `ADL`, `ADR`,
+//!   `AHD`, `AHX`, `ASC`, `ASD`, `ALD`/`ACR`, `ASO`, `AAC`/`AACT`.
 //! - Footer stats: `T_REC_*`, `T_NOTE_*`, `T_NUM_*`, `T_LEN_*`, `T_JUDGE_*`, `T_FIRST_*`,
 //!   `T_FINAL_*`, `T_PROG_*`, `T_CHRTYPE_*`.
 
@@ -39,10 +39,10 @@ impl Default for RawHeader {
             difficult: None,
             level: None,
             creator: String::new(),
-            bpm_def: [120.0, 120.0, 120.0, 120.0],
+            bpm_def: [150.0, 150.0, 150.0, 150.0],
             met_def: [4, 4],
             resolution: 384,
-            click_def: 384,
+            click_def: 0,
             progjudge_bpm: 240.0,
             progjudge_aer: 0.999,
             tutorial: false,
@@ -112,6 +112,8 @@ pub enum RawNoteOp {
     Mine,
     Hold,
     ExHold,
+    HeavenHold,
+    ExHeavenHold,
     SlideStraight,
     SlideCurve,
     ExSlideStraight,
@@ -127,6 +129,7 @@ pub enum RawNoteOp {
     AirSlideStraight,
     AirSlideCurve,
     AirCrush,
+    AirSolid,
     AirAction,
 }
 
@@ -144,11 +147,17 @@ pub struct RawNote {
     pub end_width: i32,
     pub start_height: f64,
     pub end_height: f64,
+    /// Secondary start height for `ASO` (AirSolid) 3D prism geometry.
+    pub start_height2: f64,
+    /// Secondary end height for `ASO` (AirSolid) 3D prism geometry.
+    pub end_height2: f64,
+    /// Slide group ID (`SLD/SLC/SXD/SXC`: `NCL` -> `1`, else `0`; `HHD/HHX`: col 10 int).
+    pub slide_group: i32,
     /// Parent opcode string (e.g., `"SLD"`, `"HLD"`, `"TAP"`, `"CHR"`, `"ASC"`, `"ASD"`).
     pub parent_type: Option<String>,
     /// Optional directional/effect/color tag (e.g., `"UP"`, `"DW"`, `"L"`, `"R"`, `"DEF"`, `"CYN"`).
     pub modifier: Option<String>,
-    /// Air-Crush (`ALD`) density interval in ticks (0 = visual-only / non-judgeable).
+    /// Air-Crush (`ALD`) density interval in ticks (`<= 0` = visual-only / non-judgeable).
     pub air_crush_density: Option<i64>,
     pub line_no: usize,
 }
@@ -320,7 +329,7 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                 }
             }
             "BPM_DEF" => {
-                let b0 = parse_f64(fields.get(1), 120.0, &mut chart.warnings, line_no, "BPM_DEF[0]");
+                let b0 = parse_f64(fields.get(1), 150.0, &mut chart.warnings, line_no, "BPM_DEF[0]");
                 let b1 = parse_f64(fields.get(2), b0, &mut chart.warnings, line_no, "BPM_DEF[1]");
                 let b2 = parse_f64(fields.get(3), b0, &mut chart.warnings, line_no, "BPM_DEF[2]");
                 let b3 = parse_f64(fields.get(4), b0, &mut chart.warnings, line_no, "BPM_DEF[3]");
@@ -333,20 +342,25 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                 chart.header.met_def = [num, den];
             }
             "RESOLUTION" => {
-                let r = parse_i32(fields.get(1), 384, &mut chart.warnings, line_no, "RESOLUTION");
-                chart.header.resolution = if r > 0 { r } else { 384 };
+                // Authentic `chusanApp.exe` (`0x011fc535`): `RESOLUTION` is a no-op;
+                // coordinate grid is unconditionally fixed at 384 ticks/measure.
+                chart.header.resolution = 384;
             }
             "CLK_DEF" => {
-                let c = parse_i32(fields.get(1), 384, &mut chart.warnings, line_no, "CLK_DEF");
-                chart.header.click_def = if c > 0 { c } else { 384 };
+                let c = parse_i32(fields.get(1), 0, &mut chart.warnings, line_no, "CLK_DEF");
+                chart.header.click_def = c.max(0);
             }
             "PROGJUDGE_BPM" => {
                 let v = parse_f64(fields.get(1), 240.0, &mut chart.warnings, line_no, "PROGJUDGE_BPM");
-                chart.header.progjudge_bpm = if v > 0.0 { v } else { 240.0 };
+                chart.header.progjudge_bpm = if v > 0.0 && v.is_finite() { v } else { 240.0 };
             }
             "PROGJUDGE_AER" => {
+                // Authentic `chusanApp.exe` (`0x011f3802`): `>= 0.0` is valid and active
+                // (including `0.0`); negative disables AER tail exclusion.
                 let v = parse_f64(fields.get(1), 0.999, &mut chart.warnings, line_no, "PROGJUDGE_AER");
-                chart.header.progjudge_aer = if v > 0.0 { v } else { 0.999 };
+                if v.is_finite() {
+                    chart.header.progjudge_aer = v;
+                }
             }
             "TUTORIAL" => {
                 let v = parse_i32(fields.get(1), 0, &mut chart.warnings, line_no, "TUTORIAL");
@@ -361,7 +375,7 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                 }
                 let measure = parse_i32(fields.get(1), 0, &mut chart.warnings, line_no, "BPM.measure");
                 let tick = parse_i32(fields.get(2), 0, &mut chart.warnings, line_no, "BPM.tick");
-                let bpm = parse_f64(fields.get(3), 120.0, &mut chart.warnings, line_no, "BPM.bpm");
+                let bpm = parse_f64(fields.get(3), 150.0, &mut chart.warnings, line_no, "BPM.bpm");
                 if bpm > 0.0 {
                     chart.bpm_events.push(RawBpmEvent { measure, tick, bpm, line_no });
                 } else {
@@ -440,6 +454,41 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     line_no,
                 });
             }
+            "TIL" => {
+                // Persistent hi-speed step change:
+                //   TIL <group> <meas> <tick> <speed>
+                //   TIL <meas> <tick> <speed>
+                if fields.len() >= 5 {
+                    let group = parse_i32(fields.get(1), 0, &mut chart.warnings, line_no, "TIL.group");
+                    let measure = parse_i32(fields.get(2), 0, &mut chart.warnings, line_no, "TIL.measure");
+                    let tick = parse_i32(fields.get(3), 0, &mut chart.warnings, line_no, "TIL.tick");
+                    let speed = parse_f64(fields.get(4), 1.0, &mut chart.warnings, line_no, "TIL.speed");
+                    chart.speed_events.push(RawSpeedEvent {
+                        opcode: op.to_string(),
+                        measure,
+                        tick,
+                        duration_ticks: 0,
+                        speed,
+                        group: Some(group),
+                        line_no,
+                    });
+                } else if fields.len() == 4 {
+                    let measure = parse_i32(fields.get(1), 0, &mut chart.warnings, line_no, "TIL.measure");
+                    let tick = parse_i32(fields.get(2), 0, &mut chart.warnings, line_no, "TIL.tick");
+                    let speed = parse_f64(fields.get(3), 1.0, &mut chart.warnings, line_no, "TIL.speed");
+                    chart.speed_events.push(RawSpeedEvent {
+                        opcode: op.to_string(),
+                        measure,
+                        tick,
+                        duration_ticks: 0,
+                        speed,
+                        group: Some(0),
+                        line_no,
+                    });
+                } else {
+                    chart.warnings.push(format!("line {}: TIL requires 4 or 5 cols, got {}", line_no, fields.len()));
+                }
+            }
             "SLA" => {
                 // SLA <meas> <tick> <lane> <width> <dur_ticks> <group>
                 if fields.len() < 7 {
@@ -471,7 +520,7 @@ pub fn parse_c2s(raw: &str) -> RawChart {
             }
 
             // ---------------- Point Ground Notes ----------------
-            "TAP" | "CHR" | "XTP" | "XTR" | "FLK" | "MNE" => {
+            "TAP" | "CHR" | "XTP" | "XTR" | "FLK" | "MNE" | "DMG" => {
                 if fields.len() < 5 {
                     chart.warnings.push(format!("line {}: {} requires >=5 cols, got {}", line_no, op, fields.len()));
                     continue;
@@ -480,7 +529,7 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     "TAP" => RawNoteOp::Tap,
                     "CHR" | "XTP" | "XTR" => RawNoteOp::ExTap,
                     "FLK" => RawNoteOp::Flick,
-                    "MNE" => RawNoteOp::Mine,
+                    "MNE" | "DMG" => RawNoteOp::Mine,
                     _ => unreachable!(),
                 };
                 let measure = parse_i32(fields.get(1), 0, &mut chart.warnings, line_no, "note.measure");
@@ -500,6 +549,9 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     end_width: width,
                     start_height: 0.0,
                     end_height: 0.0,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group: 0,
                     parent_type: None,
                     modifier,
                     air_crush_density: None,
@@ -532,6 +584,65 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     end_width: width,
                     start_height: 0.0,
                     end_height: 0.0,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group: 0,
+                    parent_type: None,
+                    modifier,
+                    air_crush_density: None,
+                    line_no,
+                });
+            }
+
+            // ---------------- HeavenHold Notes (HHD / HHX, 0x011fd3d9) ----------------
+            "HHD" | "HHX" => {
+                // Authentic 11-12 col layout:
+                //   HHD/HHX <m> <t> <lane> <width> <start_h> <dur> <end_lane> <end_width> <end_h> <group> [ex_dir]
+                // Short 6-7 col Hold-like fallback:
+                //   HHD/HHX <m> <t> <lane> <width> <dur> [ex_dir]
+                if fields.len() < 6 {
+                    chart.warnings.push(format!("line {}: {} requires >=6 cols, got {}", line_no, op, fields.len()));
+                    continue;
+                }
+                let note_op = if op == "HHX" {
+                    RawNoteOp::ExHeavenHold
+                } else {
+                    RawNoteOp::HeavenHold
+                };
+                let measure = parse_i32(fields.get(1), 0, &mut chart.warnings, line_no, "HHD.measure");
+                let tick = parse_i32(fields.get(2), 0, &mut chart.warnings, line_no, "HHD.tick");
+                let lane = parse_i32(fields.get(3), 0, &mut chart.warnings, line_no, "HHD.lane");
+                let width = parse_i32(fields.get(4), 1, &mut chart.warnings, line_no, "HHD.width");
+                let (start_height, duration_ticks, end_lane, end_width, end_height, slide_group, modifier) =
+                    if fields.len() >= 10 {
+                        let sh = parse_f64(fields.get(5), 0.0, &mut chart.warnings, line_no, "HHD.start_h");
+                        let dur = parse_i64(fields.get(6), 0, &mut chart.warnings, line_no, "HHD.dur").max(0);
+                        let el = parse_i32(fields.get(7), lane, &mut chart.warnings, line_no, "HHD.end_lane");
+                        let ew = parse_i32(fields.get(8), width, &mut chart.warnings, line_no, "HHD.end_width").clamp(1, 16);
+                        let eh = parse_f64(fields.get(9), sh, &mut chart.warnings, line_no, "HHD.end_h");
+                        let grp = parse_i32(fields.get(10), 0, &mut chart.warnings, line_no, "HHD.group");
+                        let mod_str = fields.get(11).filter(|s| !s.is_empty()).map(|s| (*s).to_string());
+                        (sh, dur, el, ew, eh, grp, mod_str)
+                    } else {
+                        let dur = parse_i64(fields.get(5), 0, &mut chart.warnings, line_no, "HHD.dur").max(0);
+                        let mod_str = fields.get(6).filter(|s| !s.is_empty()).map(|s| (*s).to_string());
+                        (0.0, dur, lane, width, 0.0, 0, mod_str)
+                    };
+                chart.notes.push(RawNote {
+                    op: note_op,
+                    raw_opcode: op.to_string(),
+                    measure,
+                    tick,
+                    lane,
+                    width,
+                    duration_ticks,
+                    end_lane,
+                    end_width,
+                    start_height,
+                    end_height,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group,
                     parent_type: None,
                     modifier,
                     air_crush_density: None,
@@ -543,8 +654,8 @@ pub fn parse_c2s(raw: &str) -> RawChart {
             "SLD" | "SLC" | "SXD" | "SXC" => {
                 // 7 cols:  OP meas tick lane width dur end_lane
                 // 8 cols:  OP meas tick lane width dur end_lane end_width
-                // 9 cols:  OP meas tick lane width dur end_lane end_width parent_type
-                // 10 cols: OP meas tick lane width dur end_lane end_width parent_type effect_dir
+                // 9 cols:  OP meas tick lane width dur end_lane end_width slide_group(SLD/NCL)
+                // 10 cols: OP meas tick lane width dur end_lane end_width slide_group(SLD/NCL) effect_dir
                 if fields.len() < 7 {
                     chart.warnings.push(format!("line {}: {} requires >=7 cols, got {}", line_no, op, fields.len()));
                     continue;
@@ -568,6 +679,11 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     width
                 };
                 let parent_type = fields.get(8).filter(|s| !s.is_empty()).map(|s| (*s).to_string());
+                // Authentic `0x011fa510` -> `0x01204370`: `"NCL"` -> 1, `"SLD"` / absent / other -> 0.
+                let slide_group = match parent_type.as_deref() {
+                    Some(v) if v.eq_ignore_ascii_case("NCL") => 1,
+                    _ => 0,
+                };
                 let modifier = fields.get(9).filter(|s| !s.is_empty()).map(|s| (*s).to_string());
                 chart.notes.push(RawNote {
                     op: note_op,
@@ -581,6 +697,9 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     end_width,
                     start_height: 0.0,
                     end_height: 0.0,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group,
                     parent_type,
                     modifier,
                     air_crush_density: None,
@@ -621,6 +740,9 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     end_width: width,
                     start_height: 0.0,
                     end_height: 0.0,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group: 0,
                     parent_type,
                     modifier,
                     air_crush_density: None,
@@ -662,6 +784,9 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     end_width: width,
                     start_height: 5.0,
                     end_height: 5.0,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group: 0,
                     parent_type,
                     modifier,
                     air_crush_density: None,
@@ -700,6 +825,9 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     end_width,
                     start_height,
                     end_height,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group: 0,
                     parent_type,
                     modifier,
                     air_crush_density: None,
@@ -707,7 +835,7 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                 });
             }
 
-            // ---------------- Air-Crush (ALD / ACR) ----------------
+            // ---------------- Air-Crush / Air-Ladder (ALD / ACR) ----------------
             "ALD" | "ACR" => {
                 // ALD <meas> <tick> <lane> <width> <density> <start_h> <dur> <end_lane> <end_width> <end_h> [color] [flag]
                 if fields.len() < 11 {
@@ -718,7 +846,7 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                 let tick = parse_i32(fields.get(2), 0, &mut chart.warnings, line_no, "ALD.tick");
                 let lane = parse_i32(fields.get(3), 0, &mut chart.warnings, line_no, "ALD.lane");
                 let width = parse_i32(fields.get(4), 1, &mut chart.warnings, line_no, "ALD.width");
-                let density = parse_i64(fields.get(5), 0, &mut chart.warnings, line_no, "ALD.density").max(0);
+                let density = parse_i64(fields.get(5), 0, &mut chart.warnings, line_no, "ALD.density");
                 let start_height = parse_f64(fields.get(6), 1.0, &mut chart.warnings, line_no, "ALD.start_h");
                 let duration_ticks = parse_i64(fields.get(7), 0, &mut chart.warnings, line_no, "ALD.dur").max(0);
                 let end_lane = parse_i32(fields.get(8), lane, &mut chart.warnings, line_no, "ALD.end_lane");
@@ -737,9 +865,67 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     end_width,
                     start_height,
                     end_height,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group: 0,
                     parent_type: None,
                     modifier,
                     air_crush_density: Some(density),
+                    line_no,
+                });
+            }
+
+            // ---------------- Air-Solid (ASO, 0x011fd0aa, decorative 0 judge units) ----------------
+            "ASO" => {
+                // Authentic 12-13 col layout:
+                //   ASO <m> <t> <lane> <width> <sh1> <sh2> <dur> <end_lane> <end_width> <eh1> <eh2> [color]
+                if fields.len() < 8 {
+                    chart.warnings.push(format!("line {}: ASO requires >=8 cols, got {}", line_no, fields.len()));
+                    continue;
+                }
+                let measure = parse_i32(fields.get(1), 0, &mut chart.warnings, line_no, "ASO.measure");
+                let tick = parse_i32(fields.get(2), 0, &mut chart.warnings, line_no, "ASO.tick");
+                let lane = parse_i32(fields.get(3), 0, &mut chart.warnings, line_no, "ASO.lane");
+                let width = parse_i32(fields.get(4), 1, &mut chart.warnings, line_no, "ASO.width");
+                let start_height = parse_f64(fields.get(5), 1.0, &mut chart.warnings, line_no, "ASO.sh1");
+                let start_height2 = parse_f64(fields.get(6), start_height, &mut chart.warnings, line_no, "ASO.sh2");
+                let duration_ticks = parse_i64(fields.get(7), 0, &mut chart.warnings, line_no, "ASO.dur").max(0);
+                let end_lane = parse_i32(fields.get(8), lane, &mut chart.warnings, line_no, "ASO.end_lane");
+                let end_width = parse_i32(fields.get(9), width, &mut chart.warnings, line_no, "ASO.end_width").clamp(1, 16);
+                let end_height = parse_f64(fields.get(10), start_height, &mut chart.warnings, line_no, "ASO.eh1");
+                let (end_height2, modifier) = if fields.len() >= 13 {
+                    let eh2 = parse_f64(fields.get(11), end_height, &mut chart.warnings, line_no, "ASO.eh2");
+                    let col = fields.get(12).filter(|s| !s.is_empty()).map(|s| (*s).to_string());
+                    (eh2, col)
+                } else if let Some(&c11) = fields.get(11) {
+                    if let Ok(eh2) = c11.parse::<f64>() {
+                        (if eh2.is_finite() { eh2 } else { end_height }, None)
+                    } else if !c11.is_empty() {
+                        (end_height, Some(c11.to_string()))
+                    } else {
+                        (end_height, None)
+                    }
+                } else {
+                    (end_height, None)
+                };
+                chart.notes.push(RawNote {
+                    op: RawNoteOp::AirSolid,
+                    raw_opcode: op.to_string(),
+                    measure,
+                    tick,
+                    lane,
+                    width,
+                    duration_ticks,
+                    end_lane,
+                    end_width,
+                    start_height,
+                    end_height,
+                    start_height2,
+                    end_height2,
+                    slide_group: 0,
+                    parent_type: None,
+                    modifier,
+                    air_crush_density: Some(0),
                     line_no,
                 });
             }
@@ -767,6 +953,9 @@ pub fn parse_c2s(raw: &str) -> RawChart {
                     end_width: width,
                     start_height: height,
                     end_height: height,
+                    start_height2: 0.0,
+                    end_height2: 0.0,
+                    slide_group: 0,
                     parent_type: None,
                     modifier: None,
                     air_crush_density: None,

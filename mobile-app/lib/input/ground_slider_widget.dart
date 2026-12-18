@@ -140,12 +140,20 @@ class _GroundSliderWidgetState extends State<GroundSliderWidget> {
     }
   }
 
+  double _deckNormY(double localDy, double height, {required bool clamp}) {
+    if (height <= 0.0) return 0.0;
+    final bezelH = (height * 0.11).clamp(14.0, 20.0);
+    final deckH = math.max(1.0, height - bezelH);
+    final raw = (localDy - bezelH) / deckH;
+    return clamp ? raw.clamp(0.0, 1.0) : raw;
+  }
+
   void _onPointerDown(PointerDownEvent e) {
     final size = _resolveSize(context);
     final bezelW = ChuniLayoutMath.resolveAirBezelWidth(size.width);
     final trackW = math.max(1.0, size.width - bezelW * 2.0);
     final nx = ((e.localPosition.dx - bezelW) / trackW).clamp(0.0, 1.0);
-    final ny = size.height > 0 ? e.localPosition.dy / size.height : 0.0;
+    final ny = _deckNormY(e.localPosition.dy, size.height, clamp: true);
     final laneW = trackW / GroundSliderEngine.laneCount;
     final radiusLaneUnits = laneW > 0 ? e.radiusMajor / laneW : 0.0;
     final pressure = e.pressureMax > e.pressureMin
@@ -166,7 +174,7 @@ class _GroundSliderWidgetState extends State<GroundSliderWidget> {
     final bezelW = ChuniLayoutMath.resolveAirBezelWidth(size.width);
     final trackW = math.max(1.0, size.width - bezelW * 2.0);
     final nx = ((e.localPosition.dx - bezelW) / trackW).clamp(0.0, 1.0);
-    final ny = size.height > 0 ? e.localPosition.dy / size.height : 0.0;
+    final ny = _deckNormY(e.localPosition.dy, size.height, clamp: false);
     final laneW = trackW / GroundSliderEngine.laneCount;
     final radiusLaneUnits = laneW > 0 ? e.radiusMajor / laneW : 0.0;
     final aspect = size.height > 0 ? (trackW / size.height) : 3.5;
@@ -852,10 +860,11 @@ class AirTopZoneWidget extends StatefulWidget {
 class _AirTopZoneWidgetState extends State<AirTopZoneWidget> {
   final GlobalKey _key = GlobalKey();
 
-  double _normY(Offset localPos) {
+  double _normY(Offset localPos, {bool clamp = true}) {
     final ro = _key.currentContext?.findRenderObject();
     if (ro is RenderBox && ro.hasSize && ro.size.height > 0) {
-      return (localPos.dy / ro.size.height).clamp(0.0, 1.0);
+      final raw = localPos.dy / ro.size.height;
+      return clamp ? raw.clamp(0.0, 1.0) : raw;
     }
     return 0.5;
   }
@@ -869,11 +878,11 @@ class _AirTopZoneWidgetState extends State<AirTopZoneWidget> {
           : HitTestBehavior.opaque,
       onPointerDown: (e) => widget.airController.handleTopZonePointerDown(
         pointerId: e.pointer,
-        normY: _normY(e.localPosition),
+        normY: _normY(e.localPosition, clamp: true),
       ),
       onPointerMove: (e) => widget.airController.handleTopZonePointerMove(
         pointerId: e.pointer,
-        normY: _normY(e.localPosition),
+        normY: _normY(e.localPosition, clamp: false),
       ),
       onPointerUp: (e) => widget.airController.handleTopZonePointerUp(
         pointerId: e.pointer,

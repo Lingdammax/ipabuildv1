@@ -1,0 +1,6 @@
+target/
+build/
+.dart_tool/
+.gradle/
+Pods/
+**/ephemeral/

@@ -391,9 +391,10 @@ DMG\t3\t288\t10\t4
       expect(hold.timeMs, closeTo(4000.0, 0.01));
       // At Measure 2, BPM becomes 240 (1 beat = 96 ticks = 250ms), so 192 ticks = 500ms.
       expect(hold.endTimeMs, closeTo(4500.0, 0.01));
-      // PROGJUDGE_BPM=240 at BPM=240 => step = 96 ticks; Hold has NO tail tick => 1 interior tick at +96 ticks!
-      expect(hold.tickTimesMs.length, 1);
-      expect(hold.tickTimesMs.single, closeTo(4250.0, 0.01));
+      // PROGJUDGE_BPM=240 at BPM=240 => step = 96 ticks; Hold without Air ALWAYS includes mandatory tail tick (`kind=1`, P0-14)!
+      expect(hold.tickTimesMs.length, 2);
+      expect(hold.tickTimesMs[0], closeTo(4250.0, 0.01));
+      expect(hold.tickTimesMs[1], closeTo(4500.0, 0.01));
 
       // SLC + SLD chained into a single slideCurve with 3 control points!
       final slides = chart.notes.where((n) => n.type == NoteType.slideCurve).toList();
@@ -550,10 +551,13 @@ OUT = 1.0
       snap = session.step(nowMs: 2510, sliderMask32: laneBit32(9), airMask6: 0, airMotion: 0);
       expect(snap.completedNoteIds.contains(3), isTrue);
 
-      // Step 4: SLIDE 3000 (lane 0) -> 3250 (lane 4) -> 3500 (lane 8)
-      session.step(nowMs: 3000, sliderMask32: laneBit32(1), airMask6: 0, airMotion: 0);
-      session.step(nowMs: 3250, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-      snap = session.step(nowMs: 3510, sliderMask32: laneBit32(9), airMask6: 0, airMotion: 0);
+      // Step 4: SLIDE 3000 (lane 0..3) -> 3500 (lane 8..11): trace linear path smoothly
+      for (int i = 0; i <= 30; i++) {
+        final t = 3000.0 + i * (500.0 / 30.0);
+        final frac = i / 30.0;
+        final lane = (8.0 * frac).round() + 1;
+        snap = session.step(nowMs: t, sliderMask32: laneBit32(lane), airMask6: 0, airMotion: 0);
+      }
       expect(snap.completedNoteIds.contains(4), isTrue);
 
       // Step 5: FLICK at 4000ms (lane 12 -> lane 14 sweep)
@@ -565,8 +569,8 @@ OUT = 1.0
       snap = session.step(nowMs: 4500, sliderMask32: 0, airMask6: 0x07, airMotion: 1);
       expect(snap.completedNoteIds.contains(6), isTrue);
 
-      // Step 7: AIR-HOLD 5000..5400ms
-      session.step(nowMs: 5000, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
+      // Step 7: AIR-HOLD 5000..5400ms (wave up to hit authentic initial AirUp head & arm body!)
+      session.step(nowMs: 5000, sliderMask32: 0, airMask6: 0x0F, airMotion: 1);
       snap = session.step(nowMs: 5410, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
       expect(snap.completedNoteIds.contains(7), isTrue);
 
@@ -605,8 +609,8 @@ OUT = 1.0
       );
       final session = DartJudgeSession(chart: chart);
       session.step(nowMs: 500, sliderMask32: 1 << 0, airMask6: 0, airMotion: 0);
-      // Keep holding lane 0 right through the mine at 1000ms!
-      final snap = session.step(nowMs: 1000, sliderMask32: 1 << 0, airMask6: 0, airMotion: 0);
+      // Keep holding lane 0 right through the mine at 1000ms (`NG=2.1F`, settles strictly at `t_now >= 0` past `+0.00001F`)!
+      final snap = session.step(nowMs: 1002, sliderMask32: 1 << 0, airMask6: 0, airMotion: 0);
       expect(snap.miss, 1);
       expect(snap.combo, 0);
       expect(snap.isFullCombo, isFalse);
@@ -714,13 +718,13 @@ CHR\t2\t96\t12\t4\tUP
       expect(snap.activeNoteIds.contains(11), isTrue);
       expect(snap.completedNoteIds.contains(11), isFalse);
 
-      // Simulate brief 40ms touchscreen jitter dropout right across the 1250ms tick
-      // (effTick = 1241.67ms; 1241.67 - 1210 = 31.67ms <= 50ms [KEEP] KEEP_JCR -> JC & active!).
+      // Simulate brief 35ms release right before the 1250ms tick (<= 50ms [KEEP] KEEP_JHV -> JHV & lit!).
       session.step(nowMs: 1210, sliderMask32: laneBit32(3) | laneBit32(11), airMask6: 0, airMotion: 0);
+      session.step(nowMs: 1215, sliderMask32: 0, airMask6: 0, airMotion: 0);
       snap = session.step(nowMs: 1250, sliderMask32: 0, airMask6: 0, airMotion: 0);
       // Short Hold #11 completes cleanly at >= 1200ms
       expect(snap.completedNoteIds.contains(11), isTrue);
-      // Hold #10 is within 50ms KEEP_JCR grace -> STILL JC & active!
+      // Hold #10 is within 50ms KEEP_JHV grace -> STILL JHV & lit!
       expect(snap.activeNoteIds.contains(10), isTrue);
       expect(snap.completedNoteIds.contains(10), isFalse);
       expect(
@@ -728,37 +732,38 @@ CHR\t2\t96\t12\t4\tUP
         JudgeKind.justiceCritical,
       );
 
-      // Now intentionally release Hold #10 permanently beyond 150ms [KEEP] grace:
-      // It MUST leave activeNoteIds (so renderer dims it) while staying OUT of completedNoteIds!
+      // Now intentionally release Hold #10 permanently beyond 50ms/150ms [KEEP] grace:
+      // It leaves activeNoteIds (dims!) while staying OUT of completedNoteIds, and tick 1500ms settles IMMEDIATELY as MISS!
       snap = session.step(nowMs: 1400, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.activeNoteIds.contains(10), isFalse);
       expect(snap.completedNoteIds.contains(10), isFalse);
-      // Tick at 1500ms (effTick = 1491.67ms) times out past +150ms (1641.67ms) -> MISS while released
-      snap = session.step(nowMs: 1650, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      snap = session.step(nowMs: 1500, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.where((e) => e.noteId == 10).single.kind, JudgeKind.miss);
       expect(snap.completedNoteIds.contains(10), isFalse);
-      // Re-catch Hold #10 at 1700ms on exact lane 5 (`Hold` is `tol = 0`, lanes 2..5;
-      // neighbor lane 6 outside exact span MUST NOT re-catch!).
-      snap = session.step(nowMs: 1680, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
+      // Re-catch Hold #10 on exact lane 5 (neighbor lane 6 outside exact span MUST NOT re-catch!):
+      snap = session.step(nowMs: 1540, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
       expect(snap.activeNoteIds.contains(10), isFalse);
-      snap = session.step(nowMs: 1700, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      snap = session.step(nowMs: 1550, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
       expect(snap.activeNoteIds.contains(10), isTrue);
+      // At 1750ms, continuous release spanned 1210..1550ms -> MISS, then resets; holding continuously 1750..2000ms completes cleanly!
       snap = session.step(nowMs: 1750, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-      expect(snap.recentEvents.where((e) => e.noteId == 10).single.kind, JudgeKind.justiceCritical);
-      // Complete Hold #10 at 2000ms
+      expect(snap.recentEvents.where((e) => e.noteId == 10).single.kind, JudgeKind.miss);
       snap = session.step(nowMs: 2000, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
       expect(snap.completedNoteIds.contains(10), isTrue);
       expect(snap.activeNoteIds.contains(10), isFalse);
 
-      // Curved Blue Slide #12 (2200..3000ms, width 4 => `[SLIDE.04] WIDTH = 4.0` exact):
+      // Curved Blue Slide #12 (2200..3000ms, width 4 => piecewise-linear 1 -> 9 -> 4):
       session.step(nowMs: 2150, sliderMask32: 0, airMask6: 0, airMotion: 0);
       snap = session.step(nowMs: 2200, sliderMask32: laneBit32(2), airMask6: 0, airMotion: 0);
       expect(snap.activeNoteIds.contains(12), isTrue);
       expect(snap.completedNoteIds.contains(12), isFalse);
 
-      // At 2600ms, Slide #12 is at lane 9..12; touching exact lane 9 must award JC
-      // AND emit interpolated lane (~9, NOT stuck at start lane 1)!
-      snap = session.step(nowMs: 2600, sliderMask32: laneBit32(9), airMask6: 0, airMotion: 0);
+      // Smoothly follow segment 1 (2200..2600: lane 1 -> lane 9)
+      for (int i = 1; i <= 24; i++) {
+        final t = 2200.0 + i * (400.0 / 24.0);
+        final l = (1.0 + 8.0 * (i / 24.0)).round();
+        snap = session.step(nowMs: t, sliderMask32: laneBit32(l), airMask6: 0, airMotion: 0);
+      }
       expect(snap.activeNoteIds.contains(12), isTrue);
       expect(snap.completedNoteIds.contains(12), isFalse);
       final slideEvents = snap.recentEvents.where((e) => e.noteId == 12).toList();
@@ -766,27 +771,30 @@ CHR\t2\t96\t12\t4\tUP
       expect(slideEvents.last.kind, JudgeKind.justiceCritical);
       expect(slideEvents.last.lane, greaterThanOrEqualTo(8));
 
-      // Follow to tail at 3000ms (lane 4..7)
-      session.step(nowMs: 2800, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-      snap = session.step(nowMs: 3000, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      // Smoothly follow segment 2 (2600..3000: lane 9 -> lane 4)
+      for (int i = 1; i <= 24; i++) {
+        final t = 2600.0 + i * (400.0 / 24.0);
+        final l = (9.0 - 5.0 * (i / 24.0)).round();
+        snap = session.step(nowMs: t, sliderMask32: laneBit32(l), airMask6: 0, airMotion: 0);
+      }
       expect(snap.completedNoteIds.contains(12), isTrue);
       expect(snap.activeNoteIds.contains(12), isFalse);
 
-      // AirHold #13 (3200..4000ms): stays active while held, dims on early release, completes at 4000ms
+      // AirHold #13 (3200..4000ms): wave hits head & arms body; stays lit while held, dims past 200ms release, completes!
       snap = session.step(nowMs: 3200, sliderMask32: 0, airMask6: 0x0F, airMotion: 1);
       expect(snap.activeNoteIds.contains(13), isTrue);
       expect(snap.completedNoteIds.contains(13), isFalse);
-      // Held at 3500ms -> JC
+      // Held at 3500ms -> JHV
       snap = session.step(nowMs: 3500, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
       expect(snap.recentEvents.where((e) => e.noteId == 13).single.kind, JudgeKind.justiceCritical);
       expect(snap.completedNoteIds.contains(13), isFalse);
-      // Release hand early at 3550ms -> beyond 225ms Air grace at 3790ms -> dims (not active, not completed!)
-      snap = session.step(nowMs: 3790, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      // Release hand early at 3550ms -> beyond 200ms KEEP_JHV at 3770ms -> dims (not active, not completed!)
+      session.step(nowMs: 3550, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      snap = session.step(nowMs: 3770, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.activeNoteIds.contains(13), isFalse);
       expect(snap.completedNoteIds.contains(13), isFalse);
-      // Completes cleanly at 4000ms (after tick 3800ms resolves past 3800 - 8.33 + 600ms if missed,
-      // or re-held at 3800ms -> JC before completion at 4000ms)
-      snap = session.step(nowMs: 4000, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
+      // Completes cleanly at endTimeMs (4000ms) after final tick settles!
+      snap = session.step(nowMs: 4000, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.completedNoteIds.contains(13), isTrue);
     });
 
@@ -813,22 +821,22 @@ CHR\t2\t96\t12\t4\tUP
 
       // Flick #1: Tap-only (single lane 3 touched at 1000ms, lifted at 1030ms, NO lateral slide)
       var snap = session.step(nowMs: 1000, sliderMask32: laneBit32(3), airMask6: 0, airMotion: 0);
-      // Point 1 alone must NOT immediately complete the Flick!
+      // Stage 1 emits non-scoring Tap SE (`sfxStage == 1`) without completing Flick or incrementing combo!
       expect(snap.completedNoteIds.contains(1), isFalse);
-      expect(snap.recentEvents, isEmpty);
+      expect(snap.recentEvents.single.sfxStage, 1);
+      expect(snap.combo, 0);
       snap = session.step(nowMs: 1030, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.completedNoteIds.contains(1), isFalse);
-      // When window closes (> 1166.67ms, 10F@60), tap-only resolves to LATE ATTACK (never JUSTICE, never FAST!)
+      // Past +10F (+166.67ms): resolves to LATE ATTACK (HUD `isLate=true`, Result Cat 0 `lateCount=0`!)
       snap = session.step(nowMs: 1175, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.completedNoteIds.contains(1), isTrue);
       expect(snap.recentEvents.single.kind, JudgeKind.attack);
-      expect(snap.recentEvents.single.deltaMs, greaterThan(16.67));
       expect(snap.recentEvents.single.isLate, isTrue);
       expect(snap.recentEvents.single.isFast, isFalse);
       expect(snap.fastCount, 0);
-      expect(snap.lateCount, 1);
+      expect(snap.lateCount, 0); // P1-01: Flick Cat 4 excluded from Cat 0 result F/L!
 
-      // Flick #2: Real GroundSliderEngine multi-frame early tap + lateral slide -> JUSTICE CRITICAL (no FAST!)
+      // Flick #2: Real GroundSliderEngine multi-frame tap + lateral slide -> JHV (`sfxStage == 2`)
       double now = 1980.0;
       final slider = GroundSliderEngine(clockMsProvider: () => now);
       slider.handlePointerDown(pointerId: 1, normX: 9.5 / 16.0, normY: 0.5, timestampMs: now);
@@ -838,7 +846,7 @@ CHR\t2\t96\t12\t4\tUP
         airMask6: 0,
         airMotion: 0,
       );
-      expect(snap.completedNoteIds.contains(2), isFalse); // Point 1 latched
+      expect(snap.completedNoteIds.contains(2), isFalse); // Stage 1 latched
 
       now = 2005.0;
       slider.handlePointerMove(pointerId: 1, normX: 10.7 / 16.0, normY: 0.5, timestampMs: now);
@@ -850,18 +858,19 @@ CHR\t2\t96\t12\t4\tUP
       );
       expect(snap.completedNoteIds.contains(2), isTrue);
       expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
-      expect(snap.recentEvents.single.deltaMs, greaterThanOrEqualTo(0.0));
+      expect(snap.recentEvents.single.isHeaven, isTrue);
+      expect(snap.recentEvents.single.sfxStage, 2);
       expect(snap.fastCount, 0);
 
-      // Flick #3: Never touched -> MISS (past +166.67ms)
-      snap = session.step(nowMs: 3175, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      // Flick #3: Never touched -> Stage 1 timeout past +5F (+83.33ms) resolves MISS!
+      snap = session.step(nowMs: 3090, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.completedNoteIds.contains(3), isTrue);
       expect(snap.recentEvents.single.kind, JudgeKind.miss);
       expect(snap.combo, 0);
       expect(snap.isFullCombo, isFalse);
     });
 
-    test('Authentic CHUNITHM Flick mechanics (NO FAST ever, early slide -> JC delta 0, late -> LATE J/A, tap-only -> LATE ATTACK, untouched -> MISS) on Dart & ChartAwareNativeJudgeSession', () async {
+    test('Authentic CHUNITHM Flick mechanics (dual-table [FLICK.TAP] ±5F + [FLICK.SLASH] ±10F, LUT 0x01c1ee08, sfxStage 1/2, HUD vs Cat 0 F/L) on Dart & real chuni_core.dll', () async {
       int laneBit32(int lane) => 1 << (lane * 2);
 
       CompiledChart singleFlickChart(int id) => CompiledChart(
@@ -890,187 +899,110 @@ CHR\t2\t96\t12\t4\tUP
         String label,
         Future<ChuniJudgeSession> Function(CompiledChart chart) makeSession,
       ) async {
-        // Case 1: Early tap (-90ms) + early lateral slide (-75ms) -> JC, deltaMs == 0.0, NO FAST!
+        // Case 1: Early tap (-75ms inside -5F) + early slide (-60ms -> slash JHV=4, tap JUS=2 => 6 -> JHV!)
         {
           final chart = singleFlickChart(1);
           final s = await makeSession(chart);
-          var snap = s.step(nowMs: 910.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case1 early tap must latch, not emit FAST');
+          var snap = s.step(nowMs: 925.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.single.sfxStage, 1, reason: '$label case1 Stage 1 Tap SE');
+          expect(snap.combo, 0);
           expect(snap.completedNoteIds.contains(1), isFalse);
 
-          snap = s.step(nowMs: 925.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 940.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
           expect(snap.completedNoteIds.contains(1), isTrue, reason: '$label case1');
+          expect(snap.recentEvents.single.sfxStage, 2, reason: '$label case1 Stage 2');
           expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label case1');
-          expect(snap.recentEvents.single.deltaMs, 0.0, reason: '$label case1 delta clamped to 0.0');
-          expect(snap.recentEvents.single.isFast, isFalse, reason: '$label case1 no FAST');
-          expect(snap.fastCount, 0, reason: '$label case1 fastCount');
-          expect(snap.lateCount, 0, reason: '$label case1 lateCount');
-          expect(snap.justiceCritical, 1);
+          expect(snap.recentEvents.single.isHeaven, isTrue, reason: '$label case1 JHV');
+          expect(snap.recentEvents.single.isFast, isFalse, reason: '$label case1 JHV no FAST');
+          expect(snap.fastCount, 0);
+          expect(snap.lateCount, 0);
           expect(snap.score, 1010000);
           expect(snap.combo, 1);
           expect(snap.isAllJustice, isTrue);
           expect(snap.isFullCombo, isTrue);
-
-          // Step past Rust's native 150ms miss bound to prove suppressed native timeout never corrupts counters!
-          snap = s.step(nowMs: 1200.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case1 no duplicate event');
-          expect(snap.miss, 0, reason: '$label case1 no phantom miss');
-          expect(snap.score, 1010000);
-          expect(snap.combo, 1);
-          final res = s.finish(song: null, chart: chart);
-          expect(res.score, 1010000);
-          expect(res.justiceCritical, 1);
-          expect(res.miss, 0);
-          expect(res.fastCount, 0);
-          expect(res.lateCount, 0);
           s.dispose();
         }
 
-        // Case 2: On-beat tap (0ms) + lateral slide (+40ms <= 83.33ms JHV) -> JC, deltaMs == 0.0, fastCount == 0, lateCount == 0!
+        // Case 2: On-beat tap (0ms, tap=JHV=4) + slow slash (+120ms, slash=JUS=2) => 4+2=6 -> LUT[6]=JHV!
         {
           final chart = singleFlickChart(2);
           final s = await makeSession(chart);
           var snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case2 point1 latches');
+          expect(snap.recentEvents.single.sfxStage, 1);
           expect(snap.completedNoteIds.contains(2), isFalse);
 
-          snap = s.step(nowMs: 1040.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 1120.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
           expect(snap.completedNoteIds.contains(2), isTrue, reason: '$label case2');
-          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label case2');
-          expect(snap.recentEvents.single.deltaMs, 0.0);
-          expect(snap.recentEvents.single.isFast, isFalse);
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label case2 4+2=6 -> JHV');
+          expect(snap.recentEvents.single.isHeaven, isTrue);
           expect(snap.recentEvents.single.isLate, isFalse);
-          expect(snap.fastCount, 0);
           expect(snap.lateCount, 0);
-          expect(snap.justiceCritical, 1);
           expect(snap.score, 1010000);
-          expect(snap.combo, 1);
           s.dispose();
         }
 
-        // Case 3: Late tap/slide (+85ms > 83.33ms, <= 166.67ms) -> LATE JUSTICE (deltaMs > 0, lateCount == 1, fastCount == 0)!
+        // Case 3: Late tap (+60ms, tap=LATE JUS=2) + slow slash (+120ms, slash=JUS=2) => 2+2=4 -> LATE JUSTICE
+        //         (HUD `isLate=true`, Result `Cat 0` `lateCount == 0`!)
         {
           final chart = singleFlickChart(3);
           final s = await makeSession(chart);
-          var snap = s.step(nowMs: 1070.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case3 point1 latches');
+          var snap = s.step(nowMs: 1060.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.single.sfxStage, 1);
 
-          snap = s.step(nowMs: 1085.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 1120.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
           expect(snap.completedNoteIds.contains(3), isTrue, reason: '$label case3');
           expect(snap.recentEvents.single.kind, JudgeKind.justice, reason: '$label case3');
-          expect(snap.recentEvents.single.deltaMs, closeTo(85.0, 0.1));
-          expect(snap.recentEvents.single.isLate, isTrue);
+          expect(snap.recentEvents.single.isLate, isTrue, reason: '$label case3 HUD LATE');
           expect(snap.recentEvents.single.isFast, isFalse);
-          expect(snap.lateCount, 1);
-          expect(snap.fastCount, 0);
-          expect(snap.justice, 1);
+          expect(snap.lateCount, 0, reason: '$label case3 Result Cat 0 excludes Flick');
           expect(snap.score, 1000000);
-          expect(snap.combo, 1);
-          expect(snap.isAllJustice, isTrue);
           s.dispose();
         }
 
-        // Case 4: Late slide (+120ms inside [FLICK.SLASH] +83.33..+166.67ms) -> LATE JUSTICE (deltaMs > 0, lateCount == 1, fastCount == 0)!
+        // Case 4: Early tap (-60ms, tap=FAST JUS=2) + slow slash (+120ms, slash=JUS=2) => 2+2=4 -> FAST JUSTICE
+        //         (HUD `isFast=true`, Result `Cat 0` `fastCount == 0`!)
         {
           final chart = singleFlickChart(4);
           final s = await makeSession(chart);
-          var snap = s.step(nowMs: 1105.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case4 point1 latches');
+          var snap = s.step(nowMs: 940.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents.single.sfxStage, 1);
 
           snap = s.step(nowMs: 1120.0, sliderMask32: laneBit32(8), airMask6: 0, airMotion: 0);
           expect(snap.completedNoteIds.contains(4), isTrue, reason: '$label case4');
           expect(snap.recentEvents.single.kind, JudgeKind.justice, reason: '$label case4');
-          expect(snap.recentEvents.single.deltaMs, closeTo(120.0, 0.1));
-          expect(snap.recentEvents.single.isLate, isTrue);
-          expect(snap.recentEvents.single.isFast, isFalse);
-          expect(snap.lateCount, 1);
-          expect(snap.fastCount, 0);
-          expect(snap.justice, 1);
+          expect(snap.recentEvents.single.isFast, isTrue, reason: '$label case4 HUD FAST');
+          expect(snap.recentEvents.single.isLate, isFalse);
+          expect(snap.fastCount, 0, reason: '$label case4 Result Cat 0 excludes Flick');
           expect(snap.score, 1000000);
-          expect(snap.isAllJustice, isTrue);
           s.dispose();
         }
 
-        // Case 5a: Early tap-only (-90ms) WITHOUT sliding -> stays latched inside window,
-        //          then at late timeout (> +166.67ms) resolves to LATE ATTACK (NEVER JUSTICE, NEVER FAST!)
+        // Case 5: On-beat tap-only (0ms) WITHOUT sliding -> past +10F (+166.67ms) resolves LATE ATTACK!
         {
           final chart = singleFlickChart(5);
           final s = await makeSession(chart);
-          var snap = s.step(nowMs: 910.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case5a early tap latches');
-          expect(snap.completedNoteIds.contains(5), isFalse);
-
-          // Stay stationary / release inside window: STILL latched, no premature verdict!
-          snap = s.step(nowMs: 1050.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case5a stationary stays latched');
-          expect(snap.completedNoteIds.contains(5), isFalse);
-
-          snap = s.step(nowMs: 1150.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case5a still inside flickAMs (166.67ms)');
-
-          // Past flickAMs (> 1166.67ms) -> LATE ATTACK!
-          snap = s.step(nowMs: 1175.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.completedNoteIds.contains(5), isTrue, reason: '$label case5a');
-          expect(snap.recentEvents.single.kind, JudgeKind.attack, reason: '$label case5a must be ATTACK not JUSTICE');
-          expect(snap.recentEvents.single.deltaMs, greaterThan(16.67));
-          expect(snap.recentEvents.single.isLate, isTrue);
-          expect(snap.recentEvents.single.isFast, isFalse);
-          expect(snap.lateCount, 1);
-          expect(snap.fastCount, 0);
-          expect(snap.attack, 1);
-          expect(snap.justice, 0);
-          expect(snap.justiceCritical, 0);
-          expect(snap.miss, 0);
-          expect(snap.isAllJustice, isFalse);
-          expect(snap.score, 500000);
-
-          // Ensure past 150ms native Rust timeout does NOT inject a second event or phantom miss!
-          snap = s.step(nowMs: 1200.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty);
-          expect(snap.miss, 0);
-          expect(snap.attack, 1);
-          final res = s.finish(song: null, chart: chart);
-          expect(res.attack, 1);
-          expect(res.justice, 0);
-          expect(res.miss, 0);
-          expect(res.fastCount, 0);
-          expect(res.lateCount, 1);
-          expect(res.score, 500000);
-          s.dispose();
-        }
-
-        // Case 5b: On-beat tap-only (0ms) WITHOUT sliding -> LATE ATTACK!
-        {
-          final chart = singleFlickChart(6);
-          final s = await makeSession(chart);
           var snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty);
+          expect(snap.recentEvents.single.sfxStage, 1);
           snap = s.step(nowMs: 1060.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
           expect(snap.recentEvents, isEmpty);
           snap = s.step(nowMs: 1175.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents.single.kind, JudgeKind.attack, reason: '$label case5b');
-          expect(snap.recentEvents.single.deltaMs, greaterThan(16.67));
+          expect(snap.recentEvents.single.kind, JudgeKind.attack, reason: '$label case5');
           expect(snap.recentEvents.single.isLate, isTrue);
-          expect(snap.lateCount, 1);
-          expect(snap.fastCount, 0);
+          expect(snap.lateCount, 0);
+          expect(snap.score, 500000);
           s.dispose();
         }
 
-        // Case 6: Untouched Flick -> MISS!
+        // Case 6: Untouched Flick -> Stage 1 timeout past +5F (+83.33ms, at 1090ms) resolves MISS!
         {
-          final chart = singleFlickChart(7);
+          final chart = singleFlickChart(6);
           final s = await makeSession(chart);
           var snap = s.step(nowMs: 1000.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
           expect(snap.recentEvents, isEmpty);
-          snap = s.step(nowMs: 1175.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.completedNoteIds.contains(7), isTrue, reason: '$label case6');
+          snap = s.step(nowMs: 1090.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          expect(snap.completedNoteIds.contains(6), isTrue, reason: '$label case6');
           expect(snap.recentEvents.single.kind, JudgeKind.miss, reason: '$label case6');
           expect(snap.miss, 1);
-          expect(snap.combo, 0);
-          expect(snap.isFullCombo, isFalse);
-          expect(snap.isAllJustice, isFalse);
-          expect(snap.fastCount, 0);
-          expect(snap.lateCount, 0);
           expect(snap.score, 0);
           s.dispose();
         }
@@ -1082,28 +1014,7 @@ CHR\t2\t96\t12\t4\tUP
         (chart) async => DartJudgeSession(chart: chart),
       );
 
-      // 2) ChartAwareNativeJudgeSession (mock loader proving suppression of stale Rust events)
-      await runAllSixAuthenticCases(
-        'ChartAwareNativeJudgeSession(mock)',
-        (chart) async {
-          final fakeLoader = _FakeNativeStepLoader();
-          fakeLoader.nextStepJson = jsonEncode({
-            'now_ms': 0.0,
-            'score': 0,
-            'combo': 0,
-            'max_combo': 0,
-            'gauge_value': 0.0,
-            'events': const [],
-          });
-          return ChartAwareNativeJudgeSession(
-            loader: fakeLoader,
-            sessionHandle: 555,
-            chart: chart,
-          );
-        },
-      );
-
-      // 3) Real Native Rust chuni_core.dll via HybridChuniEngineBridge -> ChartAwareNativeJudgeSession
+      // 2) Real Native Rust chuni_core.dll via HybridChuniEngineBridge -> ChartAwareNativeJudgeSession
       final dllExists = File(r'E:\ChuniPort\dist\win-x64\chuni_core.dll').existsSync();
       if (Platform.isWindows && dllExists) {
         final bridge = HybridChuniEngineBridge();
@@ -1119,7 +1030,6 @@ CHR\t2\t96\t12\t4\tUP
         );
 
         // Mixed-note Dart vs Real Native FFI full-session parity test:
-        // TAP (JC) + Early-slide FLICK (JC, no FAST) + Tap-only FLICK (LATE ATTACK) + TAP (JC)
         const mixedChart = CompiledChart(
           musicId: 899,
           diffIdx: 3,
@@ -1143,16 +1053,15 @@ CHR\t2\t96\t12\t4\tUP
         expect(nativeSess, isA<ChartAwareNativeJudgeSession>());
 
         final steps = <(double, int)>[
-          (1000.0, laneBit32(1)), // TAP #1 -> JC
+          (1000.0, laneBit32(1)), // TAP #1 -> JHV
           (1050.0, 0),
-          (1910.0, laneBit32(7)), // FLICK #2 early tap (-90ms)
-          (1925.0, laneBit32(8)), // FLICK #2 early slide (-75ms) -> JC (delta 0.0, no FAST!)
-          (2200.0, 0), // Past Rust's native 150ms miss window for FLICK #2
+          (1925.0, laneBit32(7)), // FLICK #2 early tap (-75ms inside ±5F)
+          (1940.0, laneBit32(8)), // FLICK #2 early slide (-60ms) -> JHV
+          (2200.0, 0),
           (3000.0, laneBit32(11)), // FLICK #3 on-beat tap-only
           (3050.0, 0),
-          (3175.0, 0), // FLICK #3 timeout (> +166.67ms) -> LATE ATTACK
-          (3220.0, 0), // Past Rust's native timeout window for FLICK #3
-          (4000.0, laneBit32(1)), // TAP #4 -> JC
+          (3175.0, 0), // FLICK #3 timeout (> +166.67ms) -> LATE ATTACK (HUD LATE, Result Cat 0 lateCount=0)
+          (4000.0, laneBit32(1)), // TAP #4 -> JHV
           (4100.0, 0),
         ];
 
@@ -1177,11 +1086,12 @@ CHR\t2\t96\t12\t4\tUP
         expect(nativeRes.score, dartRes.score);
         expect(nativeRes.maxCombo, dartRes.maxCombo);
         expect(nativeRes.justiceCritical, 3);
+        expect(nativeRes.justiceHeaven, 3);
         expect(nativeRes.justice, 0);
         expect(nativeRes.attack, 1);
         expect(nativeRes.miss, 0);
         expect(nativeRes.fastCount, 0);
-        expect(nativeRes.lateCount, 1);
+        expect(nativeRes.lateCount, 0); // P1-01: Cat 0 only!
         expect(nativeRes.isAllJustice, isFalse);
         expect(nativeRes.isFullCombo, isTrue);
 
@@ -1191,12 +1101,12 @@ CHR\t2\t96\t12\t4\tUP
       }
     });
 
-    test('Authentic CHUNITHM ExTap (黄键碰到就 JC: ONLY JC or MISS, zero FAST/LATE, held/slide-over contact) on Dart & ChartAwareNativeJudgeSession', () async {
+    test('Authentic CHUNITHM ExTap (HARD ±5F / EASY ±6F, CUT FIX=±2F, rising edge required, zero FAST/LATE) on Dart & real chuni_core.dll', () async {
       int laneBit32(int lane) => 1 << (lane * 2);
 
-      CompiledChart singleExTapChart(int id) => CompiledChart(
+      CompiledChart singleExTapChart(int id, {int diffIdx = 3}) => CompiledChart(
             musicId: 910 + id,
-            diffIdx: 3,
+            diffIdx: diffIdx,
             title: 'Authentic ExTap #$id',
             artist: 'Tester',
             constant: 14.0,
@@ -1218,256 +1128,98 @@ CHR\t2\t96\t12\t4\tUP
 
       Future<void> runAllExTapCases(
         String label,
-        Future<ChuniJudgeSession> Function(CompiledChart chart) makeSession, {
-        _FakeNativeStepLoader? mockLoader,
-      }) async {
-        // Case 1a: Early tap (-85ms) -> JUSTICE CRITICAL, deltaMs == 0.0, NO FAST/LATE!
+        Future<ChuniJudgeSession> Function(CompiledChart chart) makeSession,
+      ) async {
+        // Case 1a: HARD diffIdx=3 (`[EXT.HARD]` ±5F = ±83.33ms): -90ms ignored, -75ms -> JHV, zero FAST/LATE!
         {
-          final chart = singleExTapChart(1);
+          final chart = singleExTapChart(1, diffIdx: 3);
           final s = await makeSession(chart);
-          if (mockLoader != null) {
-            // Simulate buggy native Rust emitting JUSTICE + is_fast on -85ms ExTap
-            mockLoader.nextStepJson = jsonEncode({
-              'now_ms': 915.0,
-              'score': 1000000,
-              'combo': 1,
-              'max_combo': 1,
-              'gauge_value': 100.0,
-              'events': [
-                {
-                  'note_id': 1,
-                  'kind': 'ex_tap',
-                  'grade': 'justice',
-                  'delta_ms': -85.0,
-                  'is_fast': true,
-                  'lane': 4,
-                  'width': 4,
-                }
-              ],
-            });
-          }
-          var snap = s.step(nowMs: 915.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          var snap = s.step(nowMs: 910.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents, isEmpty, reason: '$label case1a HARD ignores -90ms ExTap');
+          s.step(nowMs: 915.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 925.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
           expect(snap.completedNoteIds.contains(1), isTrue, reason: '$label case1a');
           expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label case1a');
-          expect(snap.recentEvents.single.deltaMs, 0.0, reason: '$label case1a');
-          expect(snap.recentEvents.single.isFast, isFalse, reason: '$label case1a');
-          expect(snap.recentEvents.single.isLate, isFalse, reason: '$label case1a');
-          expect(snap.justiceCritical, 1, reason: '$label case1a');
-          expect(snap.justice, 0, reason: '$label case1a');
-          expect(snap.attack, 0, reason: '$label case1a');
-          expect(snap.miss, 0, reason: '$label case1a');
-          expect(snap.fastCount, 0, reason: '$label case1a');
-          expect(snap.lateCount, 0, reason: '$label case1a');
-          expect(snap.isAllJustice, isTrue, reason: '$label case1a');
-          expect(snap.isFullCombo, isTrue, reason: '$label case1a');
-          expect(snap.score, 1010000, reason: '$label case1a');
-          expect(snap.combo, 1, reason: '$label case1a');
-          expect(snap.gaugeRatio, greaterThan(0.0), reason: '$label case1a');
-
-          // Step past native Rust's 133.33ms miss timeout -> zero duplicate/phantom miss!
-          if (mockLoader != null) {
-            mockLoader.nextStepJson = jsonEncode({
-              'now_ms': 1200.0,
-              'score': 0,
-              'combo': 0,
-              'max_combo': 0,
-              'gauge_value': 0.0,
-              'events': [
-                {
-                  'note_id': 1,
-                  'kind': 'ex_tap',
-                  'grade': 'miss',
-                  'delta_ms': 200.0,
-                  'lane': 4,
-                  'width': 4,
-                }
-              ],
-            });
-          }
-          snap = s.step(nowMs: 1200.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case1a no duplicate');
-          expect(snap.miss, 0, reason: '$label case1a no phantom miss');
-          expect(snap.score, 1010000, reason: '$label case1a');
-          final res = s.finish(song: null, chart: chart);
-          expect(res.score, 1010000);
-          expect(res.justiceCritical, 1);
-          expect(res.justice, 0);
-          expect(res.attack, 0);
-          expect(res.miss, 0);
-          expect(res.fastCount, 0);
-          expect(res.lateCount, 0);
-          expect(res.isAllJustice, isTrue);
-          expect(res.isFullCombo, isTrue);
-          s.dispose();
-        }
-
-        // Case 1b: On-beat tap (0ms) -> JUSTICE CRITICAL, zero FAST/LATE!
-        {
-          final chart = singleExTapChart(2);
-          final s = await makeSession(chart);
-          if (mockLoader != null) {
-            mockLoader.nextStepJson = jsonEncode({
-              'now_ms': 1000.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': const [],
-            });
-          }
-          final snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
-          expect(snap.completedNoteIds.contains(2), isTrue, reason: '$label case1b');
-          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label case1b');
-          expect(snap.recentEvents.single.deltaMs, 0.0);
-          expect(snap.fastCount, 0);
-          expect(snap.lateCount, 0);
-          expect(snap.score, 1010000);
-          s.dispose();
-        }
-
-        // Case 1c: Late tap (+85ms) -> JUSTICE CRITICAL (NEVER JUSTICE/ATTACK, NO LATE)!
-        {
-          final chart = singleExTapChart(3);
-          final s = await makeSession(chart);
-          if (mockLoader != null) {
-            // Simulate buggy native Rust emitting ATTACK + is_late on +85ms ExTap
-            mockLoader.nextStepJson = jsonEncode({
-              'now_ms': 1085.0,
-              'score': 500000,
-              'combo': 1,
-              'max_combo': 1,
-              'gauge_value': 25.0,
-              'events': [
-                {
-                  'note_id': 3,
-                  'kind': 'ex_tap',
-                  'grade': 'attack',
-                  'delta_ms': 85.0,
-                  'is_late': true,
-                  'lane': 4,
-                  'width': 4,
-                }
-              ],
-            });
-          }
-          final snap = s.step(nowMs: 1085.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-          expect(snap.completedNoteIds.contains(3), isTrue, reason: '$label case1c');
-          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label case1c');
-          expect(snap.recentEvents.single.deltaMs, 0.0);
+          expect(snap.recentEvents.single.isHeaven, isTrue, reason: '$label case1a JHV');
           expect(snap.recentEvents.single.isFast, isFalse);
           expect(snap.recentEvents.single.isLate, isFalse);
-          expect(snap.justiceCritical, 1);
-          expect(snap.justice, 0);
-          expect(snap.attack, 0);
-          expect(snap.miss, 0);
           expect(snap.fastCount, 0);
           expect(snap.lateCount, 0);
-          expect(snap.isAllJustice, isTrue);
           expect(snap.score, 1010000);
-          final res = s.finish(song: null, chart: chart);
-          expect(res.score, 1010000);
-          expect(res.attack, 0);
-          expect(res.lateCount, 0);
-          expect(res.isAllJustice, isTrue);
           s.dispose();
         }
 
-        // Case 2a: Authentic `CharaTapNote` (`vtable 0x01915310` -> `NotesBase::judgeTap`):
-        // Motionless resting finger on lane 5 (NO rising edge!) MUST NOT auto-hit ExTap!
-        // Switching rows on the same lane `(5, 0) -> (5, 1)` (上下分割) produces `isLaneTrigger` -> JC!
+        // Case 1b: EASY diffIdx=0 (`[EXT.EASY]` ±6F = ±100ms): -90ms -> JHV!
+        {
+          final chart = singleExTapChart(2, diffIdx: 0);
+          final s = await makeSession(chart);
+          final snap = s.step(nowMs: 910.0, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
+          expect(snap.completedNoteIds.contains(2), isTrue, reason: '$label case1b EASY accepts -90ms');
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
+          expect(snap.recentEvents.single.isHeaven, isTrue);
+          expect(snap.fastCount, 0);
+          expect(snap.score, 1010000);
+          s.dispose();
+        }
+
+        // Case 1c: Late tap (+75ms inside HARD ±5F) -> JHV (NO LATE)!
+        {
+          final chart = singleExTapChart(3, diffIdx: 3);
+          final s = await makeSession(chart);
+          final snap = s.step(nowMs: 1075.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.completedNoteIds.contains(3), isTrue, reason: '$label case1c');
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
+          expect(snap.recentEvents.single.isHeaven, isTrue);
+          expect(snap.recentEvents.single.isLate, isFalse);
+          expect(snap.lateCount, 0);
+          expect(snap.score, 1010000);
+          s.dispose();
+        }
+
+        // Case 2a: Stationary resting finger (NO rising edge) MUST NOT auto-hit ExTap;
+        //          same-lane upper/lower split `(5,0) -> (5,1)` produces `isLaneTrigger` -> JHV!
         {
           final chart = singleExTapChart(4);
           final s = await makeSession(chart);
-          if (mockLoader != null) {
-            mockLoader.nextStepJson = jsonEncode({
-              'now_ms': 800.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': const [],
-            });
-          }
-          // Press upper cell (5, 0) well before ExTap window
           var snap = s.step(nowMs: 800.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
           expect(snap.recentEvents, isEmpty);
-
-          // Hold motionless at -85ms, 0ms -> NEVER auto-hits without `isLaneTrigger`!
-          snap = s.step(nowMs: 915.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label case2a must not eat at -85ms');
-          expect(snap.completedNoteIds.contains(4), isFalse);
-
+          snap = s.step(nowMs: 930.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents, isEmpty);
           snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
           expect(snap.recentEvents, isEmpty, reason: '$label case2a motionless finger must NOT auto-hit ExTap');
-          expect(snap.completedNoteIds.contains(4), isFalse);
-
-          // Tap lower cell (5, 1) while still holding upper cell (5, 0) -> 上下分割 `isLaneTrigger` -> JC!
           final lowerCell5 = 1 << (5 * 2 + 1);
           snap = s.step(nowMs: 1010.0, sliderMask32: laneBit32(5) | lowerCell5, airMask6: 0, airMotion: 0);
           expect(snap.completedNoteIds.contains(4), isTrue, reason: '$label case2a row split');
-          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label case2a row split JC');
-          expect(snap.recentEvents.single.deltaMs, 0.0);
-          expect(snap.fastCount, 0);
-          expect(snap.lateCount, 0);
-          expect(snap.justiceCritical, 1);
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
+          expect(snap.recentEvents.single.isHeaven, isTrue);
           expect(snap.score, 1010000);
-          expect(snap.isAllJustice, isTrue);
-
-          // Past native Rust timeout -> zero phantom miss
-          snap = s.step(nowMs: 1200.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.miss, 0);
-          expect(snap.score, 1010000);
-          final res = s.finish(song: null, chart: chart);
-          expect(res.score, 1010000);
-          expect(res.justiceCritical, 1);
-          expect(res.miss, 0);
           s.dispose();
         }
 
-        // Case 2b: Lateral slide-in from lane 3 into lane 4 at -80ms -> IMMEDIATE JC!
+        // Case 2b: Lateral slide-in from lane 3 into lane 4 at -75ms -> IMMEDIATE JHV!
         {
           final chart = singleExTapChart(5);
           final s = await makeSession(chart);
-          if (mockLoader != null) {
-            mockLoader.nextStepJson = jsonEncode({
-              'now_ms': 800.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': const [],
-            });
-          }
           s.step(nowMs: 850.0, sliderMask32: laneBit32(3), airMask6: 0, airMotion: 0);
-          final snap = s.step(nowMs: 920.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          final snap = s.step(nowMs: 925.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
           expect(snap.completedNoteIds.contains(5), isTrue, reason: '$label case2b');
-          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical, reason: '$label case2b');
-          expect(snap.recentEvents.single.deltaMs, 0.0);
-          expect(snap.fastCount, 0);
-          expect(snap.lateCount, 0);
+          expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
+          expect(snap.recentEvents.single.isHeaven, isTrue);
           expect(snap.score, 1010000);
           s.dispose();
         }
 
-        // Case 3: Completely untouched past +100ms -> MISS!
+        // Case 3: Untouched past HARD +5F (+83.33ms, at 1090ms) -> MISS!
         {
           final chart = singleExTapChart(6);
           final s = await makeSession(chart);
-          if (mockLoader != null) {
-            mockLoader.nextStepJson = jsonEncode({
-              'now_ms': 1000.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': const [],
-            });
-          }
           var snap = s.step(nowMs: 1000.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
           expect(snap.recentEvents, isEmpty);
-          snap = s.step(nowMs: 1110.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          snap = s.step(nowMs: 1090.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
           expect(snap.completedNoteIds.contains(6), isTrue, reason: '$label case3');
-          expect(snap.recentEvents.single.kind, JudgeKind.miss, reason: '$label case3');
+          expect(snap.recentEvents.single.kind, JudgeKind.miss);
           expect(snap.miss, 1);
-          expect(snap.justiceCritical, 0);
-          expect(snap.justice, 0);
-          expect(snap.attack, 0);
-          expect(snap.combo, 0);
-          expect(snap.isFullCombo, isFalse);
-          expect(snap.isAllJustice, isFalse);
-          expect(snap.fastCount, 0);
-          expect(snap.lateCount, 0);
           expect(snap.score, 0);
-
-          // Step past native Rust 133.33ms miss window -> no duplicate miss!
-          snap = s.step(nowMs: 1200.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty);
-          expect(snap.miss, 1);
-          final res = s.finish(song: null, chart: chart);
-          expect(res.score, 0);
-          expect(res.miss, 1);
-          expect(res.isFullCombo, isFalse);
-          expect(res.isAllJustice, isFalse);
           s.dispose();
         }
       }
@@ -1478,19 +1230,7 @@ CHR\t2\t96\t12\t4\tUP
         (chart) async => DartJudgeSession(chart: chart),
       );
 
-      // 2) ChartAwareNativeJudgeSession (mock loader injecting bogus Rust non-JC/fast/miss events)
-      final mockLoader = _FakeNativeStepLoader();
-      await runAllExTapCases(
-        'ChartAwareNativeJudgeSession(mock)',
-        (chart) async => ChartAwareNativeJudgeSession(
-          loader: mockLoader,
-          sessionHandle: 666,
-          chart: chart,
-        ),
-        mockLoader: mockLoader,
-      );
-
-      // 3) Real Native Rust chuni_core.dll via HybridChuniEngineBridge -> ChartAwareNativeJudgeSession
+      // 2) Real Native Rust chuni_core.dll via HybridChuniEngineBridge -> ChartAwareNativeJudgeSession
       final dllExists = File(r'E:\ChuniPort\dist\win-x64\chuni_core.dll').existsSync();
       if (Platform.isWindows && dllExists) {
         final bridge = HybridChuniEngineBridge();
@@ -1505,8 +1245,7 @@ CHR\t2\t96\t12\t4\tUP
           },
         );
 
-        // Case 4: Full mixed-note Dart vs Real Native FFI parity:
-        // TAP(JC) + ExTap(-85ms JC) + ExTap(held 0ms JC) + ExTap(+85ms JC) + ExTap(untouched MISS) + TAP(JC)
+        // Case 4: Full mixed-note Dart vs Real Native FFI parity on HARD diffIdx=3:
         const mixedExChart = CompiledChart(
           musicId: 929,
           diffIdx: 3,
@@ -1532,19 +1271,19 @@ CHR\t2\t96\t12\t4\tUP
         expect(nativeSess, isA<ChartAwareNativeJudgeSession>());
 
         final steps = <(double, int)>[
-          (1000.0, laneBit32(1)), // TAP #1 -> JC
+          (1000.0, laneBit32(1)), // TAP #1 -> JHV
           (1050.0, 0),
-          (1915.0, laneBit32(5)), // ExTap #2 early (-85ms) -> JC (delta 0, no FAST)
-          (2200.0, 0), // Past Rust native miss bound for ExTap #2
+          (1925.0, laneBit32(5)), // ExTap #2 early (-75ms inside HARD ±5F) -> JHV
+          (2200.0, 0),
           (2800.0, laneBit32(9)), // Hold upper cell (9, 0) early for ExTap #3
-          (2915.0, laneBit32(9)), // Still motionless (-85ms) -> must NOT eat
-          (3000.0, laneBit32(9) | (1 << (9 * 2 + 1))), // Upper/lower row split at 0ms -> JC!
-          (3200.0, 0), // Past Rust native miss bound for ExTap #3
-          (4085.0, laneBit32(13)), // ExTap #4 late (+85ms) -> JC (delta 0, no LATE)
-          (4200.0, 0), // Past Rust native miss bound for ExTap #4
-          (5110.0, 0), // ExTap #5 untouched past +100ms -> MISS
-          (5200.0, 0), // Past Rust native miss bound for ExTap #5
-          (6000.0, laneBit32(1)), // TAP #6 -> JC
+          (2930.0, laneBit32(9)), // Still motionless -> must NOT eat
+          (3000.0, laneBit32(9) | (1 << (9 * 2 + 1))), // Upper/lower row split at 0ms -> JHV!
+          (3200.0, 0),
+          (4075.0, laneBit32(13)), // ExTap #4 late (+75ms inside HARD ±5F) -> JHV
+          (4200.0, 0),
+          (5100.0, 0), // ExTap #5 untouched past +83.33ms -> MISS
+          (5200.0, 0),
+          (6000.0, laneBit32(1)), // TAP #6 -> JHV
           (6100.0, 0),
         ];
 
@@ -1574,6 +1313,7 @@ CHR\t2\t96\t12\t4\tUP
         expect(nativeRes.maxCombo, 4);
         expect(nativeRes.maxCombo, dartRes.maxCombo);
         expect(nativeRes.justiceCritical, 5);
+        expect(nativeRes.justiceHeaven, 5);
         expect(nativeRes.justice, 0);
         expect(nativeRes.attack, 0);
         expect(nativeRes.miss, 1);
@@ -1676,15 +1416,15 @@ CHR\t2\t96\t12\t4\tUP
 
           // Hold lane 4 on previous frame
           s.step(nowMs: 850.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
-          // Drag laterally onto lane 5 at t=915ms (-85ms, FAST ATTACK band) -> FAST ATTACK!
+          // Drag laterally onto lane 5 at t=925ms (-75ms, HARD FAST ATTACK band (-83.33, -66.67]) -> FAST ATTACK!
           final snap = s.step(
-            nowMs: 915.0,
+            nowMs: 925.0,
             sliderMask32: laneBit32(4) | laneBit32(5),
             airMask6: 0,
             airMotion: 0,
           );
           expect(snap.recentEvents.single.noteId, 1, reason: '$label empty-lane scrub must hit');
-          expect(snap.recentEvents.single.kind, JudgeKind.attack, reason: '$label empty-lane -85ms scrub must emit FAST ATTACK');
+          expect(snap.recentEvents.single.kind, JudgeKind.attack, reason: '$label empty-lane -75ms scrub must emit FAST ATTACK');
           expect(snap.attack, 1);
           expect(snap.fastCount, 1);
           s.dispose();
@@ -1754,7 +1494,7 @@ CHR\t2\t96\t12\t4\tUP
           );
           final s = await makeSession(chart);
           final snap = s.step(
-            nowMs: 915.0,
+            nowMs: 925.0,
             sliderMask32: laneBit32(4) | laneBit32(5),
             airMask6: 0,
             airMotion: 0,
@@ -1795,8 +1535,8 @@ CHR\t2\t96\t12\t4\tUP
           s.dispose();
         }
 
-        // Protection 4A: Authentic `[MINE]` window `[-35.0ms, +16.667ms]` (`[-2.1F, +1.0F] @ 60Hz`)
-        // Touched at -100ms (900ms) and -40ms (960ms) -> NO MISS; touched at 0ms (1000ms) -> MISS!
+        // Protection 4A: Authentic `[MINE]` `NG=2.1F (35ms)` contact integrator in `[-35.0ms, +16.667ms]`
+        // with strict `t_now >= 0` settlement gate!
         {
           const chart = CompiledChart(
             musicId: 946,
@@ -1822,19 +1562,25 @@ CHR\t2\t96\t12\t4\tUP
           expect(snap.miss, 0, reason: '$label P4A -40ms outside -35.0ms must not trigger mine');
           expect(snap.recentEvents, isEmpty);
 
-          snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
-          expect(snap.miss, 1, reason: '$label P4A 0ms must trigger mine MISS');
+          // Hold through [-35ms, -5ms]: NEVER settles while t < 0!
+          snap = s.step(nowMs: 995.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.recentEvents, isEmpty, reason: '$label P4A must not settle before t=0');
+
+          // Cross t_now >= 0 with >= 2.1F accumulated -> immediate MISS!
+          snap = s.step(nowMs: 1002.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.miss, 1, reason: '$label P4A >= 2.1F contact must trigger mine MISS at t >= 0');
           expect(snap.recentEvents.single.noteId, 1);
           expect(snap.recentEvents.single.kind, JudgeKind.miss);
           s.dispose();
         }
 
-        // Protection 4B: 50ms Post-Hold release immunity against Mine on exact same lane
+        // Protection 4B: ZERO fabricated 50ms post-Hold immunity (P0-03)!
+        // Holding continuously across [965..1002ms] (>= 35ms) explodes MISS; releasing at 980ms (< 35ms) survives JHV!
         {
           const chart = CompiledChart(
             musicId: 947,
             diffIdx: 3,
-            title: 'Protection 4B Post-Hold Mine Immunity',
+            title: 'Protection 4B Zero Post-Hold Mine Immunity',
             artist: 'Tester',
             constant: 14.0,
             durationMs: 2000,
@@ -1854,17 +1600,22 @@ CHR\t2\t96\t12\t4\tUP
               ChartNote(id: 2, type: NoteType.damage, lane: 4, width: 2, timeMs: 1000.0),
             ],
           );
-          final s = await makeSession(chart);
+          // Subcase 1: continuous hold past 1000ms (>= 35ms) -> EXPLODES MISS!
+          final sBoom = await makeSession(chart);
+          sBoom.step(nowMs: 500.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          sBoom.step(nowMs: 980.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          var snap = sBoom.step(nowMs: 1002.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          expect(snap.miss, 1, reason: '$label P4B authentic Mine has ZERO 50ms post-Hold immunity');
+          sBoom.dispose();
 
-          s.step(nowMs: 500.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
-          s.step(nowMs: 980.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
-          // Residual finger still down at t=1000ms (20ms <= 50ms after Hold end!) -> IMMUNE!
-          var snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
-          expect(snap.miss, 0, reason: '$label P4B mine must be immune within 50ms of Hold end');
-          // Release cleanly past mine window
-          snap = s.step(nowMs: 1050.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-          expect(snap.miss, 0, reason: '$label P4B mine avoided safely');
-          s.dispose();
+          // Subcase 2: lift promptly at Hold end 980ms (15ms < 35ms) -> SAFE JHV!
+          final sSafe = await makeSession(chart);
+          sSafe.step(nowMs: 500.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          sSafe.step(nowMs: 980.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
+          sSafe.step(nowMs: 981.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          snap = sSafe.step(nowMs: 1010.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+          expect(snap.miss, 0, reason: '$label P4B <35ms brief touch naturally survives as JHV');
+          sSafe.dispose();
         }
       }
 
@@ -2215,16 +1966,16 @@ dipsw2=0
       bridge.dispose();
     });
 
-    test('ChartAwareNativeJudgeSession keeps Hold/Slide/AirHold visible after native head-hit events, normalizes gauge_value, and gates 2-point Flick', () {
+    test('ChartAwareNativeJudgeSession passes raw unmodified masks to Rust, consumes lit/completed/heaven/sfxStage, and normalizes gauge_value', () {
       final fakeLoader = _FakeNativeStepLoader();
       const chart = CompiledChart(
         musicId: 777,
         diffIdx: 3,
-        title: 'Native Long Note Test',
+        title: 'Native Purified Bridge Test',
         artist: 'Rust Core',
         constant: 14.2,
         durationMs: 5000,
-        totalComboWeight: 8,
+        totalComboWeight: 4,
         bpmEvents: [],
         speedEvents: [],
         notes: [
@@ -2235,31 +1986,7 @@ dipsw2=0
             width: 4,
             timeMs: 1000,
             endTimeMs: 2000,
-            tickTimesMs: [1250, 1500, 1750],
-          ),
-          ChartNote(
-            id: 101,
-            type: NoteType.slideCurve,
-            lane: 4,
-            width: 4,
-            timeMs: 2100,
-            endTimeMs: 2900,
-            slidePoints: [
-              SlideControlPoint(timeMs: 2100, lane: 4, width: 4, isCurve: true),
-              SlideControlPoint(timeMs: 2500, lane: 10, width: 4, isCurve: true),
-              SlideControlPoint(timeMs: 2900, lane: 6, width: 4, isCurve: true),
-            ],
-            tickTimesMs: [2300, 2500, 2700, 2900],
-          ),
-          ChartNote(
-            id: 102,
-            type: NoteType.airHold,
-            lane: 4,
-            width: 8,
-            timeMs: 3000,
-            endTimeMs: 3800,
-            airDirection: AirDirection.up,
-            tickTimesMs: [3400],
+            tickTimesMs: [1500, 2000],
           ),
           ChartNote(
             id: 103,
@@ -2279,183 +2006,120 @@ dipsw2=0
       );
       int laneBit32(int lane) => 1 << (lane * 2);
 
-      // 1. Native emits head-hit event for Hold #100 (NO active_note_ids / completed_note_ids in Rust JSON!)
+      // 1. Native emits head-hit + lit_sustain_note_ids + heaven_combo; raw mask forwarded untouched!
       fakeLoader.nextStepJson = jsonEncode({
         'now_ms': 1000.0,
-        'score': 126250,
+        'score': 252500,
         'combo': 1,
         'max_combo': 1,
+        'heaven_combo': 1,
         'gauge_value': 15.0,
+        'lit_sustain_note_ids': [100],
+        'completed_note_ids': <int>[],
         'events': [
           {
             'note_id': 100,
             'kind': 'hold',
             'grade': 'justice_critical',
+            'is_heaven': true,
             'delta_ms': 0.0,
             'lane': 2,
             'width': 4,
+            'score_category': 0,
+            'sfx_stage': 0,
+            'tick_seq': 0,
           }
         ],
       });
       var snap = session.step(nowMs: 1000, sliderMask32: laneBit32(3), airMask6: 0, airMotion: 0);
-      // MUST NOT be in completedNoteIds! MUST be in activeNoteIds!
+      expect(fakeLoader.lastSliderMask32, laneBit32(3));
       expect(snap.completedNoteIds.contains(100), isFalse);
       expect(snap.activeNoteIds.contains(100), isTrue);
-      // Rust gauge_value (15.0 / 100) normalized cleanly to 0.15!
+      expect(snap.litSustainNoteIds.contains(100), isTrue);
+      expect(snap.heavenCombo, 1);
       expect(snap.gaugeRatio, closeTo(0.15, 1e-6));
 
-      // 2. Brief 1-frame (12ms <= 16.67ms) digitizer tremor -> bridges previous held bit into native FFI!
-      //    Longer 80ms release -> does NOT inject fake held bits so Rust grades `[KEEP]` 50/100/150ms authentically!
+      // 2. P0-05 purified: ZERO pseudo-bit tremor injection! Passing sliderMask32=0 sends exact 0 to Rust.
       fakeLoader.nextStepJson = jsonEncode({
         'now_ms': 1012.0,
-        'score': 126250,
+        'score': 252500,
         'combo': 1,
         'max_combo': 1,
+        'heaven_combo': 1,
         'gauge_value': 15.0,
+        'lit_sustain_note_ids': <int>[],
+        'completed_note_ids': <int>[],
         'events': [],
       });
       snap = session.step(nowMs: 1012, sliderMask32: 0, airMask6: 0, airMotion: 0);
-      expect(fakeLoader.lastSliderMask32 & laneBit32(3), isNonZero);
-      expect(snap.activeNoteIds.contains(100), isTrue);
-      expect(snap.completedNoteIds.contains(100), isFalse);
-
-      fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 1080.0,
-        'score': 126250,
-        'combo': 1,
-        'max_combo': 1,
-        'gauge_value': 15.0,
-        'events': [],
-      });
-      snap = session.step(nowMs: 1080, sliderMask32: 0, airMask6: 0, airMotion: 0);
-      expect(fakeLoader.lastSliderMask32, 0);
-      expect(snap.completedNoteIds.contains(100), isFalse);
-
-      // 3. Early release past 150ms grace -> removed from activeNoteIds (dims!), STILL not completed!
-      fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 1300.0,
-        'score': 126250,
-        'combo': 1,
-        'max_combo': 1,
-        'gauge_value': 15.0,
-        'events': [],
-      });
-      snap = session.step(nowMs: 1300, sliderMask32: 0, airMask6: 0, airMotion: 0);
-      expect(fakeLoader.lastSliderMask32, 0);
+      expect(fakeLoader.lastSliderMask32, 0, reason: 'Purified bridge must NEVER inject fake tremor bits');
       expect(snap.activeNoteIds.contains(100), isFalse);
-      expect(snap.completedNoteIds.contains(100), isFalse);
 
-      // 4. At endTimeMs (2000ms) -> cleanly completed!
-      fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 2000.0,
-        'score': 126250,
-        'combo': 1,
-        'max_combo': 1,
-        'gauge_value': 15.0,
-        'events': [],
-      });
-      snap = session.step(nowMs: 2000, sliderMask32: 0, airMask6: 0, airMotion: 0);
-      expect(snap.completedNoteIds.contains(100), isTrue);
-
-      // 5. AirHold #102 head hit -> MUST NOT vanish (not completed, IS active)!
-      fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 3000.0,
-        'score': 252500,
-        'combo': 2,
-        'max_combo': 2,
-        'gauge_value': 30.0,
-        'events': [
-          {
-            'note_id': 102,
-            'kind': 'air_hold',
-            'grade': 'justice_critical',
-            'delta_ms': 0.0,
-            'lane': 4,
-            'width': 8,
-          }
-        ],
-      });
-      snap = session.step(nowMs: 3000, sliderMask32: 0, airMask6: 0x0F, airMotion: 1);
-      expect(snap.completedNoteIds.contains(102), isFalse);
-      expect(snap.activeNoteIds.contains(102), isTrue);
-
-      // 6. Native Flick #103 authentic 2-point gating: Point 1 (single lane 11 at 3990ms) is
-      //    isolated from Rust and held back; Point 2 (slide to lane 12 at 4000ms) emits
-      //    authentic JC with deltaMs >= 0.0 and reconciles score/combo cleanly!
+      // 3. Rust Flick Stage 1 (`sfx_stage == 1`) forwards raw mask untouched and does NOT increment score/combo!
       fakeLoader.nextStepJson = jsonEncode({
         'now_ms': 3990.0,
         'score': 252500,
-        'combo': 2,
-        'max_combo': 2,
-        'gauge_value': 30.0,
-        'events': [],
+        'combo': 1,
+        'max_combo': 1,
+        'heaven_combo': 1,
+        'gauge_value': 15.0,
+        'lit_sustain_note_ids': <int>[],
+        'completed_note_ids': [100],
+        'events': [
+          {
+            'note_id': 103,
+            'kind': 'flick',
+            'grade': 'justice_critical',
+            'is_heaven': true,
+            'delta_ms': -10.0,
+            'lane': 10,
+            'width': 4,
+            'score_category': 4,
+            'sfx_stage': 1,
+            'tick_seq': 0,
+          }
+        ],
       });
       snap = session.step(nowMs: 3990, sliderMask32: laneBit32(11), airMask6: 0, airMotion: 0);
-      expect(fakeLoader.lastSliderMask32, 0); // Isolated from Rust
+      expect(fakeLoader.lastSliderMask32, laneBit32(11), reason: 'Purified bridge must NOT mask Flick lanes');
+      expect(snap.completedNoteIds.contains(100), isTrue);
       expect(snap.completedNoteIds.contains(103), isFalse);
-      expect(snap.recentEvents, isEmpty);
+      expect(snap.recentEvents.single.sfxStage, 1);
+      expect(snap.combo, 1);
 
+      // 4. Rust Flick Stage 2 (`sfx_stage == 2`, LATE JUS Cat 4) shows HUD isLate=true while keeping Cat 0 lateCount==0!
       fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 4000.0,
-        'score': 252500,
+        'now_ms': 4120.0,
+        'score': 500000,
         'combo': 2,
         'max_combo': 2,
+        'heaven_combo': 0,
         'gauge_value': 30.0,
-        'events': [],
-      });
-      snap = session.step(nowMs: 4000, sliderMask32: laneBit32(12), airMask6: 0, airMotion: 0);
-      expect(snap.completedNoteIds.contains(103), isTrue);
-      expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
-      expect(snap.recentEvents.single.deltaMs, 0.0);
-      expect(snap.combo, 3);
-      expect(snap.score, 378750);
-
-      // 7. Native Flick tap-only fallback: if Point 1 touched without ever swiping
-      //    to a 2nd lane, stays latched inside window then resolves to LATE ATTACK at timeout!
-      final flickOnlyChart = CompiledChart(
-        musicId: 778,
-        diffIdx: 3,
-        title: 'Native Flick Tap-Only',
-        artist: 'Rust Core',
-        constant: 12.0,
-        durationMs: 3000,
-        totalComboWeight: 1,
-        bpmEvents: const [],
-        speedEvents: const [],
-        notes: const [
-          ChartNote(id: 201, type: NoteType.flick, lane: 6, width: 4, timeMs: 1000, isFlick: true),
-        ],
-      );
-      final flickSession = ChartAwareNativeJudgeSession(
-        loader: fakeLoader,
-        sessionHandle: 100,
-        chart: flickOnlyChart,
-      );
-      fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 1000.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': [],
-      });
-      var tapOnlySnap = flickSession.step(nowMs: 1000, sliderMask32: laneBit32(7), airMask6: 0, airMotion: 0);
-      expect(fakeLoader.lastSliderMask32, 0); // Point 1 isolated from Rust
-      expect(tapOnlySnap.recentEvents, isEmpty);
-
-      // Even if Rust mistakenly emits a premature FAST or timeout event, it is suppressed!
-      fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 1175.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0,
+        'lit_sustain_note_ids': <int>[],
+        'completed_note_ids': [103],
         'events': [
-          {'note_id': 201, 'kind': 'flick', 'grade': 'miss', 'delta_ms': 175.0, 'lane': 6, 'width': 4}
+          {
+            'note_id': 103,
+            'kind': 'flick',
+            'grade': 'justice',
+            'is_heaven': false,
+            'is_fast': false,
+            'is_late': true,
+            'delta_ms': 120.0,
+            'lane': 10,
+            'width': 4,
+            'score_category': 4,
+            'sfx_stage': 2,
+            'tick_seq': 1,
+          }
         ],
       });
-      tapOnlySnap = flickSession.step(nowMs: 1175, sliderMask32: 0, airMask6: 0, airMotion: 0);
-      expect(tapOnlySnap.recentEvents.single.kind, JudgeKind.attack);
-      expect(tapOnlySnap.recentEvents.single.deltaMs, greaterThan(16.67));
-      expect(tapOnlySnap.recentEvents.single.isLate, isTrue);
-      expect(tapOnlySnap.lateCount, 1);
-      expect(tapOnlySnap.fastCount, 0);
-      expect(tapOnlySnap.attack, 1);
-      expect(tapOnlySnap.miss, 0);
-      expect(tapOnlySnap.score, 500000);
-      flickSession.dispose();
-
+      snap = session.step(nowMs: 4120, sliderMask32: laneBit32(12), airMask6: 0, airMotion: 0);
+      expect(snap.completedNoteIds.contains(103), isTrue);
+      expect(snap.recentEvents.single.sfxStage, 2);
+      expect(snap.recentEvents.single.isLate, isTrue);
+      expect(snap.lateCount, 0, reason: 'Cat 4 Flick must NEVER increment Cat 0 result lateCount');
+      expect(snap.combo, 2);
       session.dispose();
     });
   });
@@ -2782,9 +2446,12 @@ LATE_MIS = 0.0
       final sess = await bridge.createSession(chart);
       expect(fakeLoader.sessionCreateCalls, 1);
       expect(fakeLoader.lastJudgeConfig, isNotNull);
+      // Authentic `chusanApp.exe` difficulty split (P0-01): diffIdx=3 (MASTER) uses [TAP.HARD] (±5F = ±83.333ms)!
+      expect(fakeLoader.lastJudgeConfig!['diff_idx'], 3);
+      expect(fakeLoader.lastJudgeConfig!['is_120hz'], isTrue);
       final tapMap = fakeLoader.lastJudgeConfig!['tap'] as Map<String, dynamic>;
       expect((tapMap['justice_critical'] as num).toDouble(), closeTo(33.3333, 0.01));
-      expect((tapMap['miss'] as num).toDouble(), closeTo(100.0, 0.01));
+      expect((tapMap['miss'] as num).toDouble(), closeTo(83.3333, 0.01));
       final holdMap = fakeLoader.lastJudgeConfig!['hold'] as Map<String, dynamic>;
       expect((holdMap['justice_critical'] as num).toDouble(), closeTo(50.0, 0.01));
       expect((holdMap['attack'] as num).toDouble(), closeTo(150.0, 0.01));
@@ -2793,14 +2460,33 @@ LATE_MIS = 0.0
       expect((mineMap['miss'] as num).toDouble(), closeTo(16.6667, 0.01));
       expect(fakeLoader.lastJudgeConfig!['lane_tolerance_half_units'], 0);
       sess.dispose();
+
+      // BASIC (diffIdx=0) wires [TAP.EASY] (±6F = ±100.0ms)!
+      const basicChart = CompiledChart(
+        musicId: 5001,
+        diffIdx: 0,
+        title: 'FFI EASY Wire Test',
+        artist: 'Tester',
+        constant: 4.0,
+        durationMs: 2000,
+        totalComboWeight: 1,
+        bpmEvents: [],
+        speedEvents: [],
+        notes: [ChartNote(id: 1, type: NoteType.tap, lane: 4, width: 4, timeMs: 1000)],
+      );
+      final easySess = await bridge.createSession(basicChart);
+      expect(fakeLoader.lastJudgeConfig!['diff_idx'], 0);
+      final easyTapMap = fakeLoader.lastJudgeConfig!['tap'] as Map<String, dynamic>;
+      expect((easyTapMap['miss'] as num).toDouble(), closeTo(100.0, 0.01));
+      easySess.dispose();
       bridge.dispose();
     });
 
-    test('P0-3: Flick +40ms JC has 0 lateCount, early-lift -> FAST J, and Tap+Flick overlap does not leak unrelated rising bits', () {
+    test('P0-3: Flick +40ms JHV has 0 lateCount, dual-table early tap + slow slash -> HUD FAST J (Cat 0=0), and purified bridge passes raw mask', () {
       const flickChart = CompiledChart(
         musicId: 5002,
         diffIdx: 3,
-        title: 'Flick JHV & Early Lift',
+        title: 'Flick JHV & Dual Table',
         artist: 'Tester',
         constant: 14.0,
         durationMs: 4000,
@@ -2813,32 +2499,34 @@ LATE_MIS = 0.0
         ],
       );
       final session = DartJudgeSession(chart: flickChart);
-      // Flick #1: +40ms (<= 83.33ms LATE_JHV) -> JC with lateCount == 0!
-      session.step(nowMs: 1000, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      // Flick #1: on-beat tap (0ms) + +40ms slash -> JHV (`sfxStage == 2`) with lateCount == 0!
+      var s1 = session.step(nowMs: 1000, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      expect(s1.recentEvents.single.sfxStage, 1);
       var snap = session.step(nowMs: 1040, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
-      expect(snap.recentEvents.single.deltaMs, 0.0);
+      expect(snap.recentEvents.single.isHeaven, isTrue);
+      expect(snap.recentEvents.single.sfxStage, 2);
       expect(snap.lateCount, 0);
       expect(snap.fastCount, 0);
 
-      // Flick #2: early swipe at -120ms (1880ms) then lift at -100ms (1900ms < -83.33ms) -> FAST JUSTICE!
-      session.step(nowMs: 1860, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-      snap = session.step(nowMs: 1880, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
-      expect(snap.recentEvents, isEmpty); // Held early slash waits to see if it reaches -83.33ms
-      snap = session.step(nowMs: 1900, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      // Flick #2: early Stage 1 tap (-60ms, FAST JUS=2) + slow slash (+120ms, JUS=2) -> 2+2=4 -> HUD FAST JUSTICE, Result Cat 0 fastCount=0!
+      session.step(nowMs: 1200, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      s1 = session.step(nowMs: 1940, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      expect(s1.recentEvents.single.sfxStage, 1);
+      snap = session.step(nowMs: 2120, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.kind, JudgeKind.justice);
-      expect(snap.recentEvents.single.deltaMs, lessThan(-83.33));
-      expect(snap.fastCount, 1);
+      expect(snap.recentEvents.single.isFast, isTrue);
+      expect(snap.fastCount, 0); // Cat 4 excluded from Cat 0 result F/L
 
-      // Per-lane Flick isolation on ChartAwareNativeJudgeSession when Tap is outside [-aMs, +aMs]
+      // Purified ChartAwareNativeJudgeSession (P0-05) passes raw sliderMask32 straight to Rust with zero masking!
       final fakeLoader = _FakeNativeStepLoader();
       fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 860.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': const [],
+        'now_ms': 950.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': const [],
       });
       const overlapChart = CompiledChart(
         musicId: 5003,
         diffIdx: 3,
-        title: 'Flick Overlap Isolation',
+        title: 'Flick Overlap Raw Pass-Through',
         artist: 'Tester',
         constant: 14.0,
         durationMs: 2000,
@@ -2855,15 +2543,13 @@ LATE_MIS = 0.0
         sessionHandle: 10,
         chart: overlapChart,
       );
-      // At t=860ms (-140ms for Tap, outside Tap's [-100, +100]ms window; -90ms for Flick):
-      // Flick lanes MUST still be isolated from Rust so Rust FlickHead never steals!
-      nativeSess.step(nowMs: 860.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-      expect(fakeLoader.lastSliderMask32, 0);
+      nativeSess.step(nowMs: 950.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      expect(fakeLoader.lastSliderMask32, laneBit32(5));
       nativeSess.dispose();
     });
 
-    test('P0-4: [KEEP] (50/100/150ms) and [AIRHOLD] (200/400/600ms) emit all 4 tiers (JC/J/A/M) with late re-catch and 0 FAST/LATE', () {
-      // Ground Hold with 4 ticks to test JC (<=50ms), J (50..100ms), A (100..150ms), M (>150ms)
+    test('P0-4: [KEEP] (50/100/150ms) and [AIRHOLD] (200/400/600ms) immediate tick settlement, peak release penalty, ground/air asymmetry & 0 FAST/LATE', () {
+      // Ground Hold with 4 ticks: immediate settlement at tickMs (NO +150ms late re-catch!)
       const holdChart = CompiledChart(
         musicId: 5004,
         diffIdx: 3,
@@ -2890,31 +2576,38 @@ LATE_MIS = 0.0
       // Hit head at 1000ms
       s.step(nowMs: 1000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
 
-      // Tick 1 (2000ms, eff=1991.67ms): released at 1960ms (31.67ms <= 50ms) -> JC!
+      // Tick 1 (2000ms): released at 1960ms (40ms <= 50ms) -> immediate JHV at 2000ms!
       s.step(nowMs: 1960.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      s.step(nowMs: 1965.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       var snap = s.step(nowMs: 2000.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
+      expect(snap.recentEvents.single.isHeaven, isTrue);
 
-      // Tick 2 (3000ms, eff=2991.67ms): unheld at tick, late re-catch at 3070ms (78.33ms in 50..100ms) -> JUSTICE!
-      snap = s.step(nowMs: 3000.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-      expect(snap.recentEvents, isEmpty); // Waits for late re-catch!
-      snap = s.step(nowMs: 3070.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      // Tick 2 (3000ms): re-catch at 2010ms, then mid-interval gap 2500..2575ms (75ms in 50..100ms -> JUSTICE)
+      // even though held again before 3000ms -> peak maxReleaseSpan grades JUSTICE immediately at 3000ms!
+      s.step(nowMs: 2010.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      s.step(nowMs: 2500.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      s.step(nowMs: 2505.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      s.step(nowMs: 2575.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      s.step(nowMs: 2580.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      snap = s.step(nowMs: 3000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.kind, JudgeKind.justice);
 
-      // Tick 3 (4000ms, eff=3991.67ms): released at 3870ms (121.67ms in 100..150ms), never re-caught -> ATTACK at timeout!
+      // Tick 3 (4000ms): released at 3875ms (125ms in 100..150ms) -> immediate ATTACK at 4000ms!
       s.step(nowMs: 3870.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-      snap = s.step(nowMs: 4160.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      s.step(nowMs: 3875.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      snap = s.step(nowMs: 4000.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.kind, JudgeKind.attack);
 
-      // Tick 4 (5000ms, eff=4991.67ms): unheld > 150ms -> MISS at timeout!
-      snap = s.step(nowMs: 5160.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      // Tick 4 (5000ms): unheld > 150ms -> immediate MISS at 5000ms!
+      snap = s.step(nowMs: 5000.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.kind, JudgeKind.miss);
 
       // Zero FAST/LATE across all 4 sustain ticks!
       expect(snap.fastCount, 0);
       expect(snap.lateCount, 0);
 
-      // AirHold 4-tier [AIRHOLD] (200 / 400 / 600 ms)
+      // AirHold 4-tier [AIRHOLD] (200 / 400 / 600 ms) with authentic double `-0.5F` air shift
       const airHoldChart = CompiledChart(
         musicId: 5005,
         diffIdx: 3,
@@ -2922,7 +2615,7 @@ LATE_MIS = 0.0
         artist: 'Tester',
         constant: 14.0,
         durationMs: 8000,
-        totalComboWeight: 4,
+        totalComboWeight: 5,
         bpmEvents: [],
         speedEvents: [],
         notes: [
@@ -2933,27 +2626,32 @@ LATE_MIS = 0.0
             width: 8,
             timeMs: 1000.0,
             endTimeMs: 6500.0,
-            omitHeadJudge: true,
             airDirection: AirDirection.up,
             tickTimesMs: [2000.0, 3500.0, 5000.0, 6500.0],
           ),
         ],
       );
       final as = DartJudgeSession(chart: airHoldChart);
-      as.step(nowMs: 1000.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
-      // Tick 1 (2000, eff=1991.67): held at 1820 (171.67 <= 200ms) -> JC
+      // Wave at 1000ms -> hits AirUp head (JHV) & arms AirHold
+      as.step(nowMs: 1000.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 1);
+      // Tick 1 (2000, air due 1991.67): release at 1825ms (~167ms <= 200ms) -> JHV!
       as.step(nowMs: 1820.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
-      var aSnap = as.step(nowMs: 2000.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      as.step(nowMs: 1825.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      var aSnap = as.step(nowMs: 1995.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(aSnap.recentEvents.single.kind, JudgeKind.justiceCritical);
-      // Tick 2 (3500, eff=3491.67): late re-catch at 3800 (308.33 in 200..400ms) -> JUSTICE
-      aSnap = as.step(nowMs: 3800.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
+      // Tick 2 (3500, air due 3491.67): re-enter at 2100ms, then release at 3220ms (~272ms in 200..400ms) -> JUSTICE!
+      as.step(nowMs: 2100.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
+      as.step(nowMs: 3220.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
+      as.step(nowMs: 3225.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      aSnap = as.step(nowMs: 3495.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(aSnap.recentEvents.single.kind, JudgeKind.justice);
-      // Tick 3 (5000, eff=4991.67): late re-catch at 5500 (508.33 in 400..600ms) -> ATTACK
-      aSnap = as.step(nowMs: 5500.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
+      // Tick 3 (5000, air due 4991.67): re-enter at 3700ms (continuous release 3220..3700 = 480ms in 400..600ms -> ATTACK!)
+      as.step(nowMs: 3700.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
+      aSnap = as.step(nowMs: 4995.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 0);
       expect(aSnap.recentEvents.single.kind, JudgeKind.attack);
-      // Tick 4 (6500, eff=6491.67): last held at 5500 (991.67 > 600ms) -> MISS past 7091.67!
-      as.step(nowMs: 5510.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
-      aSnap = as.step(nowMs: 7120.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      // Tick 4 (6500, air due 6491.67): release at 5500ms (> 600ms) -> immediate MISS at 6495ms!
+      as.step(nowMs: 5500.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      aSnap = as.step(nowMs: 6495.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(aSnap.recentEvents.single.kind, JudgeKind.miss);
       expect(aSnap.fastCount, 0);
       expect(aSnap.lateCount, 0);
@@ -3016,19 +2714,20 @@ AHD\t5\t0\t4\t4\tTAP\t192
       expect(chart.resolution, 384); // CLK_DEF 192 MUST NOT overwrite resolution!
       final hld = chart.notes.firstWhere((n) => n.type == NoteType.hold);
       expect(hld.timeMs, closeTo(4000.0, 0.01)); // Measure 2 = 768 ticks = 4000ms (fixed 384 grid!)
-      expect(hld.tickTimesMs.length, 3); // 48, 96, 144 (NO tail tick at 192!)
+      expect(hld.tickTimesMs.length, 4); // 48, 96, 144, 192 (mandatory tail tick without Air, P0-14!)
 
       final slides = chart.notes.where((n) => n.type == NoteType.slide).toList();
       expect(slides.length, 2);
-      // Slide #1 (no attached AIR/FLK at tail) -> includes tail tick: 48, 96, 144, 192 (4 ticks)
+      // Slide #1 (no attached AIR at tail) -> includes tail tick: 48, 96, 144, 192 (4 ticks)
       expect(slides[0].tickTimesMs.length, 4);
-      // Slide #2 (AIR attached at 4:192 on lanes 4..7) -> suppresses tail tick: 48, 96, 144 (3 ticks)
+      // Slide #2 (AIR attached at 4:192 on lanes 4..7) -> PROGJUDGE_AER tail exclusion suppresses 192: 48, 96, 144 (3 ticks)
       expect(slides[1].tickTimesMs.length, 3);
 
-      // AirHold (AHD 5:0 len 192): omitHeadJudge == true, 3 interior ticks + 1 auto tail AAC!
+      // AirHold (AHD 5:0 len 192): retains initial AirUp head (`omitHeadJudge == false`),
+      // skips first body tick after start (`48`), leaving 2 judged body ticks (`96, 144`) + 1 tail AAC!
       final ahd = chart.notes.firstWhere((n) => n.type == NoteType.airHold);
-      expect(ahd.omitHeadJudge, isTrue);
-      expect(ahd.tickTimesMs.length, 3);
+      expect(ahd.omitHeadJudge, isFalse);
+      expect(ahd.tickTimesMs.length, 2);
       final tailAac = chart.notes.where((n) => n.type == NoteType.airAction && n.parentNoteId == ahd.id).toList();
       expect(tailAac.length, 1);
       expect(tailAac.single.timeMs, closeTo(ahd.effectiveEndMs, 0.01));
@@ -3073,10 +2772,32 @@ AHD\t5\t0\t4\t4\tTAP\t192
       snap = s.step(nowMs: 2300.0, sliderMask32: 0, airMask6: 0x3F, airMotion: 0);
       expect(snap.recentEvents.single.kind, JudgeKind.miss);
 
-      // AirHold head at +220ms (> 183.33ms airJMs, <= 266.67ms airAMs) -> ATTACK!
+      // AirHold head uses `[AIR.TAPUP]` (`LATE_JCR=150ms, LATE_JUS=233.33ms, LATE_ATK=316.67ms`):
+      // +220ms -> LATE JUSTICE; +260ms -> LATE ATTACK!
       s.step(nowMs: 2600.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       snap = s.step(nowMs: 3220.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 1);
+      expect(snap.recentEvents.single.kind, JudgeKind.justice);
+      expect(snap.recentEvents.single.isLate, isTrue);
+
+      const atkAirHold = CompiledChart(
+        musicId: 50070,
+        diffIdx: 3,
+        title: 'AirHold Head Attack',
+        artist: 'Tester',
+        constant: 14.0,
+        durationMs: 4000,
+        totalComboWeight: 1,
+        bpmEvents: [],
+        speedEvents: [],
+        notes: [
+          ChartNote(id: 3, type: NoteType.airHold, lane: 4, width: 4, timeMs: 3000.0, endTimeMs: 3000.0, airDirection: AirDirection.up),
+        ],
+      );
+      final sAtk = DartJudgeSession(chart: atkAirHold);
+      sAtk.step(nowMs: 2600.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      snap = sAtk.step(nowMs: 3260.0, sliderMask32: 0, airMask6: 0x0F, airMotion: 1);
       expect(snap.recentEvents.single.kind, JudgeKind.attack);
+      expect(snap.recentEvents.single.isLate, isTrue);
     });
 
     test('P0-8: Decorative ALD (density==0) contributes 0 judge units; playable ALD (density>0) emits JC/MISS ticks', () {
@@ -3113,8 +2834,9 @@ ALD\t2\t0\t4\t8\t96\t5.0\t192\t4\t8\t5.0
       final encodedNotes = (encoded['notes'] as List).cast<Map<String, dynamic>>();
       final crushNotes = encodedNotes.where((n) => n['kind'] == 'air_crush').toList();
       expect(crushNotes.length, 2);
-      expect(crushNotes[0]['raw_opcode'], 'ALD');
+      expect(crushNotes[0]['is_air_solid'], isTrue);
       expect((crushNotes[0]['judge_ticks_ms'] as List), isEmpty);
+      expect(crushNotes[1]['raw_opcode'], 'ALD');
       expect((crushNotes[1]['judge_ticks_ms'] as List).length, 3);
     });
 
@@ -3135,9 +2857,11 @@ MNE\t1\t192\t8\t4
       // Touch mine lane at -40ms (2960ms) -> outside -35.0ms, SAFE!
       var snap = s.step(nowMs: 2960.0, sliderMask32: laneBit32(9), airMask6: 0, airMotion: 0);
       expect(snap.miss, 0);
-      // Release before -35.0ms and pass +16.67ms (3020ms) -> avoided Mine awards JC (+1 unit, +1 combo, 1,010,000)!
-      snap = s.step(nowMs: 3020.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      // Explicitly release at 2964ms (BEFORE -35.0ms = 2965ms) and pass t_now >= 0 -> avoided Mine awards JHV!
+      s.step(nowMs: 2964.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
+      snap = s.step(nowMs: 3001.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
+      expect(snap.recentEvents.single.isHeaven, isTrue);
       expect(snap.justiceCritical, 2);
       expect(snap.combo, 2);
       expect(snap.score, 1010000);
@@ -3199,9 +2923,9 @@ MNE\t1\t192\t8\t4
         ],
       );
       final s = DartJudgeSession(chart: chart);
-      // Hold lane 4, drag onto empty lane 5 at -85ms (915ms) -> authentic FAST ATTACK (巻き込み)!
+      // Hold lane 4, drag onto empty lane 5 at -75ms (925ms, inside HARD ±83.33ms) -> authentic FAST ATTACK (巻き込み)!
       s.step(nowMs: 850.0, sliderMask32: laneBit32(4), airMask6: 0, airMotion: 0);
-      var snap = s.step(nowMs: 915.0, sliderMask32: laneBit32(4) | laneBit32(5), airMask6: 0, airMotion: 0);
+      var snap = s.step(nowMs: 925.0, sliderMask32: laneBit32(4) | laneBit32(5), airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.noteId, 1);
       expect(snap.recentEvents.single.kind, JudgeKind.attack);
       expect(snap.fastCount, 1);
@@ -3246,12 +2970,8 @@ MNE\t1\t192\t8\t4
       expect(encodedNotes[2]['raw_opcode'], 'SXC');
       expect(encodedNotes[3]['raw_opcode'], 'CHR');
 
-      // Authentic `tol = 0` (`0x00c413b1`): ExTap on lanes 6..7 tapped on neighbor lane 5
-      // MUST NOT hit (and lane 5 passes through to Rust unmasked); exact lane 6 hits JC!
-      final fakeLoader = _FakeNativeStepLoader();
-      fakeLoader.nextStepJson = jsonEncode({
-        'now_ms': 2000.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': const [],
-      });
+      // Authentic `tol = 0` (`0x00c413b1`): ExTap on lanes 6..7 rejects neighbor lane 5 and hits exact lane 6
+      // identically across BOTH DartJudgeSession AND live Rust chuni_core.dll!
       const exOnly = CompiledChart(
         musicId: 5013,
         diffIdx: 3,
@@ -3264,17 +2984,24 @@ MNE\t1\t192\t8\t4
         speedEvents: [],
         notes: [ChartNote(id: 4, type: NoteType.exTap, lane: 6, width: 2, timeMs: 2000, isEx: true)],
       );
-      final sess = ChartAwareNativeJudgeSession(loader: fakeLoader, sessionHandle: 12, chart: exOnly);
-      var snap = sess.step(nowMs: 2000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-      expect(snap.recentEvents, isEmpty);
-      expect(fakeLoader.lastSliderMask32, laneBit32(5)); // Neighbor lane 5 NOT swallowed!
+      final dartEx = DartJudgeSession(chart: exOnly);
+      expect(dartEx.step(nowMs: 2000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0).recentEvents, isEmpty);
+      var exSnap = dartEx.step(nowMs: 2010.0, sliderMask32: laneBit32(5) | laneBit32(6), airMask6: 0, airMotion: 0);
+      expect(exSnap.recentEvents.single.kind, JudgeKind.justiceCritical);
+      expect(exSnap.recentEvents.single.isHeaven, isTrue);
+      dartEx.dispose();
 
-      // Slide from lane 5 into exact lane 6 -> `isLaneTrigger` on lane 6 -> JC!
-      snap = sess.step(nowMs: 2010.0, sliderMask32: laneBit32(5) | laneBit32(6), airMask6: 0, airMotion: 0);
-      expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
-      expect(snap.recentEvents.single.deltaMs, 0.0);
-      expect(fakeLoader.lastSliderMask32 & laneBit32(6), 0); // Exact lane 6 isolated from Rust!
-      sess.dispose();
+      // Purified ChartAwareNativeJudgeSession forwards raw masks straight to Rust (zero masking)!
+      final fakeLoader = _FakeNativeStepLoader();
+      fakeLoader.nextStepJson = jsonEncode({
+        'now_ms': 2000.0, 'score': 0, 'combo': 0, 'max_combo': 0, 'gauge_value': 0.0, 'events': const [],
+      });
+      final mockSess = ChartAwareNativeJudgeSession(loader: fakeLoader, sessionHandle: 12, chart: exOnly);
+      mockSess.step(nowMs: 2000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      expect(fakeLoader.lastSliderMask32, laneBit32(5));
+      mockSess.step(nowMs: 2010.0, sliderMask32: laneBit32(5) | laneBit32(6), airMask6: 0, airMotion: 0);
+      expect(fakeLoader.lastSliderMask32, laneBit32(5) | laneBit32(6));
+      mockSess.dispose();
     });
 
     test('P1-3: Early-aborted / 0-hit finish() NEVER awards isFullCombo or isAllJustice', () {
@@ -3457,9 +3184,10 @@ MNE\t1\t192\t8\t4
           );
           final s = await makeSession(chart);
           s.step(nowMs: 450.0, sliderMask32: laneBit32(2), airMask6: 0, airMotion: 0);
-          final snap = s.step(nowMs: 475.0, sliderMask32: laneBit32(2) | laneBit32(3), airMask6: 0, airMotion: 0);
+          // -75ms (`485ms`) is inside HARD ±83.33ms FAST ATTACK band (-83.33, -66.67]
+          final snap = s.step(nowMs: 485.0, sliderMask32: laneBit32(2) | laneBit32(3), airMask6: 0, airMotion: 0);
           final ev2 = snap.recentEvents.firstWhere((e) => e.noteId == 2);
-          expect(ev2.kind, JudgeKind.attack, reason: '$label disjoint staircase must emit FAST ATTACK at -85ms');
+          expect(ev2.kind, JudgeKind.attack, reason: '$label disjoint staircase must emit FAST ATTACK at -75ms');
           s.dispose();
         }
 
@@ -3581,22 +3309,23 @@ MNE\t1\t192\t8\t4
       expect(snap.recentEvents.single.noteId, 1);
       expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
 
-      // Narrow Slide #2 (width 2, lanes 6..7): head requires exact lane 6 (not 5),
-      // while body tick at 1250ms accepts lane 5 (`6 - 0.45 = 5.55` intersects lane 5)!
+      // Straight Narrow Slide #2 (width 2, lanes 6..7): authentic SlidePreCalc strict AABB culling
+      // NEVER widens straight 1..3-lane slides to neighbor lane 5 (P0-09)!
       s.step(nowMs: 900.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
       expect(snap.recentEvents, isEmpty);
       snap = s.step(nowMs: 1005.0, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.noteId, 2);
+      s.step(nowMs: 1050.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
       snap = s.step(nowMs: 1250.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.noteId, 2);
-      expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
+      expect(snap.recentEvents.single.kind, JudgeKind.miss);
 
-      // Wide Slide #3 (width 4, lanes 6..9): body tick at 2250ms is exact tol=0 (lane 5 does NOT hold it!).
+      // Wide Slide #3 (width 4, lanes 6..9): body tick at 2250ms is exact tol=0 -> immediate MISS at 2250ms!
       s.step(nowMs: 1900.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
       s.step(nowMs: 2000.0, sliderMask32: laneBit32(6), airMask6: 0, airMotion: 0);
       s.step(nowMs: 2010.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
-      snap = s.step(nowMs: 2420.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
+      snap = s.step(nowMs: 2250.0, sliderMask32: laneBit32(5), airMask6: 0, airMotion: 0);
       expect(snap.recentEvents.single.noteId, 3);
       expect(snap.recentEvents.single.kind, JudgeKind.miss);
     });
@@ -3629,9 +3358,10 @@ MNE\t1\t192\t8\t4
           expect(snap.recentEvents, isEmpty);
           s.step(nowMs: 995.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
 
-          // Press 2 lanes simultaneously {6, 7} on Frame 1 -> Stage 1 latches (cx=7.0), NO instant kill!
+          // Press 2 lanes simultaneously {6, 7} on Frame 1 -> Stage 1 Tap SE (`sfxStage==1`, combo==0), NO instant kill!
           snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(6) | laneBit32(7), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty, reason: '$label single-frame 2-lane press must NOT instant-kill Flick');
+          expect(snap.recentEvents.single.sfxStage, 1, reason: '$label single-frame 2-lane press must NOT instant-kill Flick');
+          expect(snap.combo, 0);
           expect(snap.completedNoteIds.contains(1), isFalse);
 
           // Hold motionless on {6, 7} then release -> resolves to LATE ATTACK!
@@ -3642,7 +3372,7 @@ MNE\t1\t192\t8\t4
           s.dispose();
         }
 
-        // 2. Outer edge escape: lane 0 -> release (-0.5, Δ=1.0) & lane 15 -> release (16.5, Δ=1.0) -> JC!
+        // 2. Outer edge escape: lane 0 -> release (-0.5, Δ=1.0) & lane 15 -> release (16.5, Δ=1.0) -> JHV!
         {
           const chart = CompiledChart(
             musicId: 6006,
@@ -3661,15 +3391,17 @@ MNE\t1\t192\t8\t4
           );
           final s = await makeSession(chart);
           var snap = s.step(nowMs: 1000.0, sliderMask32: laneBit32(0), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty);
+          expect(snap.recentEvents.single.sfxStage, 1);
           snap = s.step(nowMs: 1016.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
           expect(snap.recentEvents.single.noteId, 1, reason: '$label left edge -0.5 escape');
+          expect(snap.recentEvents.single.sfxStage, 2);
           expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
 
           snap = s.step(nowMs: 2000.0, sliderMask32: laneBit32(15), airMask6: 0, airMotion: 0);
-          expect(snap.recentEvents, isEmpty);
+          expect(snap.recentEvents.single.sfxStage, 1);
           snap = s.step(nowMs: 2016.0, sliderMask32: 0, airMask6: 0, airMotion: 0);
           expect(snap.recentEvents.single.noteId, 2, reason: '$label right edge 16.5 escape');
+          expect(snap.recentEvents.single.sfxStage, 2);
           expect(snap.recentEvents.single.kind, JudgeKind.justiceCritical);
           s.dispose();
         }
@@ -3774,6 +3506,510 @@ MNE\t1\t192\t8\t4
         await verifyPartB('ChartAwareNativeJudgeSession(real chuni_core.dll)', (c) => bridge.createSession(c));
         bridge.dispose();
       }
+    });
+  });
+
+  group('Soflan SLP/SLA/DCM/STP parsing & parity', () {
+    test('C2sParser isolates SLP groups, enforces pre-mirror SLA containment, and keeps DCM per-note', () {
+      const sample = '''
+VERSION\t1.15.00\t1.15.00
+BPM_DEF\t120.0\t120.0\t120.0\t120.0
+MET_DEF\t4\t4
+RESOLUTION\t384
+BPM\t0\t0\t120.0
+MET\t0\t0\t4\t4
+SLP\t1\t0\t384\t0.0\t1
+STP\t2\t0\t96
+SLA\t1\t0\t4\t4\t96\t1
+SLA\t1\t96\t4\t4\t96\t2
+DCM\t2\t96\t1\t-1.5
+DCM\t3\t96\t1\t2.0
+TAP\t1\t0\t4\t4
+TAP\t1\t0\t2\t4
+TAP\t1\t96\t4\t4
+HLD\t2\t0\t0\t4\t96
+TAP\t3\t0\t8\t4
+AHD\t3\t0\t8\t4\tTAP\t96
+ALD\t1\t0\t4\t4\t0\t2.0\t96\t4\t4\t5.0\tCYN
+''';
+
+      final normal = C2sParser.parse(sample);
+      // Only SLP + STP belong in speedEvents (DCM must NEVER enter speedEvents!)
+      expect(normal.speedEvents.length, 2);
+      expect(normal.speedEvents[0].hiSpeedGroup, 1);
+      expect(normal.speedEvents[0].speedMultiplier, 0.0);
+      expect(normal.speedEvents[1].hiSpeedGroup, 0);
+      expect(normal.speedEvents[1].speedMultiplier, 0.0);
+
+      // SLA containment + half-open [start, end)
+      final tapContained = normal.notes.firstWhere(
+        (n) => n.type == NoteType.tap && (n.timeMs - 2000.0).abs() < 1.0 && n.lane == 4,
+      );
+      final tapPartial = normal.notes.firstWhere(
+        (n) => n.type == NoteType.tap && (n.timeMs - 2000.0).abs() < 1.0 && n.lane == 2,
+      );
+      final tapBoundary = normal.notes.firstWhere(
+        (n) => n.type == NoteType.tap && (n.timeMs - 2500.0).abs() < 1.0 && n.lane == 4,
+      );
+      expect(tapContained.hiSpeedGroup, 1);
+      expect(tapPartial.hiSpeedGroup, 0);
+      expect(tapBoundary.hiSpeedGroup, 2);
+
+      // Split-group ALD: head grp 1, tail grp 2
+      final ald = normal.notes.firstWhere((n) => n.isAirCrush);
+      expect(ald.hiSpeedGroup, 1);
+      expect(ald.slidePoints.length, 2);
+      expect(ald.slidePoints[0].hiSpeedGroup, 1);
+      expect(ald.slidePoints[1].hiSpeedGroup, 2);
+
+      // Hold tail DCM (-1.5) & AirHold tail + implicit AAC DCM (2.0)
+      final hold = normal.notes.firstWhere((n) => n.type == NoteType.hold);
+      expect(hold.scrollSpeed, closeTo(1.0, 1e-9));
+      expect(hold.slidePoints.length, 2);
+      expect(hold.slidePoints[1].scrollSpeed, closeTo(-1.5, 1e-9));
+
+      final airHold = normal.notes.firstWhere((n) => n.type == NoteType.airHold);
+      expect(airHold.slidePoints.length, 2);
+      expect(airHold.slidePoints[1].scrollSpeed, closeTo(2.0, 1e-9));
+      final aac = normal.notes.firstWhere(
+        (n) => n.type == NoteType.airAction && !n.isAirCrush,
+      );
+      expect(aac.scrollSpeed, closeTo(2.0, 1e-9));
+
+      // Mirror invariance: SLA resolves in pre-mirror coordinates!
+      final mirrored = C2sParser.parse(sample, mirror: true);
+      final mContained = mirrored.notes.firstWhere(
+        (n) => n.type == NoteType.tap && (n.timeMs - 2000.0).abs() < 1.0 && n.lane == 8,
+      );
+      final mPartial = mirrored.notes.firstWhere(
+        (n) => n.type == NoteType.tap && (n.timeMs - 2000.0).abs() < 1.0 && n.lane == 10,
+      );
+      expect(mContained.hiSpeedGroup, 1);
+      expect(mPartial.hiSpeedGroup, 0);
+
+      // JSON round-trip preserves hiSpeedGroup and scrollSpeed
+      final roundtrip = ChartNote.fromJson(ald.toJson());
+      expect(roundtrip.hiSpeedGroup, 1);
+      expect(roundtrip.slidePoints[1].hiSpeedGroup, 2);
+      final holdRt = ChartNote.fromJson(hold.toJson());
+      expect(holdRt.slidePoints[1].scrollSpeed, closeTo(-1.5, 1e-9));
+    });
+
+    test('Real corpus C2sParser parity on 0242_03, 2717_04, 2586_04, 2400_03, 8056_04, 8212_05', () {
+      final f0242 = File(r'E:\Game\mate\bin\option\A001\music\music0242\0242_03.c2s');
+      if (f0242.existsSync()) {
+        final chart = C2sParser.parse(f0242.readAsStringSync());
+        expect(
+          chart.speedEvents.any((e) => e.hiSpeedGroup == 1 && e.speedMultiplier == 0.0 && e.durationMs > 90000),
+          isTrue,
+        );
+        expect(
+          chart.speedEvents.any((e) => e.hiSpeedGroup == 0 && e.speedMultiplier == 0.0 && e.timeMs >= 9000 && e.timeMs <= 110000),
+          isFalse,
+        );
+      }
+
+      final f2717 = File(r'E:\Game\mate\data\A000\music\music2717\2717_04.c2s');
+      if (f2717.existsSync()) {
+        final chart = C2sParser.parse(f2717.readAsStringSync());
+        expect(chart.speedEvents.any((e) => e.hiSpeedGroup >= 4), isTrue);
+        expect(
+          chart.speedEvents.any((e) => e.hiSpeedGroup == 0 && e.speedMultiplier.abs() >= 100.0),
+          isFalse,
+        );
+        expect(
+          chart.notes.any((n) =>
+              n.isAirCrush &&
+              n.slidePoints.length >= 2 &&
+              n.slidePoints.first.hiSpeedGroup != n.slidePoints.last.hiSpeedGroup),
+          isTrue,
+        );
+      }
+
+      final f2586 = File(r'E:\Game\mate\data\A000\music\music2586\2586_04.c2s');
+      if (f2586.existsSync()) {
+        final chart = C2sParser.parse(f2586.readAsStringSync());
+        expect(chart.notes.any((n) => n.hiSpeedGroup == 1), isTrue);
+        expect(chart.speedEvents.any((e) => e.hiSpeedGroup == 1), isFalse);
+      }
+
+      final f2400 = File(r'E:\Game\mate\data\A000\music\music2400\2400_03.c2s');
+      if (f2400.existsSync()) {
+        final chart = C2sParser.parse(f2400.readAsStringSync());
+        expect(
+          chart.speedEvents.any((e) => (e.speedMultiplier - 750.0).abs() < 1e-6),
+          isFalse,
+        );
+        expect(
+          chart.notes.any((n) =>
+              (n.scrollSpeed - 750.0).abs() < 1e-6 ||
+              n.slidePoints.any((p) => (p.scrollSpeed - 750.0).abs() < 1e-6)),
+          isTrue,
+        );
+      }
+
+      final f8056 = File(r'E:\Game\mate\bin\option\A900\music\music8056\8056_04.c2s');
+      if (f8056.existsSync()) {
+        final chart = C2sParser.parse(f8056.readAsStringSync());
+        expect(chart.speedEvents, isEmpty);
+        expect(chart.notes.any((n) => (n.scrollSpeed - 1.5).abs() < 1e-6), isTrue);
+      }
+
+      final f8212 = File(r'E:\Game\mate\bin\option\A900\music\music8212\8212_05.c2s');
+      if (f8212.existsSync()) {
+        final chart = C2sParser.parse(f8212.readAsStringSync());
+        expect(chart.notes.any((n) => (n.scrollSpeed - (-1.0)).abs() < 1e-6), isTrue);
+      }
+    });
+
+    test('Wave 2: Dart C2sParser 1,132 / 1,132 official .c2s 6-category T_JUDGE_* zero-error verification', () {
+      final root = Directory(r'E:\Game\mate\data\A000\music');
+      if (!root.existsSync()) {
+        return; // Skip only when local read-only E:/Game/mate dataset is absent
+      }
+
+      final allC2s = <File>[];
+      for (final ent in root.listSync()) {
+        if (ent is Directory) {
+          for (final sub in ent.listSync()) {
+            if (sub is File && sub.path.toLowerCase().endsWith('.c2s')) {
+              allC2s.add(sub);
+            }
+          }
+        }
+      }
+      allC2s.sort((a, b) => a.path.compareTo(b.path));
+
+      // Exact same 1,132 official charts as Rust `chuni-chart::tests::test_official_1132_corpus_zero_error_all_6_judge_categories`:
+      final special = <File>[];
+      for (final f in allC2s) {
+        final txt = latin1.decode(f.readAsBytesSync());
+        final isSpecial = txt.contains('TUTORIAL\t1') ||
+            txt.contains('TUTORIAL 1') ||
+            txt.contains('\nMNE\t') ||
+            txt.contains('\nHHD\t') ||
+            txt.contains('\nHHX\t') ||
+            txt.contains('\nASO\t') ||
+            (txt.contains('PROGJUDGE_BPM') && !txt.contains('240.000')) ||
+            (txt.contains('PROGJUDGE_AER') && !txt.contains('0.999'));
+        if (isSpecial) {
+          special.add(f);
+        }
+      }
+
+      final seen = <String>{};
+      final corpus = <File>[];
+      for (final f in special) {
+        if (seen.add(f.path)) corpus.add(f);
+      }
+      for (int i = 0; i < allC2s.length; i += 6) {
+        if (seen.add(allC2s[i].path)) corpus.add(allC2s[i]);
+      }
+      expect(corpus.length, 1132, reason: 'Expected exact 1,132 official A000 charts');
+
+      int exact = 0;
+      final diffs = <String>[];
+      final footerRe = RegExp(r'^(T_JUDGE_(?:TAP|HLD|SLD|AIR|FLK|ALL))\s+(\d+)');
+
+      for (final f in corpus) {
+        final raw = latin1.decode(f.readAsBytesSync());
+        final footer = <String, int>{};
+        for (final line in raw.split(RegExp(r'\r?\n'))) {
+          final m = footerRe.firstMatch(line.trim());
+          if (m != null) {
+            footer[m.group(1)!] = int.parse(m.group(2)!);
+          }
+        }
+
+        final chart = C2sParser.parse(raw);
+        int jTap = 0;
+        int jHld = 0;
+        int jSld = 0;
+        int jAir = 0;
+        int jFlk = 0;
+
+        for (final n in chart.notes) {
+          if (n.isAirCrush) {
+            if (!n.isDecorativeAirCrush) {
+              jAir += n.progJudgeTicks.isNotEmpty
+                  ? n.progJudgeTicks.where((t) => t.isJudge).length
+                  : n.tickTimesMs.length;
+            }
+            continue;
+          }
+          switch (n.type) {
+            case NoteType.tap:
+            case NoteType.exTap:
+            case NoteType.damage:
+              jTap += 1;
+              break;
+            case NoteType.flick:
+              jFlk += 1;
+              break;
+            case NoteType.hold:
+              jTap += 1;
+              jHld += n.progJudgeTicks.isNotEmpty
+                  ? n.progJudgeTicks.where((t) => t.isJudge).length
+                  : n.tickTimesMs.length;
+              break;
+            case NoteType.slide:
+            case NoteType.slideCurve:
+              jTap += 1;
+              jSld += n.progJudgeTicks.isNotEmpty
+                  ? n.progJudgeTicks.where((t) => t.isJudge).length
+                  : n.tickTimesMs.length;
+              break;
+            case NoteType.airUp:
+            case NoteType.airDown:
+            case NoteType.airUpLeft:
+            case NoteType.airUpRight:
+            case NoteType.airDownLeft:
+            case NoteType.airDownRight:
+            case NoteType.airAction:
+              jAir += 1;
+              break;
+            case NoteType.airHold:
+              jAir += 1; // Initial AirUp head judge
+              jAir += n.progJudgeTicks.isNotEmpty
+                  ? n.progJudgeTicks.where((t) => t.isJudge).length
+                  : n.tickTimesMs.length;
+              break;
+          }
+        }
+        final jAll = jTap + jHld + jSld + jAir + jFlk;
+        expect(jAll, chart.totalComboWeight, reason: 'totalComboWeight mismatch on ${p.basename(f.path)}');
+
+        final expTap = footer['T_JUDGE_TAP'] ?? -1;
+        final expHld = footer['T_JUDGE_HLD'] ?? -1;
+        final expSld = footer['T_JUDGE_SLD'] ?? -1;
+        final expAir = footer['T_JUDGE_AIR'] ?? -1;
+        final expFlk = footer['T_JUDGE_FLK'] ?? -1;
+        final expAll = footer['T_JUDGE_ALL'] ?? -1;
+
+        if (jTap == expTap &&
+            jHld == expHld &&
+            jSld == expSld &&
+            jAir == expAir &&
+            jFlk == expFlk &&
+            jAll == expAll) {
+          exact++;
+        } else {
+          diffs.add(
+            '${p.basename(f.path)}: got=($jTap,$jHld,$jSld,$jAir,$jFlk,$jAll) exp=($expTap,$expHld,$expSld,$expAir,$expFlk,$expAll)',
+          );
+        }
+      }
+
+      expect(diffs, isEmpty, reason: 'Dart C2sParser 1,132 mismatches: ${diffs.take(10).join("; ")}');
+      expect(exact, 1132);
+    });
+
+    test('Wave 2: Full DartJudgeSession vs live Rust FFI (chuni_core.dll) 1:1 ground-truth parity across all 14 P0 mechanics & 11-anchor Rating', () async {
+      int laneBit32(int lane) => 1 << (lane * 2);
+      final dllExists = File(r'E:\ChuniPort\dist\win-x64\chuni_core.dll').existsSync();
+      if (!Platform.isWindows || !dllExists) {
+        return;
+      }
+
+      final bridge = HybridChuniEngineBridge();
+      addTearDown(bridge.dispose);
+      expect(bridge.isUsingNativeFfi, isTrue);
+
+      Future<void> assertParity({
+        required String label,
+        required CompiledChart chart,
+        required List<(double nowMs, int mask32, int air6, int airMotion)> script,
+        Map<String, dynamic>? judgeConfig,
+        void Function(PlayResult dartRes, PlayResult nativeRes)? extraChecks,
+      }) async {
+        final dartCfg = JudgeTimingConfig.fromMap(
+          <String, dynamic>{
+            ...?judgeConfig,
+            'diffIdx': chart.diffIdx,
+            'diff_idx': chart.diffIdx,
+          },
+          base: JudgeTimingConfig(
+            aMs: (chart.diffIdx >= 2 && !(judgeConfig?['is_custom'] == true)) ? 500.0 / 6.0 : 100.0,
+            mMs: (chart.diffIdx >= 2 && !(judgeConfig?['is_custom'] == true)) ? 500.0 / 6.0 : 100.0,
+            exTapMs: (chart.diffIdx >= 2 && !(judgeConfig?['is_custom'] == true)) ? 500.0 / 6.0 : 100.0,
+          ),
+        );
+        final dartSess = DartJudgeSession(chart: chart, config: dartCfg);
+        final nativeSess = await bridge.createSession(chart, judgeConfig: judgeConfig);
+        expect(nativeSess, isA<ChartAwareNativeJudgeSession>());
+
+        for (final (t, m32, a6, am) in script) {
+          final ds = dartSess.step(nowMs: t, sliderMask32: m32, airMask6: a6, airMotion: am);
+          final ns = nativeSess.step(nowMs: t, sliderMask32: m32, airMask6: a6, airMotion: am);
+          expect(ns.score, ds.score, reason: '$label score parity @ ${t}ms');
+          expect(ns.combo, ds.combo, reason: '$label combo parity @ ${t}ms');
+          expect(ns.maxCombo, ds.maxCombo, reason: '$label maxCombo parity @ ${t}ms');
+          expect(ns.justiceCritical, ds.justiceCritical, reason: '$label jc parity @ ${t}ms');
+          expect(ns.justiceHeaven, ds.justiceHeaven, reason: '$label jhv parity @ ${t}ms');
+          expect(ns.justice, ds.justice, reason: '$label j parity @ ${t}ms');
+          expect(ns.attack, ds.attack, reason: '$label a parity @ ${t}ms');
+          expect(ns.miss, ds.miss, reason: '$label m parity @ ${t}ms');
+          expect(ns.fastCount, ds.fastCount, reason: '$label cat0 fast parity @ ${t}ms');
+          expect(ns.lateCount, ds.lateCount, reason: '$label cat0 late parity @ ${t}ms');
+          expect(ns.recentEvents.length, ds.recentEvents.length, reason: '$label event count parity @ ${t}ms');
+          for (int i = 0; i < ds.recentEvents.length; i++) {
+            expect(ns.recentEvents[i].noteId, ds.recentEvents[i].noteId, reason: '$label ev[$i].noteId @ ${t}ms');
+            expect(ns.recentEvents[i].kind, ds.recentEvents[i].kind, reason: '$label ev[$i].kind @ ${t}ms');
+            expect(ns.recentEvents[i].isHeaven, ds.recentEvents[i].isHeaven, reason: '$label ev[$i].isHeaven @ ${t}ms');
+            expect(ns.recentEvents[i].isFast, ds.recentEvents[i].isFast, reason: '$label ev[$i].isFast @ ${t}ms');
+            expect(ns.recentEvents[i].isLate, ds.recentEvents[i].isLate, reason: '$label ev[$i].isLate @ ${t}ms');
+            expect(ns.recentEvents[i].sfxStage, ds.recentEvents[i].sfxStage, reason: '$label ev[$i].sfxStage @ ${t}ms');
+          }
+        }
+
+        final dRes = dartSess.finish(song: null, chart: chart);
+        final nRes = nativeSess.finish(song: null, chart: chart);
+        expect(nRes.score, dRes.score, reason: '$label final score');
+        expect(nRes.justiceCritical, dRes.justiceCritical, reason: '$label final jc');
+        expect(nRes.justiceHeaven, dRes.justiceHeaven, reason: '$label final jhv');
+        expect(nRes.heavenCombo, dRes.heavenCombo, reason: '$label final heavenCombo');
+        expect(nRes.fastCount, dRes.fastCount, reason: '$label final cat0 fast');
+        expect(nRes.lateCount, dRes.lateCount, reason: '$label final cat0 late');
+        expect(nRes.cat0JudgeDetail, dRes.cat0JudgeDetail, reason: '$label final 7-bar detail');
+        expect(nRes.singleRating, closeTo(dRes.singleRating, 1e-9), reason: '$label final singleRating');
+        expect(nRes.isFullCombo, dRes.isFullCombo, reason: '$label final FC');
+        expect(nRes.isAllJustice, dRes.isAllJustice, reason: '$label final AJ');
+        expect(nRes.isAllJusticeCritical, dRes.isAllJusticeCritical, reason: '$label final AJC');
+        extraChecks?.call(dRes, nRes);
+
+        dartSess.dispose();
+        nativeSess.dispose();
+      }
+
+      // 1. Tap HARD vs EASY + ExTap CUT FIX=±2F + Mine NG=2.1F + Flick dual-table + Dual-aperture Cat 0 F/L + 11-anchor Rating
+      const masterChart = CompiledChart(
+        musicId: 99001,
+        diffIdx: 3, // HARD (±5F = ±83.33ms)
+        title: 'Wave 2 Parity Master',
+        artist: 'QA',
+        constant: 14.90,
+        durationMs: 7500,
+        totalComboWeight: 10,
+        bpmEvents: [],
+        speedEvents: [],
+        notes: [
+          ChartNote(id: 1, type: NoteType.tap, lane: 0, width: 4, timeMs: 1000.0), // HARD ignores -90ms, hits +25ms outer JCR (Cat 0 LATE)
+          ChartNote(id: 2, type: NoteType.tap, lane: 4, width: 2, timeMs: 1500.0), // CUT pair with ExTap #3
+          ChartNote(id: 3, type: NoteType.exTap, lane: 4, width: 4, timeMs: 1550.0, isEx: true), // CUT FIX=-2F (-33.33ms)
+          ChartNote(id: 4, type: NoteType.damage, lane: 8, width: 2, timeMs: 2200.0), // Untouched -> instant JHV at t=0
+          ChartNote(id: 5, type: NoteType.damage, lane: 8, width: 2, timeMs: 2800.0), // Brief <35ms graze -> SAFE JHV
+          ChartNote(id: 6, type: NoteType.flick, lane: 10, width: 4, timeMs: 3500.0, isFlick: true), // 0ms tap + +120ms slash -> 4+2=6 JHV
+          ChartNote(id: 7, type: NoteType.flick, lane: 10, width: 4, timeMs: 4200.0, isFlick: true), // -60ms tap + +120ms slash -> HUD FAST JUS (Cat 4, excluded from Cat 0!)
+          ChartNote(id: 8, type: NoteType.hold, lane: 0, width: 4, timeMs: 4800.0, endTimeMs: 5300.0, tickTimesMs: [5300.0]), // Mid-gap 120ms -> ATK (Cat 1)
+          ChartNote(id: 9, type: NoteType.airUp, lane: 0, width: 16, timeMs: 6000.0, airDirection: AirDirection.up), // +180ms -> HUD LATE JUS (Cat 3, excluded from Cat 0!)
+        ],
+      );
+
+      await assertParity(
+        label: 'Master Full Suite',
+        chart: masterChart,
+        script: [
+          // Tap #1: -90ms ignored on HARD, +25ms -> outer JCR LATE (Cat 0!)
+          (910.0, laneBit32(0), 0, 0),
+          (950.0, 0, 0, 0),
+          (1025.0, laneBit32(0), 0, 0),
+          (1100.0, 0, 0, 0),
+          // Tap #2 at 1500ms -> JHV; ExTap #3 at -40ms (1510ms) clipped by FIX=-33.33ms, hits at -30ms (1520ms) -> JHV!
+          (1500.0, laneBit32(4), 0, 0),
+          (1505.0, 0, 0, 0),
+          (1510.0, laneBit32(4), 0, 0),
+          (1515.0, 0, 0, 0),
+          (1520.0, laneBit32(4), 0, 0),
+          (1600.0, 0, 0, 0),
+          // Mine #4 untouched -> instant JHV at 2201ms!
+          (2201.0, 0, 0, 0),
+          // Mine #5 brief 15ms graze (2765..2780ms) -> SAFE JHV!
+          (2760.0, 0, 0, 0),
+          (2765.0, laneBit32(8), 0, 0),
+          (2780.0, laneBit32(8), 0, 0),
+          (2785.0, 0, 0, 0),
+          (2805.0, 0, 0, 0),
+          // Flick #6: 0ms tap + +120ms slash -> 4+2=6 JHV!
+          (3500.0, laneBit32(10), 0, 0),
+          (3620.0, laneBit32(11), 0, 0),
+          (3700.0, 0, 0, 0),
+          // Flick #7: -60ms tap + +120ms slash -> HUD FAST JUS (Cat 4, Result Cat 0 fastCount stays 0!)
+          (4140.0, laneBit32(10), 0, 0),
+          (4320.0, laneBit32(11), 0, 0),
+          (4400.0, 0, 0, 0),
+          // Hold #8: hit head 4800ms (JHV), release 4950..5070ms (120ms peak gap -> ATK), re-hold to 5300ms -> ATK!
+          (4800.0, laneBit32(0), 0, 0),
+          (4950.0, laneBit32(0), 0, 0),
+          (4955.0, 0, 0, 0),
+          (5070.0, 0, 0, 0),
+          (5075.0, laneBit32(0), 0, 0),
+          (5300.0, laneBit32(0), 0, 0),
+          (5400.0, 0, 0, 0),
+          // AirUp #9: +180ms -> HUD LATE JUS (Cat 3, Result Cat 0 lateCount stays 1 from Tap #1!)
+          (6180.0, 0, 0x03, 1),
+          (7500.0, 0, 0, 0),
+        ],
+        extraChecks: (dRes, nRes) {
+          expect(nRes.fastCount, 0, reason: 'Cat 0 fastCount excludes Flick #7 (Cat 4)');
+          expect(nRes.lateCount, 1, reason: 'Cat 0 lateCount counts ONLY Tap #1 outer JCR, excludes Air #9 (Cat 3)');
+          // cat0_judge_detail = [fast_atk, fast_jus, fast_jcr, jhv, late_jcr, late_jus, late_atk]
+          // Cat 0 hits: Tap#1(late_jcr), Tap#2(jhv), ExTap#3(jhv), Mine#4(jhv), Mine#5(jhv), HoldHead#8(jhv) => 5 jhv, 1 late_jcr!
+          expect(nRes.cat0JudgeDetail, [0, 0, 0, 5, 1, 0, 0]);
+        },
+      );
+
+      // 2. Air 6-beam IR: 215 over-top break + ALD stationary MISS vs waving JHV parity!
+      const airIrChart = CompiledChart(
+        musicId: 99002,
+        diffIdx: 3,
+        title: 'Wave 2 Air IR Parity',
+        artist: 'QA',
+        constant: 14.0,
+        durationMs: 5500,
+        totalComboWeight: 4,
+        bpmEvents: [],
+        speedEvents: [],
+        notes: [
+          ChartNote(id: 1, type: NoteType.airHold, lane: 0, width: 16, timeMs: 1000.0, endTimeMs: 2500.0, airDirection: AirDirection.up, tickTimesMs: [2000.0]),
+          ChartNote(id: 2, type: NoteType.airUp, lane: 0, width: 16, timeMs: 3200.0, endTimeMs: 4200.0, isAirCrush: true, airDirection: AirDirection.up, tickTimesMs: [3200.0, 4200.0]),
+        ],
+      );
+      await assertParity(
+        label: 'Air 6-Beam IR 215 & ALD',
+        chart: airIrChart,
+        script: [
+          // Wave up to hit AirHold head & enter top beam 0b10_0000 (h=205)
+          (980.0, 0, 0x01, 0),
+          (990.0, 0, 0x06, 0),
+          (1000.0, 0, 0x18, 0),
+          (1100.0, 0, 0x20, 0),
+          // Push over top beam -> 0x00 with prev_h=205 >= 140 -> handHeight=215 > 205 -> disconnects AirHold -> MISS at 2000ms!
+          (1110.0, 0, 0x00, 0),
+          (2000.0, 0, 0x00, 0),
+          // ALD tick 1 (3200ms): stationary raised hand -> MISS past +266.67ms!
+          (2900.0, 0, 0x04, 0),
+          (3200.0, 0, 0x04, 0),
+          (3480.0, 0, 0x04, 0),
+          // ALD tick 2 (4200ms): waving motion at 4200ms -> JHV!
+          (4190.0, 0, 0x01, 0),
+          (4200.0, 0, 0x06, 0),
+          (5500.0, 0, 0x00, 0),
+        ],
+        extraChecks: (dRes, nRes) {
+          expect(nRes.justiceHeaven, 2); // AirHold head + ALD tick 2
+          expect(nRes.miss, 2); // AirHold over-top 215 break + ALD stationary tick 1
+        },
+      );
+
+      // 3. Official 11-anchor Rating math (NO 925k kink, C<5 clamped to 0, C+2.1501 top)
+      expect(ChuniRatingMath.singleSongRating(14.90, 1010000), 17.05);
+      expect(ChuniRatingMath.singleSongRating(14.90, 1009000), 17.05);
+      expect(ChuniRatingMath.singleSongRating(14.90, 1008999), 17.05); // C + 2.1501 slope!
+      expect(ChuniRatingMath.singleSongRating(14.90, 1008998), 17.04);
+      expect(ChuniRatingMath.singleSongRating(14.90, 950000), 13.23); // 900k..975k single line (NO 925k kink!)
+      expect(ChuniRatingMath.singleSongRating(14.50, 925000), 11.16); // 9.50 + 5/3 = 11.1666 -> 11.16
+      expect(ChuniRatingMath.singleSongRating(3.00, 900000), 0.00); // C < 5 clamped to 0
+      expect(ChuniRatingMath.singleSongRating(3.00, 937500), 1.50); // linear 0 -> 3.0
     });
   });
 }

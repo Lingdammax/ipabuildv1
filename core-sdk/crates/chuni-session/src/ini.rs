@@ -1,13 +1,18 @@
-use chuni_types::{ChuniError, ChuniResult, JudgeConfig, JudgeWindowMs};
+use chuni_types::{
+    AirCategoryParam, AirHoldTimingParam, AirSensorParam, ChuniError, ChuniResult, FlickWidthParam,
+    JudgeConfig, JudgeWindowMs, KeepTimingParam, MineTimingParam, NativeJudgeTiming,
+    OffsetTimingParam, SlideWidthParam, TapWindowParam,
+};
 use std::collections::BTreeMap;
 
-/// Arcade timing tables in `JudgeTiming.ini` are authored in 60fps frames.
+/// Arcade timing tables in `JudgeTiming.ini` are authored in 60fps frames (`1F = 16.666667 ms`).
 pub const FRAME_MS: f64 = 1000.0 / 60.0;
 
 /// Full parsed representation of a plaintext `JudgeTiming.ini` file.
 ///
-/// Duplicate section headers (such as the two `[MINE]` blocks in stock
-/// `JudgeTiming.ini`) are merged so keys from earlier blocks are preserved.
+/// Duplicate section headers (specifically the two `[MINE]` blocks in stock
+/// `JudgeTiming.ini`) are merged into one section map so keys from both blocks
+/// (`OFFSET/IN/OUT/NG` + `CUT/MINIMALIZE/FAST_*/LATE_*`) are preserved.
 #[derive(Debug, Clone, Default)]
 pub struct ParsedJudgeTimingIni {
     pub sections: BTreeMap<String, BTreeMap<String, f64>>,
@@ -69,6 +74,15 @@ impl ParsedJudgeTimingIni {
                     e
                 ))
             })?;
+            if !val.is_finite() {
+                return Err(ChuniError::Parse(format!(
+                    "non-finite numeric value for [{}].{} at line {}: {:?}",
+                    sec_name,
+                    key,
+                    line_idx + 1,
+                    val_str
+                )));
+            }
             sections
                 .entry(sec_name.clone())
                 .or_default()
@@ -95,6 +109,16 @@ impl ParsedJudgeTimingIni {
         self.sections.get(&section.to_ascii_uppercase())
     }
 
+    /// Number of merged INI sections (stock `JudgeTiming.ini` has 51 unique merged sections from 52 raw headers).
+    pub fn section_count(&self) -> usize {
+        self.sections.len()
+    }
+
+    /// Total key-value pairs across all merged sections (stock `JudgeTiming.ini` has 351 fields).
+    pub fn total_field_count(&self) -> usize {
+        self.sections.values().map(|m| m.len()).sum()
+    }
+
     /// Signed millisecond conversion of `[section].key` (60fps frames -> ms).
     pub fn get_signed_ms(&self, section: &str, key: &str) -> Option<f64> {
         self.get(section, key).map(|frames| frames * FRAME_MS)
@@ -109,203 +133,278 @@ impl ParsedJudgeTimingIni {
         Some((in_ms, out_ms, ng_ms))
     }
 
-    /// Convert parsed INI into the standard authentic arcade `JudgeConfig`.
+    /// Build the full 351-field `JudgeTimingManager` overlaid on stock arcade defaults.
+    pub fn to_timing_manager(&self) -> JudgeTimingManager {
+        let mut mgr = JudgeTimingManager::default();
+        mgr.apply_parsed(self);
+        mgr
+    }
+
+    /// Convert parsed INI into a default `JudgeConfig` (`diff_idx = 0`, `EASY` profile).
     ///
-    /// In CHUNITHM X-VERSE, `[TAP.EASY]` (`±33.33 / ±66.67 / ±100.0 ms`) and `[EXT.EASY]`
-    /// (`±100.0 ms`) apply identically across all difficulties (`BASIC`..`ULTIMA`) unless
-    /// an explicit Hard timing profile is requested via `to_judge_config_with_hard_profile(true)`.
+    /// Both `EASY` and `HARD` tables are always embedded inside `cfg.native_timing`.
     pub fn to_judge_config(&self) -> JudgeConfig {
-        self.to_judge_config_with_hard_profile(false)
+        self.to_timing_manager().to_judge_config(0, false)
     }
 
-    /// Convert parsed INI into a `JudgeConfig` for `diff_idx`.
-    ///
-    /// Per authentic CHUNITHM v2.50 rules (audit `P0-2`), all difficulties default to
-    /// `[TAP.EASY]` / `[EXT.EASY]` (`±100.0 ms` ATK) rather than `[TAP.HARD]` (`±83.33 ms`).
-    pub fn to_judge_config_for_difficulty(&self, _diff_idx: i32) -> JudgeConfig {
-        self.to_judge_config_with_hard_profile(false)
+    /// Convert parsed INI into a `JudgeConfig` for `diff_idx` following authentic `chusanApp.exe`
+    /// (`0x00b703f0`, `0x00b43596`, `0x00c3ca6a`):
+    /// - `diff_idx < 2` (`BASIC=0, ADVANCED=1`) -> `[TAP.EASY]` / `[EXT.EASY]` (`±6.0F = ±100.0 ms`)
+    /// - `diff_idx >= 2` (`EXPERT=2, MASTER=3, ULTIMA=4, WORLD'S END=5`) -> `[TAP.HARD]` / `[EXT.HARD]` (`±5.0F = ±83.333 ms`)
+    pub fn to_judge_config_for_difficulty(&self, diff_idx: i32) -> JudgeConfig {
+        self.to_judge_config_for_difficulty_and_custom(diff_idx, false)
     }
 
-    /// Convert parsed INI into a `JudgeConfig`, optionally selecting the strict
-    /// `[TAP.HARD]` / `[EXT.HARD]` (`±83.33 ms`) timing profile when `use_hard_profile` is true.
+    /// Convert parsed INI into a `JudgeConfig` for `(diff_idx, is_custom)`:
+    /// `diff_idx < 2 || is_custom` -> `EASY (±6F)`; `diff_idx >= 2 && !is_custom` -> `HARD (±5F)`.
+    pub fn to_judge_config_for_difficulty_and_custom(
+        &self,
+        diff_idx: i32,
+        is_custom: bool,
+    ) -> JudgeConfig {
+        let clamped_diff = diff_idx.clamp(0, 5) as u8;
+        self.to_timing_manager()
+            .to_judge_config(clamped_diff, is_custom)
+    }
+
+    /// Convert parsed INI into a `JudgeConfig`, explicitly selecting `[TAP.HARD]` / `[EXT.HARD]`
+    /// (`±5.0F`) when `use_hard_profile` is `true`, or `[TAP.EASY]` / `[EXT.EASY]` (`±6.0F`) when `false`.
     pub fn to_judge_config_with_hard_profile(&self, use_hard_profile: bool) -> JudgeConfig {
-        let mut cfg = JudgeConfig::default();
-
-        // 1. TAP
-        let tap_sec = if use_hard_profile {
-            self.first_section(&["TAP.HARD", "TAP.EASY", "TAP"])
-        } else {
-            self.first_section(&["TAP.EASY", "TAP.HARD", "TAP"])
-        };
-        if let Some(sec) = tap_sec {
-            cfg.tap = extract_symmetric_window(sec, &cfg.tap);
-        }
-
-        // 2. EX TAP
-        let ext_sec = if use_hard_profile {
-            self.first_section(&["EXT.HARD", "EXT.EASY", "EXT"])
-        } else {
-            self.first_section(&["EXT.EASY", "EXT.HARD", "EXT"])
-        };
-        if let Some(sec) = ext_sec {
-            cfg.ex_tap = extract_symmetric_window(sec, &cfg.ex_tap);
-        }
-
-        // 3. FLICK (prefer FLICK.SLASH for slash tolerance, fallback to FLICK.TAP)
-        if let Some(sec) = self.first_section(&["FLICK.SLASH", "FLICK.TAP", "FLICK"]) {
-            cfg.flick = extract_symmetric_window(sec, &cfg.flick);
-        }
-
-        // 4. HOLD & SLIDE sustain ticks ([KEEP]: 50 / 100 / 150 ms)
-        if let Some(sec) = self.section("KEEP") {
-            let jcr = sec
-                .get("KEEP_JCR")
-                .or_else(|| sec.get("KEEP_JHV"))
-                .map(|v| frames_to_ms(*v));
-            let jus = sec.get("KEEP_JUS").map(|v| frames_to_ms(*v));
-            let atk = sec.get("KEEP_ATK").map(|v| frames_to_ms(*v));
-            let jcr_ms = jcr.unwrap_or(cfg.hold.justice_critical);
-            let jus_ms = jus.unwrap_or(jcr_ms.max(cfg.hold.justice)).max(jcr_ms);
-            let atk_ms = atk.unwrap_or(jus_ms.max(cfg.hold.attack)).max(jus_ms);
-            let keep_win = JudgeWindowMs {
-                justice_critical: jcr_ms,
-                justice: jus_ms,
-                attack: atk_ms,
-                miss: atk_ms,
-            };
-            cfg.hold = keep_win.clone();
-            cfg.slide = keep_win;
-        } else if let Some(sec) = self.first_section(&[
-            "SLIDE.04", "SLIDE.08", "SLIDE.16", "SLIDE.01", "SLIDE",
-        ]) {
-            let area = max_abs_opt(sec.get("AREA_FAST"), sec.get("AREA_LATE")).map(frames_to_ms);
-            let trig = max_abs_opt(sec.get("TRIG_FAST"), sec.get("TRIG_LATE")).map(frames_to_ms);
-            if let (Some(a), Some(t)) = (area, trig) {
-                let jcr = a.min(t);
-                let atk = a.max(t);
-                let jus = ((jcr + atk) * 0.5).max(jcr);
-                cfg.slide = JudgeWindowMs {
-                    justice_critical: jcr,
-                    justice: jus,
-                    attack: atk,
-                    miss: atk,
-                };
-            }
-        }
-
-        // 5. AIR (prefer symmetric AIR.TAPDOWN / AIR.KEEPDOWN, fallback to AIR.TAPUP)
-        if let Some(sec) = self.first_section(&[
-            "AIR.TAPDOWN",
-            "AIR.KEEPDOWN",
-            "AIR.TAPUP",
-            "AIR.KEEPUP",
-        ]) {
-            cfg.air = extract_symmetric_window(sec, &cfg.air);
-        }
-
-        // 6. AIR ACTION ([AIR.ACTION]: ±100 / ±183.33 / ±266.67 ms)
-        if let Some(sec) = self.first_section(&["AIR.ACTION", "AIR.LADDER"]) {
-            cfg.air_action = extract_symmetric_window(sec, &cfg.air_action);
-        }
-
-        // 7. AIR HOLD ([AIRHOLD]: 200 / 400 / 600 ms)
-        if let Some(sec) = self.section("AIRHOLD") {
-            let jcr = sec
-                .get("KEEP_JCR")
-                .or_else(|| sec.get("KEEP_JHV"))
-                .map(|v| frames_to_ms(*v));
-            let jus = sec.get("KEEP_JUS").map(|v| frames_to_ms(*v));
-            let atk = sec.get("KEEP_ATK").map(|v| frames_to_ms(*v));
-            let jcr_ms = jcr.unwrap_or(cfg.air_hold.justice_critical);
-            let jus_ms = jus.unwrap_or(jcr_ms.max(cfg.air_hold.justice)).max(jcr_ms);
-            let atk_ms = atk.unwrap_or(jus_ms.max(cfg.air_hold.attack)).max(jus_ms);
-            cfg.air_hold = JudgeWindowMs {
-                justice_critical: jcr_ms,
-                justice: jus_ms,
-                attack: atk_ms,
-                miss: atk_ms,
-            };
-        }
-
-        // 8. AIR CRUSH ([AIR.LADDER]: ±266.667 ms, JCR or MISS only)
-        if let Some(sec) = self.section("AIR.LADDER") {
-            cfg.air_crush = extract_symmetric_window(sec, &cfg.air_crush);
-        }
-
-        // 9. MINE (merged from both [MINE] sections: IN = -2.1f (-35ms), OUT = +1.0f (+16.667ms))
-        if let Some(sec) = self.section("MINE") {
-            let in_ms = sec
-                .get("IN")
-                .or_else(|| sec.get("NG"))
-                .map(|v| frames_to_ms(*v))
-                .filter(|v| *v > 0.0);
-            let out_ms = sec
-                .get("OUT")
-                .map(|v| frames_to_ms(*v))
-                .filter(|v| *v > 0.0);
-            match (in_ms, out_ms) {
-                (Some(early), Some(late)) => {
-                    cfg.mine = JudgeWindowMs {
-                        justice_critical: early,
-                        justice: early,
-                        attack: early,
-                        miss: late,
-                    };
-                }
-                (Some(w), None) | (None, Some(w)) => {
-                    cfg.mine = JudgeWindowMs {
-                        justice_critical: w,
-                        justice: w,
-                        attack: w,
-                        miss: w,
-                    };
-                }
-                (None, None) => {
-                    let from_fl = max_abs_opt(sec.get("FAST_MIS"), sec.get("LATE_MIS"))
-                        .unwrap_or(0.0);
-                    if from_fl > 0.0 {
-                        let w = frames_to_ms(from_fl);
-                        cfg.mine = JudgeWindowMs {
-                            justice_critical: w,
-                            justice: w,
-                            attack: w,
-                            miss: w,
-                        };
-                    }
-                }
-            }
-        }
-
-        // 10. OFFSETS ([OFFSET] values are in 60fps frames)
-        if let Some(sec) = self.section("OFFSET") {
-            if let Some(&music_frames) = sec.get("MUSIC") {
-                cfg.audio_offset_ms = music_frames * FRAME_MS;
-            }
-            if let Some(&judge_frames) = sec.get("JUDGE") {
-                cfg.judge_offset_ms = judge_frames * FRAME_MS;
-            }
-        }
-
-        cfg
-    }
-
-    fn first_section(&self, names: &[&str]) -> Option<&BTreeMap<String, f64>> {
-        for &name in names {
-            if let Some(sec) = self.section(name) {
-                return Some(sec);
-            }
-        }
-        None
+        let diff_idx = if use_hard_profile { 2 } else { 0 };
+        self.to_timing_manager().to_judge_config(diff_idx, false)
     }
 }
 
-/// Parse plaintext `JudgeTiming.ini` into a `JudgeConfig`.
+/// Complete 351-field authentic `chusanApp.exe` `JudgeTimingManager` (`*(0x01cb9ed4)`, `sizeof=0xb0c`).
+///
+/// Covers all 51 merged INI sections (from 52 raw headers, including dual `[MINE]` blocks,
+/// 16 `[SLIDE.16..01]`, 16 `[FLICK.16..01]`, 8 `[AIR.*]` categories, `[KEEP]`, `[AIR]`,
+/// `[AIRHOLD]`, and active `[OFFSET].{MUSIC,DRAW,ANSWER,AUTOPLAY}`).
+///
+/// Strictly **never** reads the dead field `[OFFSET].JUDGE (+0xb08)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JudgeTimingManager {
+    timing: NativeJudgeTiming,
+}
+
+impl Default for JudgeTimingManager {
+    fn default() -> Self {
+        Self {
+            timing: NativeJudgeTiming::default(),
+        }
+    }
+}
+
+impl JudgeTimingManager {
+    /// Construct from an existing `NativeJudgeTiming` snapshot.
+    pub fn from_native(timing: NativeJudgeTiming) -> Self {
+        Self { timing }
+    }
+
+    /// Parse plaintext `JudgeTiming.ini` overlaid on authentic stock defaults.
+    pub fn from_ini_str(raw: &str) -> ChuniResult<Self> {
+        let parsed = ParsedJudgeTimingIni::parse(raw)?;
+        let mut mgr = Self::default();
+        mgr.apply_parsed(&parsed);
+        Ok(mgr)
+    }
+
+    /// Apply a partial or full course INI hot-override (e.g. `JudgeTimingLv1..3.ini` / `JudgeTimingAir.ini`).
+    pub fn apply_override_ini(&mut self, raw: &str) -> ChuniResult<()> {
+        let parsed = ParsedJudgeTimingIni::parse(raw)?;
+        self.apply_parsed(&parsed);
+        Ok(())
+    }
+
+    /// Overlay all recognized sections from `parsed` onto this manager.
+    pub fn apply_parsed(&mut self, parsed: &ParsedJudgeTimingIni) {
+        // 1. Tap / ExTap / Flick / Mine-2nd-block 7 groups (`JTM +0x580..+0x707`)
+        if let Some(sec) = parsed.section("TAP") {
+            apply_tap_window(&mut self.timing.tap_easy, sec);
+            apply_tap_window(&mut self.timing.tap_hard, sec);
+        }
+        if let Some(sec) = parsed.section("TAP.EASY") {
+            apply_tap_window(&mut self.timing.tap_easy, sec);
+        }
+        if let Some(sec) = parsed.section("TAP.HARD") {
+            apply_tap_window(&mut self.timing.tap_hard, sec);
+        }
+
+        if let Some(sec) = parsed.section("EXT") {
+            apply_tap_window(&mut self.timing.ext_easy, sec);
+            apply_tap_window(&mut self.timing.ext_hard, sec);
+        }
+        if let Some(sec) = parsed.section("EXT.EASY") {
+            apply_tap_window(&mut self.timing.ext_easy, sec);
+        }
+        if let Some(sec) = parsed.section("EXT.HARD") {
+            apply_tap_window(&mut self.timing.ext_hard, sec);
+        }
+
+        if let Some(sec) = parsed.section("FLICK") {
+            apply_tap_window(&mut self.timing.flick_slash, sec);
+        }
+        if let Some(sec) = parsed.section("FLICK.TAP") {
+            apply_tap_window(&mut self.timing.flick_tap, sec);
+        }
+        if let Some(sec) = parsed.section("FLICK.SLASH") {
+            apply_tap_window(&mut self.timing.flick_slash, sec);
+        }
+
+        // 2. `[KEEP]` (`JTM +0x708..+0x71c`)
+        if let Some(sec) = parsed.section("KEEP") {
+            apply_keep(&mut self.timing.keep, sec);
+        }
+
+        // 3. Merged dual `[MINE]` sections:
+        //    - Block 1 (`JTM +0x720..+0x72c`): OFFSET, IN, OUT, NG
+        //    - Block 2 (`JTM +0x6d0..+0x707`): CUT, MINIMALIZE, FAST_*, LATE_*
+        if let Some(sec) = parsed.section("MINE") {
+            apply_mine_integrator(&mut self.timing.mine, sec);
+            apply_tap_window(&mut self.timing.mine_tap, sec);
+        }
+
+        // 4. `[SLIDE.01]` .. `[SLIDE.16]` (`JTM +0x730..+0x86f`, stored at index `width - 1`)
+        for w in 1..=16usize {
+            let sec_name = format!("SLIDE.{:02}", w);
+            if let Some(sec) = parsed.section(&sec_name) {
+                apply_slide_width(&mut self.timing.slide_widths[w - 1], sec);
+            }
+        }
+
+        // 5. `[AIR]` (`JTM +0x870..+0x878`)
+        if let Some(sec) = parsed.section("AIR") {
+            apply_air_sensor(&mut self.timing.air, sec);
+        }
+
+        // 6. `[AIRHOLD]` (`JTM +0x87c..+0x894`)
+        if let Some(sec) = parsed.section("AIRHOLD") {
+            apply_air_hold(&mut self.timing.air_hold, sec);
+        }
+
+        // 7. 8 `[AIR.*]` groups (`JTM +0x898..+0xa77`):
+        //    `AIR.TAPUP.FAST_JCR = 0.0F` and `LOG = 6` (frame count, NOT timing window!)
+        const AIR_SECTIONS: [&str; 8] = [
+            "AIR.KEEPUP",
+            "AIR.KEEPDOWN",
+            "AIR.TAPUP",
+            "AIR.TAPDOWN",
+            "AIR.FLICKUP",
+            "AIR.FLICKDOWN",
+            "AIR.ACTION",
+            "AIR.LADDER",
+        ];
+        for (idx, sec_name) in AIR_SECTIONS.iter().enumerate() {
+            if let Some(sec) = parsed.section(sec_name) {
+                apply_air_category(&mut self.timing.air_categories[idx], sec);
+            }
+        }
+
+        // 8. `[FLICK.01]` .. `[FLICK.16]` (`JTM +0xa78..+0xaf7`, stored at index `width - 1`)
+        for w in 1..=16usize {
+            let sec_name = format!("FLICK.{:02}", w);
+            if let Some(sec) = parsed.section(&sec_name) {
+                apply_flick_width(&mut self.timing.flick_widths[w - 1], sec);
+            }
+        }
+
+        // 9. `[OFFSET]` (`JTM +0xaf8..+0xb04`): MUSIC, DRAW, ANSWER, AUTOPLAY only.
+        //    DEAD FIELD `[OFFSET].JUDGE (+0xb08)` IS INTENTIONALLY NEVER READ.
+        if let Some(sec) = parsed.section("OFFSET") {
+            apply_offsets_without_dead_judge(&mut self.timing.offset, sec);
+        }
+    }
+
+    #[inline]
+    pub fn timing(&self) -> &NativeJudgeTiming {
+        &self.timing
+    }
+
+    #[inline]
+    pub fn into_timing(self) -> NativeJudgeTiming {
+        self.timing
+    }
+
+    #[inline]
+    pub fn tap_window(&self, diff_idx: u8, is_custom: bool) -> &TapWindowParam {
+        self.timing.tap_window(diff_idx, is_custom)
+    }
+
+    #[inline]
+    pub fn ext_window(&self, diff_idx: u8, is_custom: bool) -> &TapWindowParam {
+        self.timing.ext_window(diff_idx, is_custom)
+    }
+
+    /// Materialize a `JudgeConfig` for `(diff_idx, is_custom)` with both legacy ms windows
+    /// and the full 351-field `native_timing` attached.
+    ///
+    /// - `diff_idx < 2 || is_custom` -> `[TAP.EASY]` / `[EXT.EASY]` (`±6.0F = ±100.0 ms`)
+    /// - `diff_idx >= 2 && !is_custom` (`EXP/MAS/ULT/WE`) -> `[TAP.HARD]` / `[EXT.HARD]` (`±5.0F = ±83.333 ms`)
+    pub fn to_judge_config(&self, diff_idx: u8, is_custom: bool) -> JudgeConfig {
+        let mut cfg = JudgeConfig::default();
+        cfg.diff_idx = diff_idx.min(5);
+        cfg.is_custom = is_custom;
+        cfg.is_120hz = true;
+        cfg.native_timing = self.timing.clone();
+
+        // Populate legacy ms convenience windows consistently from `native_timing`.
+        let tap_p = self.timing.tap_window(cfg.diff_idx, cfg.is_custom);
+        cfg.tap = tap_param_to_legacy_window_ms(tap_p);
+
+        let ext_p = self.timing.ext_window(cfg.diff_idx, cfg.is_custom);
+        cfg.ex_tap = tap_param_to_legacy_window_ms(ext_p);
+
+        cfg.flick = tap_param_to_legacy_window_ms(&self.timing.flick_slash);
+
+        let keep_win = JudgeWindowMs {
+            justice_critical: frames_to_ms(self.timing.keep.keep_jcr),
+            justice: frames_to_ms(self.timing.keep.keep_jus),
+            attack: frames_to_ms(self.timing.keep.keep_atk),
+            miss: frames_to_ms(self.timing.keep.keep_atk),
+        };
+        cfg.hold = keep_win.clone();
+        cfg.slide = keep_win;
+
+        // Symmetric reference for legacy `cfg.air` (`AIR.TAPDOWN`), `cfg.air_action` (`AIR.ACTION`),
+        // `cfg.air_crush` (`AIR.LADDER`), and `cfg.air_hold` (`AIRHOLD`).
+        cfg.air = air_cat_to_legacy_window_ms(&self.timing.air_categories[3]);
+        cfg.air_action = air_cat_to_legacy_window_ms(&self.timing.air_categories[6]);
+        cfg.air_crush = air_cat_to_legacy_window_ms(&self.timing.air_categories[7]);
+        cfg.air_hold = JudgeWindowMs {
+            justice_critical: frames_to_ms(self.timing.air_hold.keep_jcr),
+            justice: frames_to_ms(self.timing.air_hold.keep_jus),
+            attack: frames_to_ms(self.timing.air_hold.keep_atk),
+            miss: frames_to_ms(self.timing.air_hold.keep_atk),
+        };
+
+        let early_in_ms = frames_to_ms(self.timing.mine.in_frame);
+        let late_out_ms = frames_to_ms(self.timing.mine.out_frame);
+        cfg.mine = JudgeWindowMs {
+            justice_critical: early_in_ms,
+            justice: early_in_ms,
+            attack: early_in_ms,
+            miss: late_out_ms,
+        };
+
+        // `[OFFSET].MUSIC` lives natively in `cfg.native_timing.offset.music`;
+        // `[OFFSET].JUDGE` is a dead field and MUST NEVER populate `judge_offset_ms` / `judge_timing_offset_ms`.
+        cfg.audio_offset_ms = 0.0;
+        cfg.judge_offset_ms = 0.0;
+        cfg.play_timing_offset_ms = 0.0;
+        cfg.judge_timing_offset_ms = 0.0;
+
+        cfg
+    }
+}
+
+/// Parse plaintext `JudgeTiming.ini` into a `JudgeConfig` (defaults to `diff_idx = 0`, with full
+/// 351-field `native_timing` embedded for dynamic difficulty selection).
 pub fn parse_judge_timing_ini(raw: &str) -> ChuniResult<JudgeConfig> {
     let parsed = ParsedJudgeTimingIni::parse(raw)?;
     Ok(parsed.to_judge_config())
 }
 
-/// Parse plaintext `JudgeTiming.ini` into the detailed section table.
+/// Parse plaintext `JudgeTiming.ini` into the detailed merged section table.
 pub fn parse_judge_timing_ini_detailed(raw: &str) -> ChuniResult<ParsedJudgeTimingIni> {
     ParsedJudgeTimingIni::parse(raw)
 }
@@ -327,39 +426,232 @@ fn strip_comment(line: &str) -> &str {
     &line[..end]
 }
 
-fn max_abs_opt(a: Option<&f64>, b: Option<&f64>) -> Option<f64> {
-    match (a, b) {
-        (Some(&x), Some(&y)) => Some(x.abs().max(y.abs())),
-        (Some(&x), None) => Some(x.abs()),
-        (None, Some(&y)) => Some(y.abs()),
-        (None, None) => None,
+fn apply_tap_window(dst: &mut TapWindowParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("CUT") {
+        dst.cut = v != 0.0;
+    }
+    if let Some(&v) = sec.get("MINIMALIZE") {
+        dst.minimalize = v != 0.0;
+    }
+    if let Some(&v) = sec.get("FAST_MIS") {
+        dst.fast_mis = v;
+    }
+    if let Some(&v) = sec.get("FAST_ATK") {
+        dst.fast_atk = v;
+    }
+    if let Some(&v) = sec.get("FAST_JUS") {
+        dst.fast_jus = v;
+    }
+    if let Some(&v) = sec.get("FAST_JCR") {
+        dst.fast_jcr = v;
+    }
+    if let Some(&v) = sec.get("FAST_JHV") {
+        dst.fast_jhv = v;
+    }
+    if let Some(&v) = sec.get("FAST_FIX") {
+        dst.fast_fix = v;
+    }
+    if let Some(&v) = sec.get("LATE_FIX") {
+        dst.late_fix = v;
+    }
+    if let Some(&v) = sec.get("LATE_JHV") {
+        dst.late_jhv = v;
+    }
+    if let Some(&v) = sec.get("LATE_JCR") {
+        dst.late_jcr = v;
+    }
+    if let Some(&v) = sec.get("LATE_JUS") {
+        dst.late_jus = v;
+    }
+    if let Some(&v) = sec.get("LATE_ATK") {
+        dst.late_atk = v;
+    }
+    if let Some(&v) = sec.get("LATE_MIS") {
+        dst.late_mis = v;
     }
 }
 
-fn extract_symmetric_window(
-    sec: &BTreeMap<String, f64>,
-    fallback: &JudgeWindowMs,
-) -> JudgeWindowMs {
-    let jcr = max_abs_opt(sec.get("FAST_JCR"), sec.get("LATE_JCR"))
-        .map(frames_to_ms)
-        .filter(|v| *v > 0.0)
-        .unwrap_or(fallback.justice_critical);
-    let jus = max_abs_opt(sec.get("FAST_JUS"), sec.get("LATE_JUS"))
-        .map(frames_to_ms)
-        .filter(|v| *v > 0.0)
-        .unwrap_or(fallback.justice)
-        .max(jcr);
-    let atk = max_abs_opt(sec.get("FAST_ATK"), sec.get("LATE_ATK"))
-        .map(frames_to_ms)
-        .filter(|v| *v > 0.0)
-        .unwrap_or(fallback.attack)
-        .max(jus);
-    let mis = max_abs_opt(sec.get("FAST_MIS"), sec.get("LATE_MIS"))
-        .map(frames_to_ms)
-        .filter(|v| *v > 0.0)
-        .unwrap_or(fallback.miss)
-        .max(atk);
+fn apply_keep(dst: &mut KeepTimingParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("OFFSET") {
+        dst.offset = v;
+    }
+    if let Some(&v) = sec.get("SEOFFSET") {
+        dst.se_offset = v;
+    }
+    if let Some(&v) = sec.get("KEEP_JHV") {
+        dst.keep_jhv = v;
+    }
+    if let Some(&v) = sec.get("KEEP_JCR") {
+        dst.keep_jcr = v;
+    }
+    if let Some(&v) = sec.get("KEEP_JUS") {
+        dst.keep_jus = v;
+    }
+    if let Some(&v) = sec.get("KEEP_ATK") {
+        dst.keep_atk = v;
+    }
+}
 
+fn apply_mine_integrator(dst: &mut MineTimingParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("OFFSET") {
+        dst.offset = v;
+    }
+    if let Some(&v) = sec.get("IN") {
+        dst.in_frame = v;
+    }
+    if let Some(&v) = sec.get("OUT") {
+        dst.out_frame = v;
+    }
+    if let Some(&v) = sec.get("NG") {
+        dst.ng_frame = v;
+    }
+}
+
+fn apply_slide_width(dst: &mut SlideWidthParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("WIDTH") {
+        dst.width = v;
+    }
+    if let Some(&v) = sec.get("TRIG_FAST") {
+        dst.trig_fast = v;
+    }
+    if let Some(&v) = sec.get("AREA_FAST") {
+        dst.area_fast = v;
+    }
+    if let Some(&v) = sec.get("AREA_LATE") {
+        dst.area_late = v;
+    }
+    if let Some(&v) = sec.get("TRIG_LATE") {
+        dst.trig_late = v;
+    }
+}
+
+fn apply_flick_width(dst: &mut FlickWidthParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("WIDTH") {
+        dst.width = v.round() as i32;
+    }
+    if let Some(&v) = sec.get("WIDTH_MOVE") {
+        dst.width_move = v;
+    }
+}
+
+fn apply_air_sensor(dst: &mut AirSensorParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("OFFSET") {
+        dst.offset = v;
+    }
+    if let Some(&v) = sec.get("DIS_LOG") {
+        dst.dis_log = v.max(0.0).round() as u32;
+    }
+    if let Some(&v) = sec.get("DIS_LIMIT") {
+        dst.dis_limit = v.max(0.0).round() as u32;
+    }
+}
+
+fn apply_air_hold(dst: &mut AirHoldTimingParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("OFFSET") {
+        dst.offset = v;
+    }
+    if let Some(&v) = sec.get("HEIGHT_UP") {
+        dst.height_up = v.round() as i32;
+    }
+    if let Some(&v) = sec.get("HEIGHT_DOWN") {
+        dst.height_down = v.round() as i32;
+    }
+    if let Some(&v) = sec.get("KEEP_JHV") {
+        dst.keep_jhv = v;
+    }
+    if let Some(&v) = sec.get("KEEP_JCR") {
+        dst.keep_jcr = v;
+    }
+    if let Some(&v) = sec.get("KEEP_JUS") {
+        dst.keep_jus = v;
+    }
+    if let Some(&v) = sec.get("KEEP_ATK") {
+        dst.keep_atk = v;
+    }
+}
+
+fn apply_air_category(dst: &mut AirCategoryParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("OFFSET") {
+        dst.offset = v;
+    }
+    if let Some(&v) = sec.get("LOG") {
+        dst.log = v.max(1.0).round() as u32;
+    }
+    if let Some(&v) = sec.get("HEIGHT_ABS") {
+        dst.height_abs = v.round() as i32;
+    }
+    if let Some(&v) = sec.get("HEIGHT_UP") {
+        dst.height_up = v.round() as i32;
+    }
+    if let Some(&v) = sec.get("HEIGHT_DOWN") {
+        dst.height_down = v.round() as i32;
+    }
+    if let Some(&v) = sec.get("FAST_MIS") {
+        dst.fast_mis = v;
+    }
+    if let Some(&v) = sec.get("FAST_ATK") {
+        dst.fast_atk = v;
+    }
+    if let Some(&v) = sec.get("FAST_JUS") {
+        dst.fast_jus = v;
+    }
+    if let Some(&v) = sec.get("FAST_JCR") {
+        dst.fast_jcr = v;
+    }
+    if let Some(&v) = sec.get("FAST_JHV") {
+        dst.fast_jhv = v;
+    }
+    if let Some(&v) = sec.get("LATE_JHV") {
+        dst.late_jhv = v;
+    }
+    if let Some(&v) = sec.get("LATE_JCR") {
+        dst.late_jcr = v;
+    }
+    if let Some(&v) = sec.get("LATE_JUS") {
+        dst.late_jus = v;
+    }
+    if let Some(&v) = sec.get("LATE_ATK") {
+        dst.late_atk = v;
+    }
+    if let Some(&v) = sec.get("LATE_MIS") {
+        dst.late_mis = v;
+    }
+}
+
+fn apply_offsets_without_dead_judge(dst: &mut OffsetTimingParam, sec: &BTreeMap<String, f64>) {
+    if let Some(&v) = sec.get("MUSIC") {
+        dst.music = v;
+    }
+    if let Some(&v) = sec.get("DRAW") {
+        dst.draw = v;
+    }
+    if let Some(&v) = sec.get("ANSWER") {
+        dst.answer = v;
+    }
+    if let Some(&v) = sec.get("AUTOPLAY") {
+        dst.autoplay = v;
+    }
+    // Deliberately ignore dead key `JUDGE` (`JTM +0xb08`, 0 runtime reads in `chusanApp.exe`).
+}
+
+fn tap_param_to_legacy_window_ms(p: &TapWindowParam) -> JudgeWindowMs {
+    let jcr = frames_to_ms(p.fast_jcr.abs().max(p.late_jcr.abs()));
+    let jus = frames_to_ms(p.fast_jus.abs().max(p.late_jus.abs())).max(jcr);
+    let atk = frames_to_ms(p.fast_atk.abs().max(p.late_atk.abs())).max(jus);
+    let mis = frames_to_ms(p.fast_mis.abs().max(p.late_mis.abs())).max(atk);
+    JudgeWindowMs {
+        justice_critical: jcr,
+        justice: jus,
+        attack: atk,
+        miss: mis,
+    }
+}
+
+fn air_cat_to_legacy_window_ms(p: &AirCategoryParam) -> JudgeWindowMs {
+    let jcr = frames_to_ms(p.fast_jcr.abs().max(p.late_jcr.abs()));
+    let jus = frames_to_ms(p.fast_jus.abs().max(p.late_jus.abs())).max(jcr);
+    let atk = frames_to_ms(p.fast_atk.abs().max(p.late_atk.abs())).max(jus);
+    let mis = frames_to_ms(p.fast_mis.abs().max(p.late_mis.abs())).max(atk);
     JudgeWindowMs {
         justice_critical: jcr,
         justice: jus,
