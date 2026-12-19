@@ -1,8 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 
 import '../core_types/interfaces.dart';
 import '../engine_bridge/dds_decoder.dart';
@@ -256,6 +259,33 @@ class EmbeddedDdsEntry {
   final ui.Image image;
 
   void dispose() => image.dispose();
+}
+
+/// Result of decoding raw image bytes (or CPU RGBA pixels) into a GPU [ui.Image]
+/// along with CPU-side metadata such as yellow DUMMY stage detection and
+/// downscaling status — avoiding any GPU->CPU `image.toByteData()` stall.
+class DecodedUiImageResult {
+  const DecodedUiImageResult({
+    this.image,
+    this.isYellowDummyStage = false,
+    this.wasDownscaled = false,
+  });
+
+  final ui.Image? image;
+  final bool isYellowDummyStage;
+  final bool wasDownscaled;
+}
+
+/// Result of extracting all embedded DDS textures from an `.svo` or `.afb`
+/// container, including whether any chunk was downscaled to `maxDimension`.
+class ExtractedEmbeddedDdsResult {
+  const ExtractedEmbeddedDdsResult({
+    required this.entries,
+    this.anyDownscaled = false,
+  });
+
+  final List<EmbeddedDdsEntry> entries;
+  final bool anyDownscaled;
 }
 
 /// Texture crop table parsed from a Sega Surfride `.srd` file (`TEX ` + `CROP`).
@@ -953,26 +983,260 @@ class ArcadeDdsExtractor {
     return DdsDecoder.decodeDds(buf);
   }
 
-  /// Decodes raw image bytes (`.dds` or `.png` or `.webp`/`.jpg`) into a GPU [ui.Image].
-  static Future<ui.Image?> decodeToUiImage(Uint8List bytes) async {
-    if (bytes.length < 8) return null;
-    if (isDds(bytes)) {
-      final rgba = decodeDds(bytes);
-      if (rgba == null) return null;
-      return rgbaToUiImage(rgba);
+  /// Enables offloading DDS scanning, decompression, alpha premultiplication,
+  /// and downscaling to a reusable persistent background decoding [Isolate].
+  /// Automatically falls back inline on web or if Isolate spawning fails.
+  static bool useBackgroundIsolate = !kIsWeb;
+
+  /// Shuts down the persistent background DDS decoding worker [Isolate], if running.
+  static Future<void> shutdownBackgroundWorker() =>
+      _DdsDecodeWorker.instance.shutdown();
+
+  /// Pure-CPU 4-corner check that detects Sega's bright-yellow symmetric
+  /// `DUMMY / CHU_UI_Stage 960 x 450 px` placeholder DDS directly on RGBA8888
+  /// pixels BEFORE GPU upload, eliminating Vulkan/Metal `image.toByteData()`
+  /// readback stalls.
+  static bool isYellowDummyStageRgba(
+    Uint8List rgbaBytes,
+    int width,
+    int height,
+  ) {
+    if (width != 960 || height != 450) return false;
+    if (rgbaBytes.length < 960 * 450 * 4) return false;
+
+    bool isTopYellow(int x, int y) {
+      final o = (y * 960 + x) * 4;
+      final r = rgbaBytes[o];
+      final g = rgbaBytes[o + 1];
+      final b = rgbaBytes[o + 2];
+      return r >= 242 && g >= 192 && g <= 225 && b <= 45;
     }
 
-    // Prefer Skia's native codec for PNG/JPEG/WEBP, falling back to pure Dart PNG.
+    bool isBotAmber(int x, int y) {
+      final o = (y * 960 + x) * 4;
+      final r = rgbaBytes[o];
+      final g = rgbaBytes[o + 1];
+      final b = rgbaBytes[o + 2];
+      return r >= 242 && g >= 138 && g <= 175 && b <= 48;
+    }
+
+    return isTopYellow(10, 10) &&
+        isTopYellow(949, 10) &&
+        isBotAmber(10, 439) &&
+        isBotAmber(949, 439);
+  }
+
+  /// Decodes raw image bytes (`.dds` or `.png` or `.webp`/`.jpg`) into a GPU
+  /// [ui.Image] using the persistent background decoding Isolate for DDS
+  /// decompression & alpha premultiplication (with graceful inline fallback).
+  static Future<ui.Image?> decodeToUiImage(
+    Uint8List bytes, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
+    final res = await decodeToUiImageDetailed(
+      bytes,
+      maxDimension: maxDimension,
+      rejectYellowDummyStage: rejectYellowDummyStage,
+    );
+    return res.image;
+  }
+
+  /// Decodes raw image bytes into a GPU [ui.Image] together with CPU-side
+  /// DUMMY stage detection and downscale metadata.
+  static Future<DecodedUiImageResult> decodeToUiImageDetailed(
+    Uint8List bytes, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
+    if (bytes.length < 8) return const DecodedUiImageResult();
+
+    if (isDds(bytes)) {
+      final cpu = await _decodeSingleInBackgroundOrInline(
+        bytes,
+        maxDimension: maxDimension,
+        rejectYellowDummyStage: rejectYellowDummyStage,
+      );
+      if (cpu == null) {
+        return const DecodedUiImageResult();
+      }
+      if (cpu.rejectedAsDummy) {
+        return const DecodedUiImageResult(isYellowDummyStage: true);
+      }
+      final img = await rgbaToUiImage(
+        DecodedRgbaImage(
+          pixels: cpu.pixels!,
+          width: cpu.width,
+          height: cpu.height,
+        ),
+        isPremultiplied: true,
+      );
+      return DecodedUiImageResult(
+        image: img,
+        isYellowDummyStage: cpu.isYellowDummy,
+        wasDownscaled: cpu.wasDownscaled,
+      );
+    }
+
+    // For PNGs that could match the 960x450 yellow DUMMY stage dimensions,
+    // perform the 4-corner check on CPU pixels before any GPU upload.
+    int? pngWidth;
+    int? pngHeight;
+    if (isPng(bytes)) {
+      pngWidth = (bytes[16] << 24) |
+          (bytes[17] << 16) |
+          (bytes[18] << 8) |
+          bytes[19];
+      pngHeight = (bytes[20] << 24) |
+          (bytes[21] << 16) |
+          (bytes[22] << 8) |
+          bytes[23];
+      if (pngWidth == 960 && pngHeight == 450) {
+        final cpu = await _decodeSingleInBackgroundOrInline(
+          bytes,
+          maxDimension: maxDimension,
+          rejectYellowDummyStage: rejectYellowDummyStage,
+        );
+        if (cpu != null) {
+          if (cpu.rejectedAsDummy) {
+            return const DecodedUiImageResult(isYellowDummyStage: true);
+          }
+          if (cpu.pixels != null) {
+            final img = await rgbaToUiImage(
+              DecodedRgbaImage(
+                pixels: cpu.pixels!,
+                width: cpu.width,
+                height: cpu.height,
+              ),
+              isPremultiplied: true,
+            );
+            return DecodedUiImageResult(
+              image: img,
+              isYellowDummyStage: cpu.isYellowDummy,
+              wasDownscaled: cpu.wasDownscaled,
+            );
+          }
+        }
+      }
+    }
+
+    // Prefer Skia/Impeller native codec for PNG/JPEG/WEBP, falling back to pure Dart PNG.
     try {
-      final codec = await ui.instantiateImageCodec(bytes);
+      int? targetWidth;
+      int? targetHeight;
+      bool downscaled = false;
+      if (maxDimension != null &&
+          maxDimension > 0 &&
+          pngWidth != null &&
+          pngHeight != null &&
+          (pngWidth > maxDimension || pngHeight > maxDimension)) {
+        final scale = maxDimension / math.max(pngWidth, pngHeight);
+        targetWidth = math.max(1, (pngWidth * scale).round());
+        targetHeight = math.max(1, (pngHeight * scale).round());
+        downscaled = true;
+      }
+      final codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: targetWidth,
+        targetHeight: targetHeight,
+      );
       final frame = await codec.getNextFrame();
       codec.dispose();
-      return frame.image;
+      return DecodedUiImageResult(
+        image: frame.image,
+        wasDownscaled: downscaled,
+      );
     } catch (_) {
-      final rgba = decodeImageBytes(bytes);
-      if (rgba == null) return null;
-      return rgbaToUiImage(rgba);
+      final cpu = await _decodeSingleInBackgroundOrInline(
+        bytes,
+        maxDimension: maxDimension,
+        rejectYellowDummyStage: rejectYellowDummyStage,
+      );
+      if (cpu == null) return const DecodedUiImageResult();
+      if (cpu.rejectedAsDummy) {
+        return const DecodedUiImageResult(isYellowDummyStage: true);
+      }
+      final img = await rgbaToUiImage(
+        DecodedRgbaImage(
+          pixels: cpu.pixels!,
+          width: cpu.width,
+          height: cpu.height,
+        ),
+        isPremultiplied: true,
+      );
+      return DecodedUiImageResult(
+        image: img,
+        isYellowDummyStage: cpu.isYellowDummy,
+        wasDownscaled: cpu.wasDownscaled,
+      );
     }
+  }
+
+  /// Premultiplies a straight-alpha [DecodedRgbaImage] (offloading large images
+  /// to the background worker Isolate), checks for the 960x450 yellow DUMMY
+  /// stage on CPU pixels, optionally downscales to [maxDimension], and uploads
+  /// into a GPU [ui.Image].
+  static Future<DecodedUiImageResult> premultiplyRgbaToUiImageDetailed(
+    DecodedRgbaImage rgba, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
+    final isDummy = isYellowDummyStageRgba(rgba.pixels, rgba.width, rgba.height);
+    if (rejectYellowDummyStage && isDummy) {
+      return const DecodedUiImageResult(isYellowDummyStage: true);
+    }
+
+    final pixelCount = rgba.width * rgba.height;
+    final needsDownscale = maxDimension != null &&
+        maxDimension > 0 &&
+        (rgba.width > maxDimension || rgba.height > maxDimension);
+
+    if (useBackgroundIsolate &&
+        !kIsWeb &&
+        (pixelCount >= 16384 || needsDownscale)) {
+      final workerRes = await _DdsDecodeWorker.instance.premultiplyRgba(
+        rgba.pixels,
+        rgba.width,
+        rgba.height,
+        maxDimension: maxDimension,
+      );
+      if (workerRes != null && workerRes.pixels != null) {
+        final img = await rgbaToUiImage(
+          DecodedRgbaImage(
+            pixels: workerRes.pixels!,
+            width: workerRes.width,
+            height: workerRes.height,
+          ),
+          isPremultiplied: true,
+        );
+        return DecodedUiImageResult(
+          image: img,
+          isYellowDummyStage: isDummy,
+          wasDownscaled: workerRes.wasDownscaled,
+        );
+      }
+    }
+
+    final premul = premultiplyRgba(rgba.pixels);
+    final scaled = downscalePremultipliedRgba(
+      premul,
+      rgba.width,
+      rgba.height,
+      maxDimension,
+    );
+    final img = await rgbaToUiImage(
+      DecodedRgbaImage(
+        pixels: scaled.pixels,
+        width: scaled.width,
+        height: scaled.height,
+      ),
+      isPremultiplied: true,
+    );
+    return DecodedUiImageResult(
+      image: img,
+      isYellowDummyStage: isDummy,
+      wasDownscaled: scaled.wasDownscaled,
+    );
   }
 
   /// Converts straight-alpha RGBA8888 pixels into premultiplied-alpha RGBA8888
@@ -1005,6 +1269,188 @@ class ArcadeDdsExtractor {
       }
     }
     return out;
+  }
+
+  /// In-place premultiplication for freshly decoded buffers owned exclusively
+  /// by the decoder/worker (bit-identical to [premultiplyRgba], halving peak RAM).
+  static void premultiplyRgbaInPlace(Uint8List rgba) {
+    final len = rgba.length;
+    for (int i = 0; i + 3 < len; i += 4) {
+      final a = rgba[i + 3];
+      if (a == 0) {
+        rgba[i] = 0;
+        rgba[i + 1] = 0;
+        rgba[i + 2] = 0;
+      } else if (a != 255) {
+        rgba[i] = (rgba[i] * a + 127) ~/ 255;
+        rgba[i + 1] = (rgba[i + 1] * a + 127) ~/ 255;
+        rgba[i + 2] = (rgba[i + 2] * a + 127) ~/ 255;
+      }
+    }
+  }
+
+  /// Downscales premultiplied RGBA8888 pixels proportionally so that
+  /// `max(width, height) <= maxDimension`. No-op when already within bounds.
+  static ({Uint8List pixels, int width, int height, bool wasDownscaled})
+      downscalePremultipliedRgba(
+    Uint8List pixels,
+    int width,
+    int height,
+    int? maxDimension,
+  ) {
+    if (maxDimension == null ||
+        maxDimension <= 0 ||
+        (width <= maxDimension && height <= maxDimension)) {
+      return (
+        pixels: pixels,
+        width: width,
+        height: height,
+        wasDownscaled: false,
+      );
+    }
+
+    final scale = maxDimension / math.max(width, height);
+    final dstW = math.max(1, (width * scale).round());
+    final dstH = math.max(1, (height * scale).round());
+    final out = Uint8List(dstW * dstH * 4);
+
+    // Fast 2x2 box filter for exact 2x power-of-two downscales (e.g. 4096 -> 2048).
+    if (width == dstW * 2 && height == dstH * 2) {
+      final rowStride = width * 4;
+      int dst = 0;
+      for (int y = 0; y < dstH; y++) {
+        final srcRow0 = (y * 2) * rowStride;
+        final srcRow1 = srcRow0 + rowStride;
+        for (int x = 0; x < dstW; x++) {
+          final xOff = x * 8;
+          final i00 = srcRow0 + xOff;
+          final i10 = i00 + 4;
+          final i01 = srcRow1 + xOff;
+          final i11 = i01 + 4;
+          out[dst] =
+              (pixels[i00] + pixels[i10] + pixels[i01] + pixels[i11] + 2) >> 2;
+          out[dst + 1] = (pixels[i00 + 1] +
+                  pixels[i10 + 1] +
+                  pixels[i01 + 1] +
+                  pixels[i11 + 1] +
+                  2) >>
+              2;
+          out[dst + 2] = (pixels[i00 + 2] +
+                  pixels[i10 + 2] +
+                  pixels[i01 + 2] +
+                  pixels[i11 + 2] +
+                  2) >>
+              2;
+          out[dst + 3] = (pixels[i00 + 3] +
+                  pixels[i10 + 3] +
+                  pixels[i01 + 3] +
+                  pixels[i11 + 3] +
+                  2) >>
+              2;
+          dst += 4;
+        }
+      }
+      return (pixels: out, width: dstW, height: dstH, wasDownscaled: true);
+    }
+
+    // General area-average / bilinear downsample on premultiplied RGBA8888.
+    final xRatio = width / dstW;
+    final yRatio = height / dstH;
+    int dst = 0;
+    for (int y = 0; y < dstH; y++) {
+      final sy0 = (y * yRatio).floor().clamp(0, height - 1);
+      final sy1 = math.max(sy0 + 1, ((y + 1) * yRatio).ceil()).clamp(1, height);
+      for (int x = 0; x < dstW; x++) {
+        final sx0 = (x * xRatio).floor().clamp(0, width - 1);
+        final sx1 = math.max(sx0 + 1, ((x + 1) * xRatio).ceil()).clamp(1, width);
+        int sumR = 0;
+        int sumG = 0;
+        int sumB = 0;
+        int sumA = 0;
+        int count = 0;
+        for (int sy = sy0; sy < sy1; sy++) {
+          final rowBase = sy * width * 4;
+          for (int sx = sx0; sx < sx1; sx++) {
+            final off = rowBase + (sx << 2);
+            sumR += pixels[off];
+            sumG += pixels[off + 1];
+            sumB += pixels[off + 2];
+            sumA += pixels[off + 3];
+            count++;
+          }
+        }
+        if (count > 0) {
+          final half = count >> 1;
+          out[dst] = (sumR + half) ~/ count;
+          out[dst + 1] = (sumG + half) ~/ count;
+          out[dst + 2] = (sumB + half) ~/ count;
+          out[dst + 3] = (sumA + half) ~/ count;
+        }
+        dst += 4;
+      }
+    }
+    return (pixels: out, width: dstW, height: dstH, wasDownscaled: true);
+  }
+
+  static Future<_SingleCpuDecodeResult?> _decodeSingleInBackgroundOrInline(
+    Uint8List bytes, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
+    if (useBackgroundIsolate && !kIsWeb) {
+      final res = await _DdsDecodeWorker.instance.decodeSingle(
+        bytes,
+        maxDimension: maxDimension,
+        rejectYellowDummyStage: rejectYellowDummyStage,
+      );
+      if (res != null) {
+        return res.decodeFailed ? null : res;
+      }
+    }
+    return _decodeSingleInline(
+      bytes,
+      maxDimension: maxDimension,
+      rejectYellowDummyStage: rejectYellowDummyStage,
+    );
+  }
+
+  static _SingleCpuDecodeResult? _decodeSingleInline(
+    Uint8List bytes, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) {
+    final decoded = decodeImageBytes(bytes);
+    if (decoded == null) return null;
+    final isDummy = isYellowDummyStageRgba(
+      decoded.pixels,
+      decoded.width,
+      decoded.height,
+    );
+    if (rejectYellowDummyStage && isDummy) {
+      return const _SingleCpuDecodeResult(
+        pixels: null,
+        width: 960,
+        height: 450,
+        isYellowDummy: true,
+        rejectedAsDummy: true,
+        wasDownscaled: false,
+      );
+    }
+    premultiplyRgbaInPlace(decoded.pixels);
+    final scaled = downscalePremultipliedRgba(
+      decoded.pixels,
+      decoded.width,
+      decoded.height,
+      maxDimension,
+    );
+    return _SingleCpuDecodeResult(
+      pixels: scaled.pixels,
+      width: scaled.width,
+      height: scaled.height,
+      isYellowDummy: isDummy,
+      rejectedAsDummy: false,
+      wasDownscaled: scaled.wasDownscaled,
+    );
   }
 
   /// Uploads an RGBA8888 [DecodedRgbaImage] into a GPU [ui.Image].
@@ -1213,35 +1659,108 @@ class ArcadeDdsExtractor {
   }
 
   /// Extracts and decodes all embedded DDS textures inside an `.svo`/`.afb`
-  /// binary into GPU [ui.Image] entries.
+  /// binary into GPU [ui.Image] entries, offloading `scanEmbeddedDds` +
+  /// `decodeDds` + `premultiplyRgba` (and optional downscale to [maxDimension])
+  /// to the reusable persistent background decoding Isolate.
   static Future<List<EmbeddedDdsEntry>> extractEmbeddedImages(
     Uint8List containerBytes, {
     int? maxDimension,
   }) async {
-    final chunks = scanEmbeddedDds(containerBytes);
+    final res = await extractEmbeddedImagesDetailed(
+      containerBytes,
+      maxDimension: maxDimension,
+    );
+    return res.entries;
+  }
+
+  /// Extracts and decodes all embedded DDS textures inside an `.svo`/`.afb`
+  /// binary, also reporting whether any texture had to be downscaled to
+  /// [maxDimension].
+  static Future<ExtractedEmbeddedDdsResult> extractEmbeddedImagesDetailed(
+    Uint8List containerBytes, {
+    int? maxDimension,
+  }) async {
+    _EmbeddedCpuExtractResult? cpu;
+    if (useBackgroundIsolate && !kIsWeb) {
+      cpu = await _DdsDecodeWorker.instance.extractEmbeddedAll(
+        containerBytes,
+        maxDimension: maxDimension,
+      );
+    }
+    cpu ??= _extractEmbeddedAllInline(
+      containerBytes,
+      maxDimension: maxDimension,
+    );
+
+    if (cpu.items.isEmpty) {
+      return ExtractedEmbeddedDdsResult(
+        entries: const <EmbeddedDdsEntry>[],
+        anyDownscaled: cpu.anyDownscaled,
+      );
+    }
+
     final entries = <EmbeddedDdsEntry>[];
-    for (final chunk in chunks) {
-      if (maxDimension != null &&
-          (chunk.header.width > maxDimension ||
-              chunk.header.height > maxDimension)) {
-        continue;
-      }
-      final rgba = decodeDds(chunk.bytes);
-      if (rgba == null) continue;
-      final image = await rgbaToUiImage(rgba);
+    for (final item in cpu.items) {
+      final image = await rgbaToUiImage(
+        DecodedRgbaImage(
+          pixels: item.pixels,
+          width: item.width,
+          height: item.height,
+        ),
+        isPremultiplied: true,
+      );
       entries.add(
         EmbeddedDdsEntry(
-          index: chunk.index,
-          offset: chunk.offset,
-          name: chunk.name,
-          width: rgba.width,
-          height: rgba.height,
-          format: chunk.header.format,
+          index: item.index,
+          offset: item.offset,
+          name: item.name,
+          width: item.width,
+          height: item.height,
+          format: item.format,
           image: image,
         ),
       );
     }
-    return entries;
+    return ExtractedEmbeddedDdsResult(
+      entries: entries,
+      anyDownscaled: cpu.anyDownscaled,
+    );
+  }
+
+  static _EmbeddedCpuExtractResult _extractEmbeddedAllInline(
+    Uint8List containerBytes, {
+    int? maxDimension,
+  }) {
+    final chunks = scanEmbeddedDds(containerBytes);
+    final items = <_EmbeddedCpuChunkItem>[];
+    bool anyDownscaled = false;
+    for (final chunk in chunks) {
+      final rgba = decodeDds(chunk.bytes);
+      if (rgba == null) continue;
+      premultiplyRgbaInPlace(rgba.pixels);
+      final scaled = downscalePremultipliedRgba(
+        rgba.pixels,
+        rgba.width,
+        rgba.height,
+        maxDimension,
+      );
+      if (scaled.wasDownscaled) anyDownscaled = true;
+      items.add(
+        _EmbeddedCpuChunkItem(
+          index: chunk.index,
+          offset: chunk.offset,
+          name: chunk.name,
+          width: scaled.width,
+          height: scaled.height,
+          format: chunk.header.format,
+          pixels: scaled.pixels,
+        ),
+      );
+    }
+    return _EmbeddedCpuExtractResult(
+      items: items,
+      anyDownscaled: anyDownscaled,
+    );
   }
 
   /// Extracts and decodes a single embedded DDS texture by [index] or
@@ -1251,7 +1770,41 @@ class ArcadeDdsExtractor {
     Uint8List containerBytes, {
     int index = 0,
     String? nameContains,
+    int? maxDimension,
   }) async {
+    _SingleCpuDecodeResult? cpu;
+    if (useBackgroundIsolate && !kIsWeb) {
+      cpu = await _DdsDecodeWorker.instance.extractEmbeddedSingle(
+        containerBytes,
+        index: index,
+        nameContains: nameContains,
+        maxDimension: maxDimension,
+      );
+      if (cpu != null && cpu.decodeFailed) return null;
+    }
+    cpu ??= _extractEmbeddedSingleInline(
+      containerBytes,
+      index: index,
+      nameContains: nameContains,
+      maxDimension: maxDimension,
+    );
+    if (cpu == null || cpu.pixels == null) return null;
+    return rgbaToUiImage(
+      DecodedRgbaImage(
+        pixels: cpu.pixels!,
+        width: cpu.width,
+        height: cpu.height,
+      ),
+      isPremultiplied: true,
+    );
+  }
+
+  static _SingleCpuDecodeResult? _extractEmbeddedSingleInline(
+    Uint8List containerBytes, {
+    int index = 0,
+    String? nameContains,
+    int? maxDimension,
+  }) {
     final chunks = scanEmbeddedDds(containerBytes);
     if (chunks.isEmpty) return null;
 
@@ -1270,7 +1823,21 @@ class ArcadeDdsExtractor {
 
     final rgba = decodeDds(selected.bytes);
     if (rgba == null) return null;
-    return rgbaToUiImage(rgba);
+    premultiplyRgbaInPlace(rgba.pixels);
+    final scaled = downscalePremultipliedRgba(
+      rgba.pixels,
+      rgba.width,
+      rgba.height,
+      maxDimension,
+    );
+    return _SingleCpuDecodeResult(
+      pixels: scaled.pixels,
+      width: scaled.width,
+      height: scaled.height,
+      isYellowDummy: false,
+      rejectedAsDummy: false,
+      wasDownscaled: scaled.wasDownscaled,
+    );
   }
 
   /// Parses Sega Surfride `.srd` (VTBF `vtc0`) texture and `CROP` chunks into
@@ -1726,4 +2293,537 @@ class _Bc7Decoder {
       outRgba[dst + 3] = a;
     }
   }
+}
+
+// -----------------------------------------------------------------------------
+// Reusable Persistent Background Isolate Worker for DDS Decode & Premultiply
+// -----------------------------------------------------------------------------
+
+class _SingleCpuDecodeResult {
+  const _SingleCpuDecodeResult({
+    required this.pixels,
+    required this.width,
+    required this.height,
+    required this.isYellowDummy,
+    required this.rejectedAsDummy,
+    required this.wasDownscaled,
+    this.decodeFailed = false,
+  });
+
+  static const _SingleCpuDecodeResult failed = _SingleCpuDecodeResult(
+    pixels: null,
+    width: 0,
+    height: 0,
+    isYellowDummy: false,
+    rejectedAsDummy: false,
+    wasDownscaled: false,
+    decodeFailed: true,
+  );
+
+  final Uint8List? pixels;
+  final int width;
+  final int height;
+  final bool isYellowDummy;
+  final bool rejectedAsDummy;
+  final bool wasDownscaled;
+  final bool decodeFailed;
+}
+
+class _EmbeddedCpuChunkItem {
+  const _EmbeddedCpuChunkItem({
+    required this.index,
+    required this.offset,
+    required this.name,
+    required this.width,
+    required this.height,
+    required this.format,
+    required this.pixels,
+  });
+
+  final int index;
+  final int offset;
+  final String name;
+  final int width;
+  final int height;
+  final ArcadeDdsPixelFormat format;
+  final Uint8List pixels;
+}
+
+class _EmbeddedCpuExtractResult {
+  const _EmbeddedCpuExtractResult({
+    required this.items,
+    required this.anyDownscaled,
+  });
+
+  final List<_EmbeddedCpuChunkItem> items;
+  final bool anyDownscaled;
+}
+
+const int _kOpDecodeSingle = 1;
+const int _kOpExtractEmbeddedAll = 2;
+const int _kOpExtractEmbeddedSingle = 3;
+const int _kOpPremultiplyRgba = 4;
+const int _kOpShutdown = -1;
+const Object _kWorkerExitedRetry = Object();
+
+/// Reusable persistent background decoding [Isolate] that executes pure-CPU
+/// DDS scanning, BC1/BC2/BC3/BC7/uncompressed decompression, alpha
+/// premultiplication, CPU 4-corner DUMMY stage checks, and optional downscaling
+/// off the Flutter UI thread.
+///
+/// SAFETY BOUNDARY: Only raw byte buffers wrapped in [TransferableTypedData]
+/// and primitive arguments ever cross the Isolate boundary — `RandomAccessFile`
+/// and `ChupackZipReader` stay strictly on the main Isolate.
+class _DdsDecodeWorker {
+  _DdsDecodeWorker._();
+
+  static final _DdsDecodeWorker instance = _DdsDecodeWorker._();
+
+  RawReceivePort? _receivePort;
+  RawReceivePort? _exitPort;
+  SendPort? _workerSendPort;
+  Isolate? _isolate;
+  Future<SendPort?>? _starting;
+  Completer<SendPort?>? _handshakeCompleter;
+  int _nextId = 1;
+  bool _spawnFailed = false;
+  final Map<int, Completer<Object?>> _pending = <int, Completer<Object?>>{};
+
+  @visibleForTesting
+  bool get isRunning => _workerSendPort != null;
+
+  void _syncKeepAlive() {
+    final active = _pending.isNotEmpty || _starting != null;
+    _receivePort?.keepIsolateAlive = active;
+  }
+
+  Future<SendPort?> _ensureStarted() {
+    if (kIsWeb || _spawnFailed || !ArcadeDdsExtractor.useBackgroundIsolate) {
+      return Future<SendPort?>.value(null);
+    }
+    final existing = _workerSendPort;
+    if (existing != null) return Future<SendPort?>.value(existing);
+    final inFlight = _starting;
+    if (inFlight != null) return inFlight;
+
+    final startFuture = _spawnWorker();
+    _starting = startFuture;
+    _syncKeepAlive();
+    startFuture.whenComplete(() {
+      if (identical(_starting, startFuture)) {
+        _starting = null;
+      }
+      _syncKeepAlive();
+    });
+    return startFuture;
+  }
+
+  Future<SendPort?> _spawnWorker() async {
+    return Zone.root.run(() async {
+      final receivePort = RawReceivePort();
+      final exitPort = RawReceivePort();
+      final handshake = Completer<SendPort?>();
+      _receivePort = receivePort;
+      _exitPort = exitPort;
+      _handshakeCompleter = handshake;
+      receivePort.keepIsolateAlive = true;
+      exitPort.keepIsolateAlive = false;
+
+      receivePort.handler = (Object? message) {
+        if (message is! List<Object?> || message.isEmpty) return;
+        final id = message[0] as int;
+        if (id == 0) {
+          final sp = message.length > 1 ? message[1] as SendPort? : null;
+          _workerSendPort = sp;
+          if (!handshake.isCompleted) {
+            handshake.complete(sp);
+          }
+          _syncKeepAlive();
+          return;
+        }
+        if (id == _kOpShutdown) {
+          _handleWorkerExit(fromIdleNotice: true);
+          return;
+        }
+        final completer = _pending.remove(id);
+        _syncKeepAlive();
+        if (completer != null && !completer.isCompleted) {
+          completer.complete(message);
+        }
+      };
+
+      exitPort.handler = (Object? _) {
+        _handleWorkerExit(fromIdleNotice: false);
+      };
+
+      try {
+        _isolate = await Isolate.spawn<SendPort>(
+          _ddsDecodeWorkerEntry,
+          receivePort.sendPort,
+          onExit: exitPort.sendPort,
+          debugName: 'chuni_dds_decode_worker',
+        );
+        return await handshake.future;
+      } catch (_) {
+        _spawnFailed = true;
+        _handleWorkerExit(fromIdleNotice: false);
+        return null;
+      }
+    });
+  }
+
+  void _handleWorkerExit({required bool fromIdleNotice}) {
+    final handshake = _handshakeCompleter;
+    if (handshake != null && !handshake.isCompleted) {
+      handshake.complete(null);
+    }
+    _handshakeCompleter = null;
+    _workerSendPort = null;
+    _isolate = null;
+
+    if (_pending.isNotEmpty) {
+      final stale = Map<int, Completer<Object?>>.of(_pending);
+      _pending.clear();
+      for (final c in stale.values) {
+        if (!c.isCompleted) {
+          c.complete(_kWorkerExitedRetry);
+        }
+      }
+    }
+
+    if (!fromIdleNotice || _pending.isEmpty) {
+      _receivePort?.close();
+      _receivePort = null;
+      _exitPort?.close();
+      _exitPort = null;
+    }
+  }
+
+  Future<void> shutdown() async {
+    final sp = _workerSendPort;
+    final iso = _isolate;
+    _workerSendPort = null;
+    _isolate = null;
+    if (sp != null) {
+      try {
+        sp.send(const <Object?>[_kOpShutdown, _kOpShutdown]);
+      } catch (_) {}
+    }
+    if (iso != null) {
+      try {
+        iso.kill(priority: Isolate.immediate);
+      } catch (_) {}
+    }
+    _handleWorkerExit(fromIdleNotice: false);
+  }
+
+  Future<List<Object?>?> _sendRequest(
+    List<Object?> Function(int id) buildPayload, {
+    bool allowRetry = true,
+  }) async {
+    final sp = await _ensureStarted();
+    if (sp == null) return null;
+
+    final id = _nextId++;
+    final completer = Completer<Object?>();
+    _pending[id] = completer;
+    _syncKeepAlive();
+
+    try {
+      sp.send(buildPayload(id));
+    } catch (_) {
+      _pending.remove(id);
+      _syncKeepAlive();
+      return null;
+    }
+
+    final response = await completer.future;
+    if (identical(response, _kWorkerExitedRetry)) {
+      if (allowRetry) {
+        return _sendRequest(buildPayload, allowRetry: false);
+      }
+      return null;
+    }
+    return response is List<Object?> ? response : null;
+  }
+
+  Future<_SingleCpuDecodeResult?> decodeSingle(
+    Uint8List bytes, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
+    final resp = await _sendRequest((id) {
+      final ttd = TransferableTypedData.fromList(<Uint8List>[bytes]);
+      return <Object?>[
+        id,
+        _kOpDecodeSingle,
+        ttd,
+        maxDimension,
+        rejectYellowDummyStage,
+      ];
+    });
+    if (resp == null || resp.length < 2) return null;
+    if (resp[1] != true) return _SingleCpuDecodeResult.failed;
+    final width = resp[2] as int;
+    final height = resp[3] as int;
+    final isDummy = resp[4] as bool;
+    final rejectedAsDummy = resp[5] as bool;
+    final wasDownscaled = resp[6] as bool;
+    final ttd = resp[7] as TransferableTypedData?;
+    return _SingleCpuDecodeResult(
+      pixels: ttd?.materialize().asUint8List(),
+      width: width,
+      height: height,
+      isYellowDummy: isDummy,
+      rejectedAsDummy: rejectedAsDummy,
+      wasDownscaled: wasDownscaled,
+    );
+  }
+
+  Future<_EmbeddedCpuExtractResult?> extractEmbeddedAll(
+    Uint8List containerBytes, {
+    int? maxDimension,
+  }) async {
+    final resp = await _sendRequest((id) {
+      final ttd = TransferableTypedData.fromList(<Uint8List>[containerBytes]);
+      return <Object?>[id, _kOpExtractEmbeddedAll, ttd, maxDimension];
+    });
+    if (resp == null || resp.length < 4 || resp[1] != true) return null;
+    final anyDownscaled = resp[2] as bool;
+    final rawItems = resp[3] as List<Object?>;
+    final items = <_EmbeddedCpuChunkItem>[];
+    for (final raw in rawItems) {
+      if (raw is! List<Object?> || raw.length < 7) continue;
+      final ttd = raw[6] as TransferableTypedData;
+      items.add(
+        _EmbeddedCpuChunkItem(
+          index: raw[0] as int,
+          offset: raw[1] as int,
+          name: raw[2] as String,
+          width: raw[3] as int,
+          height: raw[4] as int,
+          format: ArcadeDdsPixelFormat.values[raw[5] as int],
+          pixels: ttd.materialize().asUint8List(),
+        ),
+      );
+    }
+    return _EmbeddedCpuExtractResult(
+      items: items,
+      anyDownscaled: anyDownscaled,
+    );
+  }
+
+  Future<_SingleCpuDecodeResult?> extractEmbeddedSingle(
+    Uint8List containerBytes, {
+    required int index,
+    String? nameContains,
+    int? maxDimension,
+  }) async {
+    final resp = await _sendRequest((id) {
+      final ttd = TransferableTypedData.fromList(<Uint8List>[containerBytes]);
+      return <Object?>[
+        id,
+        _kOpExtractEmbeddedSingle,
+        ttd,
+        index,
+        nameContains,
+        maxDimension,
+      ];
+    });
+    if (resp == null || resp.length < 2) return null;
+    if (resp[1] != true || resp.length < 6) {
+      return _SingleCpuDecodeResult.failed;
+    }
+    final width = resp[2] as int;
+    final height = resp[3] as int;
+    final wasDownscaled = resp[4] as bool;
+    final ttd = resp[5] as TransferableTypedData;
+    return _SingleCpuDecodeResult(
+      pixels: ttd.materialize().asUint8List(),
+      width: width,
+      height: height,
+      isYellowDummy: false,
+      rejectedAsDummy: false,
+      wasDownscaled: wasDownscaled,
+    );
+  }
+
+  Future<_SingleCpuDecodeResult?> premultiplyRgba(
+    Uint8List straightRgba,
+    int width,
+    int height, {
+    int? maxDimension,
+  }) async {
+    final resp = await _sendRequest((id) {
+      final ttd = TransferableTypedData.fromList(<Uint8List>[straightRgba]);
+      return <Object?>[
+        id,
+        _kOpPremultiplyRgba,
+        ttd,
+        width,
+        height,
+        maxDimension,
+      ];
+    });
+    if (resp == null || resp.length < 2) return null;
+    if (resp[1] != true || resp.length < 6) {
+      return _SingleCpuDecodeResult.failed;
+    }
+    final outW = resp[2] as int;
+    final outH = resp[3] as int;
+    final wasDownscaled = resp[4] as bool;
+    final ttd = resp[5] as TransferableTypedData;
+    return _SingleCpuDecodeResult(
+      pixels: ttd.materialize().asUint8List(),
+      width: outW,
+      height: outH,
+      isYellowDummy: false,
+      rejectedAsDummy: false,
+      wasDownscaled: wasDownscaled,
+    );
+  }
+}
+
+void _ddsDecodeWorkerEntry(SendPort mainPort) {
+  final receivePort = ReceivePort();
+  mainPort.send(<Object?>[0, receivePort.sendPort]);
+
+  const idleDuration = Duration(seconds: 15);
+  Timer? idleTimer;
+
+  void resetIdleTimer() {
+    idleTimer?.cancel();
+    idleTimer = Timer(idleDuration, () {
+      idleTimer = null;
+      try {
+        mainPort.send(const <Object?>[_kOpShutdown]);
+      } catch (_) {}
+      receivePort.close();
+    });
+  }
+
+  resetIdleTimer();
+
+  receivePort.listen((Object? message) {
+    if (message is! List<Object?> || message.length < 2) return;
+    final id = message[0] as int;
+    final op = message[1] as int;
+    if (op == _kOpShutdown) {
+      idleTimer?.cancel();
+      receivePort.close();
+      return;
+    }
+
+    resetIdleTimer();
+
+    try {
+      switch (op) {
+        case _kOpDecodeSingle:
+          final ttd = message[2] as TransferableTypedData;
+          final maxDim = message[3] as int?;
+          final rejectDummy = message[4] as bool;
+          final bytes = ttd.materialize().asUint8List();
+          final res = ArcadeDdsExtractor._decodeSingleInline(
+            bytes,
+            maxDimension: maxDim,
+            rejectYellowDummyStage: rejectDummy,
+          );
+          if (res == null) {
+            mainPort.send(<Object?>[id, false]);
+          } else {
+            mainPort.send(<Object?>[
+              id,
+              true,
+              res.width,
+              res.height,
+              res.isYellowDummy,
+              res.rejectedAsDummy,
+              res.wasDownscaled,
+              res.pixels != null
+                  ? TransferableTypedData.fromList(<Uint8List>[res.pixels!])
+                  : null,
+            ]);
+          }
+          break;
+
+        case _kOpExtractEmbeddedAll:
+          final ttd = message[2] as TransferableTypedData;
+          final maxDim = message[3] as int?;
+          final bytes = ttd.materialize().asUint8List();
+          final res = ArcadeDdsExtractor._extractEmbeddedAllInline(
+            bytes,
+            maxDimension: maxDim,
+          );
+          final packed = <Object?>[
+            for (final item in res.items)
+              <Object?>[
+                item.index,
+                item.offset,
+                item.name,
+                item.width,
+                item.height,
+                item.format.index,
+                TransferableTypedData.fromList(<Uint8List>[item.pixels]),
+              ],
+          ];
+          mainPort.send(<Object?>[id, true, res.anyDownscaled, packed]);
+          break;
+
+        case _kOpExtractEmbeddedSingle:
+          final ttd = message[2] as TransferableTypedData;
+          final index = message[3] as int;
+          final nameContains = message[4] as String?;
+          final maxDim = message[5] as int?;
+          final bytes = ttd.materialize().asUint8List();
+          final res = ArcadeDdsExtractor._extractEmbeddedSingleInline(
+            bytes,
+            index: index,
+            nameContains: nameContains,
+            maxDimension: maxDim,
+          );
+          if (res == null || res.pixels == null) {
+            mainPort.send(<Object?>[id, false]);
+          } else {
+            mainPort.send(<Object?>[
+              id,
+              true,
+              res.width,
+              res.height,
+              res.wasDownscaled,
+              TransferableTypedData.fromList(<Uint8List>[res.pixels!]),
+            ]);
+          }
+          break;
+
+        case _kOpPremultiplyRgba:
+          final ttd = message[2] as TransferableTypedData;
+          final width = message[3] as int;
+          final height = message[4] as int;
+          final maxDim = message[5] as int?;
+          final pixels = ttd.materialize().asUint8List();
+          ArcadeDdsExtractor.premultiplyRgbaInPlace(pixels);
+          final scaled = ArcadeDdsExtractor.downscalePremultipliedRgba(
+            pixels,
+            width,
+            height,
+            maxDim,
+          );
+          mainPort.send(<Object?>[
+            id,
+            true,
+            scaled.width,
+            scaled.height,
+            scaled.wasDownscaled,
+            TransferableTypedData.fromList(<Uint8List>[scaled.pixels]),
+          ]);
+          break;
+
+        default:
+          mainPort.send(<Object?>[id, false]);
+          break;
+      }
+    } catch (_) {
+      mainPort.send(<Object?>[id, false]);
+    }
+  });
 }

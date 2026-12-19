@@ -56,7 +56,11 @@ class ArcadeShutterSnapshot {
   /// Horizontal/diagonal specular sheen sweep across the center emblem (`0..1`).
   final double sheenProgress;
 
-  bool get isVisible => phase != ArcadeShutterPhase.idle && doorClosure > 0.001;
+  bool get isVisible =>
+      phase != ArcadeShutterPhase.idle &&
+      doorClosure > 0.001 &&
+      timelineProgress > 0.0 &&
+      timelineProgress < 1.0;
   bool get isLocked => phase == ArcadeShutterPhase.holding;
 
   /// Deterministic snapshot evaluator for `pinnedProgress` (`0.0 .. 1.0`).
@@ -351,7 +355,13 @@ class _ArcadeShutterTransitionState extends State<ArcadeShutterTransition>
       if (atlas.getCached(key) != null) return;
       atlas.loadTexture(key).then((img) {
         if (!mounted || token != _loadToken || img == null) return;
-        setState(() => assign(img));
+        assign(img);
+        final activeSnap = widget.pinnedProgress != null
+            ? ArcadeShutterSnapshot.fromPinnedProgress(widget.pinnedProgress!)
+            : (_boundController?.snapshot ?? ArcadeShutterSnapshot.idle);
+        if (activeSnap.isVisible) {
+          setState(() {});
+        }
       });
     }
 
@@ -499,6 +509,37 @@ class _ArcadeShutterTransitionState extends State<ArcadeShutterTransition>
     }
   }
 
+  Widget _buildShutterOverlay(ArcadeShutterSnapshot snap, String? subtitle) {
+    // iOS-R8: Short-circuit directly to SizedBox.shrink() whenever the shutter
+    // is hidden / idle / progress <= 0.0 so the CustomPaint subtree and its 3
+    // MaskFilter.blur offscreen passes never mount or paint during gameplay.
+    if (!snap.isVisible ||
+        snap.timelineProgress <= 0.0 ||
+        snap.timelineProgress >= 1.0 ||
+        snap.doorClosure <= 0.001) {
+      return const SizedBox.shrink();
+    }
+    return Positioned.fill(
+      child: AbsorbPointer(
+        absorbing: true,
+        child: RepaintBoundary(
+          key: const Key('arcade_shutter_overlay'),
+          child: CustomPaint(
+            painter: _ArcadeMechanicalShutterPainter(
+              snapshot: snap,
+              subtitle: subtitle,
+              mateSkyImg: _mateSkyImg,
+              shutterRibImg: _shutterRibImg,
+              loopTextImg: _loopTextImg,
+              transitionEmblemImg: _transitionEmblemImg,
+            ),
+            child: const SizedBox.expand(),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final ArcadeShutterSnapshot snap = widget.pinnedProgress != null
@@ -513,26 +554,7 @@ class _ArcadeShutterTransitionState extends State<ArcadeShutterTransition>
       fit: StackFit.expand,
       children: <Widget>[
         widget.child,
-        if (snap.isVisible)
-          Positioned.fill(
-            child: AbsorbPointer(
-              absorbing: true,
-              child: RepaintBoundary(
-                key: const Key('arcade_shutter_overlay'),
-                child: CustomPaint(
-                  painter: _ArcadeMechanicalShutterPainter(
-                    snapshot: snap,
-                    subtitle: subtitle,
-                    mateSkyImg: _mateSkyImg,
-                    shutterRibImg: _shutterRibImg,
-                    loopTextImg: _loopTextImg,
-                    transitionEmblemImg: _transitionEmblemImg,
-                  ),
-                  child: const SizedBox.expand(),
-                ),
-              ),
-            ),
-          ),
+        _buildShutterOverlay(snap, subtitle),
       ],
     );
   }
@@ -557,7 +579,13 @@ class _ArcadeMechanicalShutterPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (size.isEmpty || !snapshot.isVisible) return;
+    if (size.isEmpty ||
+        !snapshot.isVisible ||
+        snapshot.timelineProgress <= 0.0 ||
+        snapshot.timelineProgress >= 1.0 ||
+        snapshot.doorClosure <= 0.001) {
+      return;
+    }
 
     final sx = size.width / 1920.0;
     final sy = size.height / 1080.0;

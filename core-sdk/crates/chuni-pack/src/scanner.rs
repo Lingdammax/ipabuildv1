@@ -291,6 +291,31 @@ fn classify_zip_entry_path(safe: &str) -> (u8, String, String) {
         let tier = if lid == "A000" { 0 } else { 1 };
         return (tier, lid, parts[1..].join("/"));
     }
+    // Support single wrapper folder around `bin/option/Axxx`, `data/Axxx`, `option/Axxx`, or `Axxx`
+    if parts.len() >= 5
+        && parts[1].eq_ignore_ascii_case("bin")
+        && parts[2].eq_ignore_ascii_case("option")
+        && is_layer_dir_name(parts[3])
+    {
+        return (1, normalize_layer_id(parts[3]), parts[4..].join("/"));
+    }
+    if parts.len() >= 4
+        && parts[1].eq_ignore_ascii_case("data")
+        && is_layer_dir_name(parts[2])
+    {
+        return (0, normalize_layer_id(parts[2]), parts[3..].join("/"));
+    }
+    if parts.len() >= 4
+        && parts[1].eq_ignore_ascii_case("option")
+        && is_layer_dir_name(parts[2])
+    {
+        return (1, normalize_layer_id(parts[2]), parts[3..].join("/"));
+    }
+    if parts.len() >= 3 && is_layer_dir_name(parts[1]) {
+        let lid = normalize_layer_id(parts[1]);
+        let tier = if lid == "A000" { 0 } else { 1 };
+        return (tier, lid, parts[2..].join("/"));
+    }
     // Flat .chupack archive (canonical paths directly at zip root)
     (0, "pack".to_string(), safe.to_string())
 }

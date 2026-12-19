@@ -1,11 +1,17 @@
 core-sdk/target/
+core-sdk/target-*/
 mobile-app/build/
 mobile-app/.dart_tool/
 mobile-app/android/.gradle/
+mobile-app/android/local.properties
+mobile-app/android/app/src/main/jniLibs/
+mobile-app/windows/native/
 mobile-app/ios/Pods/
 mobile-app/ios/Flutter/ephemeral/
 mobile-app/ios/Flutter/Generated.xcconfig
 mobile-app/ios/Flutter/flutter_export_environment.sh
+extracted_ui_kit/
+extracted_audio_kit/
 *.chupack
 *.dds
 *.c2s
@@ -17,6 +23,9 @@ mobile-app/ios/Flutter/flutter_export_environment.sh
 *.apk
 *.ipa
 *.jks
+*.keystore
+*.p12
+*.mobileprovision
 key.properties
 *.dll
 *.so

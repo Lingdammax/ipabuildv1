@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -8,10 +9,13 @@ import 'package:flutter/widgets.dart';
 import '../arcade_assets/arcade_assets.dart';
 import '../audio/audio.dart';
 import '../core_types/core_types.dart';
+import '../gameplay/gameplay_perf_telemetry.dart';
 import '../gameplay/renderer/renderer.dart';
 import '../input/input.dart';
 import '../ui/flow/flow.dart';
+import 'android_display_perf_bridge.dart';
 import 'chuni_app_controller.dart';
+import 'ios_display_perf_bridge.dart';
 
 /// Callback fired when a gameplay session completes and produces a [PlayResult].
 typedef GameplayFinishedCallback = void Function(
@@ -128,7 +132,17 @@ class _GameplayScreenState extends State<GameplayScreen>
   // (`visualMs`) so single-frame `session.step()` outputs keep judge popups,
   // starbursts, KeyBeam impulses, and slider LEDs alive for their full window.
   final List<JudgeEvent> _recentPopupEvents = <JudgeEvent>[];
+  late final UnmodifiableListView<JudgeEvent> _recentPopupEventsView =
+      UnmodifiableListView<JudgeEvent>(_recentPopupEvents);
+  final List<JudgeEvent> _frameStepEventsScratch = <JudgeEvent>[];
   AutoAirSynthesizer? _autoAirSynth;
+
+  // OPT-3: 120Hz VSync repaint notifier + event-driven HUD stats notifier +
+  // quantized 10Hz practice clock notifier (eliminates 120Hz top-level setState).
+  late final GameplayFrameNotifier _frameNotifier;
+  late final ValueNotifier<HudStatsData> _hudStatsNotifier;
+  late final ValueNotifier<int> _practiceTimeTenthsNotifier;
+  bool _scenePerfActive = false;
 
   int? _previousBestScore;
   double? _previousBestRating;
@@ -155,6 +169,9 @@ class _GameplayScreenState extends State<GameplayScreen>
     _previousBestScore = prevRecord?.bestScore;
     _previousBestRating = prevRecord?.rating;
 
+    _frameNotifier = GameplayFrameNotifier();
+    _hudStatsNotifier = ValueNotifier<HudStatsData>(HudStatsData.empty);
+    _practiceTimeTenthsNotifier = ValueNotifier<int>(0);
     _stageAtlas = NoteTextureAtlas();
     _ticker = createTicker(_onTick);
     _bootSession();
@@ -162,9 +179,19 @@ class _GameplayScreenState extends State<GameplayScreen>
 
   bool _isStaleBoot(int gen) => !mounted || _disposed || gen != _bootGeneration;
 
+  void _setGameplayPerfMode(bool active) {
+    if (_scenePerfActive == active) return;
+    _scenePerfActive = active;
+    widget.controller.inputCoordinator.slider.suppressHighRateNotifications =
+        active;
+    unawaited(IosDisplayPerfBridge.setGameplayActive(active));
+    unawaited(AndroidDisplayPerfBridge.setGameplayActive(active));
+  }
+
   Future<void> _bootSession() async {
     final gen = ++_bootGeneration;
     _ticker?.stop();
+    _setGameplayPerfMode(false);
     setState(() {
       _loading = true;
       _loadError = null;
@@ -193,33 +220,40 @@ class _GameplayScreenState extends State<GameplayScreen>
       }
       _answerSoundTimesMs = _buildAnswerSoundTimeline(chart);
 
-      // Warm authentic arcade stage/note/FX/bitmap-font textures.
-      // Skip disk SVO decode only in headless unit tests (forceCanvasFallback
-      // + autoDetectMateFiles == false); in real showcase captures, await full
-      // authentic texture decode so frame 1 is 100% arcade-accurate!
-      final isAndroidMobile =
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      // Warm authentic arcade stage/note/FX/bitmap-font textures BEFORE playBgm()
+      // and Ticker startup (OPT-2 / iOS-R2 / AND-3):
+      // 1. 0ms synchronous cache-hit bind from global ArcadeTextureAtlas.
+      // 2. Await any uncached core textures so ZERO mid-song DDS decode or
+      //    notifyListeners() bursts occur during active gameplay.
+      final isMobile = !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS);
+      final includeHighResFlipbooks =
+          !widget.forceCanvasFallback && !isMobile;
       final shouldLoadAuthenticAtlas =
           !widget.forceCanvasFallback || widget.controller.autoDetectMateFiles;
       if (shouldLoadAuthenticAtlas) {
-        final atlasFuture = _stageAtlas!.loadAuthenticArcadeAssets(
-          arcadeAtlas: widget.arcadeAtlas,
-          bridge: widget.controller.bridge,
+        final allCached = _stageAtlas!.tryBindCachedAssetsSynchronously(
+          widget.arcadeAtlas,
           stageBackgroundPath: widget.stageBackgroundPath,
           stageNotesFieldAfbPath: widget.stageNotesFieldAfbPath,
           stageBaseAfbPath: widget.stageBaseAfbPath,
           stageLineColor: widget.stageLineColor,
           framePath: widget.framePath,
-          // On Android, use crisp v10 reaction/bomb FX sheets instead of huge
-          // 4K v20 flipbooks to protect mobile GPU/RAM budgets on song entry.
-          includeHighResReactionFlipbooks:
-              !widget.forceCanvasFallback && !isAndroidMobile,
+          includeHighResReactionFlipbooks: includeHighResFlipbooks,
         );
-        if (widget.showcaseMidSongMode) {
-          await atlasFuture;
+        if (!allCached) {
+          await _stageAtlas!.loadAuthenticArcadeAssets(
+            arcadeAtlas: widget.arcadeAtlas,
+            bridge: widget.controller.bridge,
+            stageBackgroundPath: widget.stageBackgroundPath,
+            stageNotesFieldAfbPath: widget.stageNotesFieldAfbPath,
+            stageBaseAfbPath: widget.stageBaseAfbPath,
+            stageLineColor: widget.stageLineColor,
+            framePath: widget.framePath,
+            includeHighResReactionFlipbooks: includeHighResFlipbooks,
+          );
           if (_isStaleBoot(gen)) return;
-        } else {
-          unawaited(atlasFuture);
         }
       }
 
@@ -239,13 +273,23 @@ class _GameplayScreenState extends State<GameplayScreen>
       await _createFreshJudgeSession(chart);
       if (_isStaleBoot(gen)) return;
 
+      // 1-frame offscreen Vulkan/Metal PSO warmup before starting BGM (AND-5b).
+      if (!widget.forceCanvasFallback) {
+        try {
+          Highway3DPainter.runOffscreenPipelineWarmup(_stageAtlas);
+        } catch (_) {
+          // Graceful no-op on headless/software rasterizers.
+        }
+      }
+
       final startMs = widget.initialStartMs ??
           (_abLoopActive && _abPointA != null ? _abPointA! : 0.0);
       final timingAMs = _liveSettings.effectivePlayTimingOffsetMs;
 
-      widget.controller.audioEngine.applySettings(_liveSettings);
-      widget.controller.audioEngine.audioOffsetMs = timingAMs;
-      await widget.controller.audioEngine.playBgm(
+      final audioEngine = widget.controller.audioEngine;
+      audioEngine.applySettings(_liveSettings);
+      audioEngine.audioOffsetMs = timingAMs;
+      await audioEngine.playBgm(
         startMs: startMs,
         playbackRate: _liveSettings.playbackRate,
       );
@@ -253,16 +297,46 @@ class _GameplayScreenState extends State<GameplayScreen>
 
       final initialVisualMs = startMs - timingAMs;
       _resetAnswerSoundCursor(initialVisualMs);
+      _currentTimeMs = initialVisualMs;
+      _lastHoldTickMs = initialVisualMs;
+      _autoHighlightLaneMask16 = 0;
+      _autoAirMask6 = 0;
+      _autoAirMotion = 0;
+
+      _frameNotifier.updateFrame(
+        currentTimeMs: initialVisualMs,
+        wallTimeSec: _wallTimeSec,
+        snapshot: _snapshot,
+        inputState: _inputFrame,
+        autoHighlightLaneMask16: 0,
+        autoAirMask6: 0,
+        autoAirMotion: 0,
+      );
+      _hudStatsNotifier.value = HudStatsData.fromSnapshot(_snapshot);
+      _practiceTimeTenthsNotifier.value =
+          math.max(0, initialVisualMs.floor()) ~/ 100;
+
+      GameplayPerfTelemetry.instance.beginSong(
+        songTitle: widget.song.translatedTitle ?? widget.song.title,
+        musicId: widget.song.musicId,
+        diffIdx: widget.diffIdx,
+        initialHardSyncCount: audioEngine.clockPll.hardSyncCount,
+        audioRouteHint: GameplayPerfTelemetry.inferAudioRouteHint(
+          hardwareAudioAvailable: audioEngine.isHardwareAudioAvailable,
+          isUsingIosNativeSfx: audioEngine.isUsingIosNativeSfx,
+          audioOffsetMs: audioEngine.audioOffsetMs,
+        ),
+      );
 
       setState(() {
         _chart = chart;
-        _currentTimeMs = initialVisualMs;
-        _lastHoldTickMs = initialVisualMs;
         _loading = false;
       });
+      _setGameplayPerfMode(true);
       _ticker?.start();
     } catch (e) {
       if (_isStaleBoot(gen)) return;
+      _setGameplayPerfMode(false);
       setState(() {
         _loadError = '谱面加载失败：$e';
         _loading = false;
@@ -413,18 +487,31 @@ class _GameplayScreenState extends State<GameplayScreen>
       isAllJusticeCritical: false,
     );
 
+    final showcaseInputFrame = InputFrameState(
+      sliderMask32: sliderMask32,
+      airMask6: 0x1C,
+      airMotion: 1,
+      cellIntensities: cellIntensities,
+      activePointerCount: 2,
+    );
+    _frameNotifier.updateFrame(
+      currentTimeMs: targetMs,
+      wallTimeSec: 18.4,
+      snapshot: showcaseSnap,
+      inputState: showcaseInputFrame,
+      autoHighlightLaneMask16: autoMask16,
+      autoAirMask6: 0x1C,
+      autoAirMotion: 1,
+    );
+    _hudStatsNotifier.value = HudStatsData.fromSnapshot(showcaseSnap);
+    _practiceTimeTenthsNotifier.value = math.max(0, targetMs.floor()) ~/ 100;
+
     setState(() {
       _chart = chart;
       _currentTimeMs = targetMs;
       _wallTimeSec = 18.4;
       _snapshot = showcaseSnap;
-      _inputFrame = InputFrameState(
-        sliderMask32: sliderMask32,
-        airMask6: 0x1C,
-        airMotion: 1,
-        cellIntensities: cellIntensities,
-        activePointerCount: 2,
-      );
+      _inputFrame = showcaseInputFrame;
       _autoHighlightLaneMask16 = autoMask16;
       _autoAirMask6 = 0x1C;
       _autoAirMotion = 1;
@@ -665,6 +752,7 @@ class _GameplayScreenState extends State<GameplayScreen>
       },
     );
     _snapshot = SessionSnapshot.empty;
+    _hudStatsNotifier.value = HudStatsData.empty;
   }
 
   static (double, double) _sampleSlideLaneWidthAt(
@@ -708,8 +796,18 @@ class _GameplayScreenState extends State<GameplayScreen>
     // Timing B (`judgeTimingOffsetMs`) is applied exclusively inside the judge session.
     final timingAMs = _liveSettings.effectivePlayTimingOffsetMs;
     final timingBMs = _liveSettings.effectiveJudgeTimingOffsetMs;
-    final rawBgmMs = widget.controller.audioEngine.getRawBgmClockMs();
+    final audioEngine = widget.controller.audioEngine;
+    final rawBgmMs = audioEngine.getRawBgmClockMs();
     final visualMs = rawBgmMs - timingAMs;
+
+    // Read-only zero-allocation frame & PLL stutter telemetry (OPT-8 / AND-7).
+    final pll = audioEngine.clockPll;
+    GameplayPerfTelemetry.instance.recordFrame(
+      elapsedMs: elapsed.inMicroseconds * 0.001,
+      songTimeMs: visualMs,
+      currentHardSyncCount: pll.hardSyncCount,
+      isAudioStalled: pll.isAudioStalled,
+    );
 
     // Handle A-B loop wraparound in practice mode
     if (_abLoopActive &&
@@ -761,7 +859,7 @@ class _GameplayScreenState extends State<GameplayScreen>
     // Auto-Air per substep while keeping ground `sliderMask32` 100% manual.
     final autoAirActive = _liveSettings.autoAir && !_liveSettings.autoPlay;
     SessionSnapshot latestSnap = _snapshot;
-    final frameStepEvents = <JudgeEvent>[];
+    final frameStepEvents = _frameStepEventsScratch..clear();
     AutoAirFrame? lastAutoAirFrame;
     int lastSliderMask32 = latestManualFrame.sliderMask32;
     int lastAirMask6 = latestManualFrame.airMask6;
@@ -795,13 +893,18 @@ class _GameplayScreenState extends State<GameplayScreen>
       }
     }
 
-    final effectiveFrame = InputFrameState(
-      sliderMask32: lastSliderMask32,
-      airMask6: lastAirMask6,
-      airMotion: lastAirMotion,
-      cellIntensities: latestManualFrame.cellIntensities,
-      activePointerCount: latestManualFrame.activePointerCount,
-    );
+    final effectiveFrame =
+        (lastSliderMask32 == latestManualFrame.sliderMask32 &&
+                lastAirMask6 == latestManualFrame.airMask6 &&
+                lastAirMotion == latestManualFrame.airMotion)
+            ? latestManualFrame
+            : InputFrameState(
+                sliderMask32: lastSliderMask32,
+                airMask6: lastAirMask6,
+                airMotion: lastAirMotion,
+                cellIntensities: latestManualFrame.cellIntensities,
+                activePointerCount: latestManualFrame.activePointerCount,
+              );
 
     // 1. Trigger authentic low-latency hit SFX using composite `(noteId, sfxStage, tickSeq)`
     //    dedup and append committed events into our persistent popup buffer:
@@ -917,19 +1020,54 @@ class _GameplayScreenState extends State<GameplayScreen>
     }
 
     final mergedSnap = latestSnap.copyWith(
-      recentEvents: List<JudgeEvent>.unmodifiable(_recentPopupEvents),
+      recentEvents: _recentPopupEventsView,
       activeNoteIds: litIds,
       litSustainNoteIds: latestSnap.litSustainNoteIds,
     );
 
-    setState(() {
-      _currentTimeMs = visualMs;
-      _inputFrame = effectiveFrame;
-      _snapshot = mergedSnap;
-      _autoHighlightLaneMask16 = autoMask16;
-      _autoAirMask6 = autoAir6;
-      _autoAirMotion = autoAirDir;
-    });
+    // OPT-3: Zero 120Hz top-level setState! Update mutable frame state, notify
+    // event-driven HUD stats ONLY when values change, quantize Practice HUD
+    // clock to 100ms, and dispatch direct VSync repaint to CustomPainters.
+    _currentTimeMs = visualMs;
+    _inputFrame = effectiveFrame;
+    _snapshot = mergedSnap;
+    _autoHighlightLaneMask16 = autoMask16;
+    _autoAirMask6 = autoAir6;
+    _autoAirMotion = autoAirDir;
+
+    _frameNotifier.updateFrame(
+      currentTimeMs: visualMs,
+      wallTimeSec: _wallTimeSec,
+      snapshot: mergedSnap,
+      inputState: effectiveFrame,
+      autoHighlightLaneMask16: autoMask16,
+      autoAirMask6: autoAir6,
+      autoAirMotion: autoAirDir,
+    );
+
+    final showFastLate = flMode != FastLateDisplayMode.off;
+    final activeFastLateDir = (showFastLate &&
+            _lastHudFastLateDir != 0 &&
+            (visualMs - _lastHudFastLateMs) >= 0.0 &&
+            (visualMs - _lastHudFastLateMs) <= 450.0)
+        ? _lastHudFastLateDir
+        : 0;
+    if (!_hudStatsNotifier.value.matchesSnapshot(
+      mergedSnap,
+      liveFastLateDir: activeFastLateDir,
+    )) {
+      _hudStatsNotifier.value = HudStatsData.fromSnapshot(
+        mergedSnap,
+        liveFastLateDir: activeFastLateDir,
+      );
+    }
+
+    final nextPracticeTenths = math.max(0, visualMs.floor()) ~/ 100;
+    if (_practiceTimeTenthsNotifier.value != nextPracticeTenths) {
+      _practiceTimeTenthsNotifier.value = nextPracticeTenths;
+    }
+
+    _frameNotifier.notifyFrame();
 
     // Auto-finish when chart ends (disabled while actively looping an A-B segment)
     final endTimeMs = math.max(chart.durationMs, 3000.0) + 1200.0;
@@ -947,6 +1085,8 @@ class _GameplayScreenState extends State<GameplayScreen>
     _finished = true;
     _bootGeneration++;
     _ticker?.stop();
+    _setGameplayPerfMode(false);
+    GameplayPerfTelemetry.instance.endSong();
     await widget.controller.audioEngine.clearBgm();
 
     final isPracticeRun = _usedPracticeTools ||
@@ -978,16 +1118,27 @@ class _GameplayScreenState extends State<GameplayScreen>
     final clamped =
         targetMs.clamp(0.0, math.max(1000.0, chart.durationMs)).toDouble();
     final timingAMs = _liveSettings.effectivePlayTimingOffsetMs;
+    GameplayPerfTelemetry.instance.resetFrameDeltaAnchor();
     await _createFreshJudgeSession(chart);
     await widget.controller.audioEngine.seekBgm(
       math.max(0.0, clamped + timingAMs),
     );
     _resetAnswerSoundCursor(clamped);
     if (!mounted) return;
-    setState(() {
-      _currentTimeMs = clamped;
-      _lastHoldTickMs = clamped;
-    });
+    _currentTimeMs = clamped;
+    _lastHoldTickMs = clamped;
+    _frameNotifier.updateFrame(
+      currentTimeMs: clamped,
+      wallTimeSec: _wallTimeSec,
+      snapshot: _snapshot,
+      inputState: _inputFrame,
+      autoHighlightLaneMask16: 0,
+      autoAirMask6: 0,
+      autoAirMotion: 0,
+    );
+    _hudStatsNotifier.value = HudStatsData.fromSnapshot(_snapshot);
+    _practiceTimeTenthsNotifier.value = math.max(0, clamped.floor()) ~/ 100;
+    _frameNotifier.notifyFrame();
   }
 
   Future<void> _togglePause() async {
@@ -995,12 +1146,18 @@ class _GameplayScreenState extends State<GameplayScreen>
     if (_isPaused) {
       await widget.controller.audioEngine.resumeBgm();
       if (!mounted) return;
+      GameplayPerfTelemetry.instance.resetFrameDeltaAnchor();
       setState(() => _isPaused = false);
       if (!widget.showcaseMidSongMode) {
+        _setGameplayPerfMode(true);
         _ticker?.start();
       }
     } else {
       _ticker?.stop();
+      _setGameplayPerfMode(false);
+      GameplayPerfTelemetry.instance.resetFrameDeltaAnchor(
+        publishSnapshot: true,
+      );
       await widget.controller.audioEngine.pauseBgm();
       if (!mounted) return;
       setState(() => _isPaused = true);
@@ -1010,6 +1167,8 @@ class _GameplayScreenState extends State<GameplayScreen>
   Future<void> _restartChart() async {
     _bootGeneration++;
     _ticker?.stop();
+    _setGameplayPerfMode(false);
+    GameplayPerfTelemetry.instance.endSong();
     await widget.controller.audioEngine.clearBgm();
     widget.controller.inputCoordinator.reset();
     if (!mounted || _disposed) return;
@@ -1019,6 +1178,8 @@ class _GameplayScreenState extends State<GameplayScreen>
   Future<void> _exitGameplay() async {
     _bootGeneration++;
     _ticker?.stop();
+    _setGameplayPerfMode(false);
+    GameplayPerfTelemetry.instance.endSong();
     await widget.controller.audioEngine.clearBgm();
     if (!mounted || _disposed) return;
     widget.onExit?.call();
@@ -1083,6 +1244,17 @@ class _GameplayScreenState extends State<GameplayScreen>
     });
     if (chart != null) {
       await _createFreshJudgeSession(chart);
+      if (!mounted) return;
+      _frameNotifier.updateFrame(
+        currentTimeMs: _currentTimeMs,
+        wallTimeSec: _wallTimeSec,
+        snapshot: _snapshot,
+        inputState: _inputFrame,
+        autoHighlightLaneMask16: 0,
+        autoAirMask6: 0,
+        autoAirMotion: 0,
+      );
+      _frameNotifier.notifyFrame();
     }
   }
 
@@ -1136,6 +1308,11 @@ class _GameplayScreenState extends State<GameplayScreen>
     _bootGeneration++;
     _ticker?.stop();
     _ticker?.dispose();
+    _setGameplayPerfMode(false);
+    GameplayPerfTelemetry.instance.endSong();
+    _frameNotifier.dispose();
+    _hudStatsNotifier.dispose();
+    _practiceTimeTenthsNotifier.dispose();
     _session?.dispose();
     _stageAtlas?.dispose();
     widget.controller.audioEngine.clearBgm();
@@ -1190,6 +1367,11 @@ class _GameplayScreenState extends State<GameplayScreen>
                 autoHighlightLaneMask16: _autoHighlightLaneMask16,
                 autoAirMask6: _autoAirMask6,
                 autoAirMotion: _autoAirMotion,
+                repaintListenable: _frameNotifier,
+                autoHighlightLaneMask16Provider: () =>
+                    _frameNotifier.autoHighlightLaneMask16,
+                autoAirMask6Provider: () => _frameNotifier.autoAirMask6,
+                autoAirMotionProvider: () => _frameNotifier.autoAirMotion,
                 child: GameplayStageView(
                   chart: chart,
                   snapshot: _snapshot,
@@ -1202,6 +1384,10 @@ class _GameplayScreenState extends State<GameplayScreen>
                   engineBridge: widget.controller.bridge,
                   forceCanvasFallback: widget.forceCanvasFallback,
                   showBuiltInPracticeBar: false,
+                  frameNotifier: _frameNotifier,
+                  hudStatsListenable: _hudStatsNotifier,
+                  warmupPipelineOnFirstPaint: !widget.forceCanvasFallback &&
+                      !widget.showcaseMidSongMode,
                   onPausePressed:
                       widget.showcaseMidSongMode ? null : _togglePause,
                   onRestartPressed: _restartChart,
@@ -1212,6 +1398,7 @@ class _GameplayScreenState extends State<GameplayScreen>
           // Side-docked AUTO AIR badge + Practice HUD Overlay, dynamically
           // placed in the left wing margin below JC/J/A/M stats (or upper-right
           // wing on short/compact screens) so they NEVER overlap the 3D highway!
+          // LayoutBuilder runs ONLY on viewport/settings changes (NEVER 120Hz!).
           if (!widget.showcaseMidSongMode)
             LayoutBuilder(
               builder: (context, constraints) {
@@ -1232,28 +1419,6 @@ class _GameplayScreenState extends State<GameplayScreen>
                 final statsBottom = showStats
                     ? (hudH + 8.0 + (showFastLate ? 116.0 : 78.0))
                     : hudH;
-                final showHeavenOrAjc = showStats &&
-                    (_snapshot.isAllJusticeCritical ||
-                        _snapshot.heavenCombo > 0);
-                final showLiveFlFlash = showStats &&
-                    showFastLate &&
-                    _lastHudFastLateDir != 0 &&
-                    (_currentTimeMs - _lastHudFastLateMs) >= 0.0 &&
-                    (_currentTimeMs - _lastHudFastLateMs) <= 450.0;
-
-                double nextLeftY = showStats ? (statsBottom + 8.0) : (hudH + 12.0);
-                final double heavenAjcTop = nextLeftY;
-                if (showHeavenOrAjc) {
-                  nextLeftY += 28.0;
-                }
-                final double liveFlTop = nextLeftY;
-                if (showLiveFlFlash) {
-                  nextLeftY += 26.0;
-                }
-                final double autoAirTop = nextLeftY;
-                final double leftDockTop = showAutoAir
-                    ? (autoAirTop + 32.0)
-                    : (showStats ? (nextLeftY + 2.0) : (hudH + 8.0));
 
                 // Verify dynamically against the 3D highway left rail so the
                 // side dock stays 100% outside all 16 lanes at every aspect ratio.
@@ -1267,194 +1432,245 @@ class _GameplayScreenState extends State<GameplayScreen>
                 final spanY = math.max(1.0, proj.judgeY - proj.vanishingY);
                 const double dockWidth = 124.0;
                 const double dockCollapsedH = 52.0;
-                final tBot = ((leftDockTop + dockCollapsedH - proj.vanishingY) /
-                        spanY)
-                    .clamp(0.0, 1.0);
-                final leftRailXAtBottom =
-                    topLeftX + (botLeftX - topLeftX) * tBot;
-                final fitsLeftDock =
-                    (leftDockTop + dockCollapsedH) < (proj.judgeY - 8.0) &&
-                        (10.0 + dockWidth + 10.0) <= leftRailXAtBottom;
 
-                return Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    if (showHeavenOrAjc)
-                      Positioned(
-                        top: heavenAjcTop,
-                        left: 10,
-                        child: SafeArea(
-                          bottom: false,
-                          child: IgnorePointer(
-                            child: ArcadeParallelogramStrip(
-                              key: _snapshot.isAllJusticeCritical
-                                  ? const Key('gameplay_ajc_hud_badge')
-                                  : const Key('gameplay_heaven_combo_hud_badge'),
-                              skewOffset: 7,
-                              color: _snapshot.isAllJusticeCritical
-                                  ? const Color(0xF2FFE100)
-                                  : const Color(0xE60D1C38),
-                              borderColor: _snapshot.isAllJusticeCritical
-                                  ? ArcadeXversePalette.xverseCyan
-                                  : ArcadeXversePalette.xverseGold,
-                              borderWidth: 1.6,
-                              showStripes: false,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 3,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  if (_snapshot.isAllJusticeCritical) ...[
-                                    const Text(
-                                      'AJC',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 1.2,
-                                        color: ArcadeXversePalette.xverseInk,
-                                      ),
+                return ValueListenableBuilder<HudStatsData>(
+                  valueListenable: _hudStatsNotifier,
+                  builder: (context, stats, _) {
+                    final showHeavenOrAjc = showStats &&
+                        (stats.isAllJusticeCritical || stats.heavenCombo > 0);
+                    final showLiveFlFlash = showStats &&
+                        showFastLate &&
+                        stats.liveFastLateDir != 0;
+
+                    double nextLeftY =
+                        showStats ? (statsBottom + 8.0) : (hudH + 12.0);
+                    final double heavenAjcTop = nextLeftY;
+                    if (showHeavenOrAjc) {
+                      nextLeftY += 28.0;
+                    }
+                    final double liveFlTop = nextLeftY;
+                    if (showLiveFlFlash) {
+                      nextLeftY += 26.0;
+                    }
+                    final double autoAirTop = nextLeftY;
+                    final double leftDockTop = showAutoAir
+                        ? (autoAirTop + 32.0)
+                        : (showStats ? (nextLeftY + 2.0) : (hudH + 8.0));
+
+                    final tBot = ((leftDockTop +
+                                dockCollapsedH -
+                                proj.vanishingY) /
+                            spanY)
+                        .clamp(0.0, 1.0);
+                    final leftRailXAtBottom =
+                        topLeftX + (botLeftX - topLeftX) * tBot;
+                    final fitsLeftDock =
+                        (leftDockTop + dockCollapsedH) < (proj.judgeY - 8.0) &&
+                            (10.0 + dockWidth + 10.0) <= leftRailXAtBottom;
+
+                    return Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (showHeavenOrAjc)
+                          Positioned(
+                            top: heavenAjcTop,
+                            left: 10,
+                            child: SafeArea(
+                              bottom: false,
+                              child: IgnorePointer(
+                                child: RepaintBoundary(
+                                  child: ArcadeParallelogramStrip(
+                                    key: stats.isAllJusticeCritical
+                                        ? const Key('gameplay_ajc_hud_badge')
+                                        : const Key(
+                                            'gameplay_heaven_combo_hud_badge',
+                                          ),
+                                    skewOffset: 7,
+                                    color: stats.isAllJusticeCritical
+                                        ? const Color(0xF2FFE100)
+                                        : const Color(0xE60D1C38),
+                                    borderColor: stats.isAllJusticeCritical
+                                        ? ArcadeXversePalette.xverseCyan
+                                        : ArcadeXversePalette.xverseGold,
+                                    borderWidth: 1.6,
+                                    showStripes: false,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 3,
                                     ),
-                                    if (_snapshot.heavenCombo > 0)
-                                      const SizedBox(width: 6),
-                                  ],
-                                  if (_snapshot.heavenCombo > 0)
-                                    Text(
-                                      'JHV ${_snapshot.heavenCombo}',
-                                      style: TextStyle(
-                                        fontSize: 10.5,
-                                        fontWeight: FontWeight.w900,
-                                        letterSpacing: 0.8,
-                                        color: _snapshot.isAllJusticeCritical
-                                            ? const Color(0xFF0369A1)
-                                            : const Color(0xFFFFE885),
-                                      ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (stats.isAllJusticeCritical) ...[
+                                          const Text(
+                                            'AJC',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: 1.2,
+                                              color:
+                                                  ArcadeXversePalette.xverseInk,
+                                            ),
+                                          ),
+                                          if (stats.heavenCombo > 0)
+                                            const SizedBox(width: 6),
+                                        ],
+                                        if (stats.heavenCombo > 0)
+                                          Text(
+                                            'JHV ${stats.heavenCombo}',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w900,
+                                              letterSpacing: 0.8,
+                                              color: stats.isAllJusticeCritical
+                                                  ? const Color(0xFF0369A1)
+                                                  : const Color(0xFFFFE885),
+                                            ),
+                                          ),
+                                      ],
                                     ),
-                                ],
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
-                    if (showLiveFlFlash)
-                      Positioned(
-                        top: liveFlTop,
-                        left: 10,
-                        child: SafeArea(
-                          bottom: false,
-                          child: IgnorePointer(
-                            child: ArcadeParallelogramStrip(
-                              key: const Key('gameplay_live_fast_late_badge'),
-                              skewOffset: 7,
-                              color: _lastHudFastLateDir < 0
-                                  ? const Color(0xE60B2A3D)
-                                  : const Color(0xE63B0A24),
-                              borderColor: _lastHudFastLateDir < 0
-                                  ? ArcadeXversePalette.xverseCyan
-                                  : ArcadeXversePalette.xverseMagenta,
-                              borderWidth: 1.5,
-                              showStripes: false,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 2.5,
+                        if (showLiveFlFlash)
+                          Positioned(
+                            top: liveFlTop,
+                            left: 10,
+                            child: SafeArea(
+                              bottom: false,
+                              child: IgnorePointer(
+                                child: RepaintBoundary(
+                                  child: ArcadeParallelogramStrip(
+                                    key: const Key(
+                                      'gameplay_live_fast_late_badge',
+                                    ),
+                                    skewOffset: 7,
+                                    color: stats.liveFastLateDir < 0
+                                        ? const Color(0xE60B2A3D)
+                                        : const Color(0xE63B0A24),
+                                    borderColor: stats.liveFastLateDir < 0
+                                        ? ArcadeXversePalette.xverseCyan
+                                        : ArcadeXversePalette.xverseMagenta,
+                                    borderWidth: 1.5,
+                                    showStripes: false,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 2.5,
+                                    ),
+                                    child: Text(
+                                      stats.liveFastLateDir < 0
+                                          ? 'FAST'
+                                          : 'LATE',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w900,
+                                        letterSpacing: 1.4,
+                                        color: stats.liveFastLateDir < 0
+                                            ? const Color(0xFF56D4FF)
+                                            : const Color(0xFFFF7A90),
+                                      ),
+                                    ),
+                                  ),
+                                ),
                               ),
-                              child: Text(
-                                _lastHudFastLateDir < 0 ? 'FAST' : 'LATE',
-                                style: TextStyle(
-                                  fontSize: 10.5,
-                                  fontWeight: FontWeight.w900,
-                                  letterSpacing: 1.4,
-                                  color: _lastHudFastLateDir < 0
-                                      ? const Color(0xFF56D4FF)
-                                      : const Color(0xFFFF7A90),
+                            ),
+                          ),
+                        if (showAutoAir)
+                          Positioned(
+                            top: autoAirTop,
+                            left: 10,
+                            child: SafeArea(
+                              bottom: false,
+                              child: IgnorePointer(
+                                child: RepaintBoundary(
+                                  child: ArcadeParallelogramStrip(
+                                    key: const Key(
+                                      'gameplay_auto_air_hud_badge',
+                                    ),
+                                    skewOffset: 8,
+                                    color: const Color(0xE60B2A3D),
+                                    borderColor: ArcadeXversePalette.xverseCyan,
+                                    borderWidth: 1.8,
+                                    showStripes: false,
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 4,
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: Color(0xFF00E5FF),
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: SizedBox(width: 7, height: 7),
+                                        ),
+                                        SizedBox(width: 6),
+                                        Text(
+                                          'AUTO AIR',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w900,
+                                            letterSpacing: 1.4,
+                                            color: Color(0xFFE0F9FF),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        Positioned(
+                          top: fitsLeftDock ? leftDockTop : (hudH + 8.0),
+                          left: fitsLeftDock ? 10.0 : null,
+                          right: fitsLeftDock ? null : 10.0,
+                          child: SafeArea(
+                            bottom: false,
+                            child: RepaintBoundary(
+                              child: ValueListenableBuilder<int>(
+                                valueListenable: _practiceTimeTenthsNotifier,
+                                builder: (context, tenths, _) =>
+                                    PracticeHudOverlay(
+                                  key: const Key('gameplay_practice_hud_dock'),
+                                  currentMs: tenths * 100.0,
+                                  totalDurationMs:
+                                      math.max(1000.0, chart.durationMs),
+                                  playbackRate: _liveSettings.playbackRate,
+                                  autoPlay: _liveSettings.autoPlay,
+                                  isPaused: _isPaused,
+                                  abLoopEnabled: _abLoopActive,
+                                  abStartMs: _abPointA,
+                                  abEndMs: _abPointB,
+                                  dock: fitsLeftDock
+                                      ? PracticeHudDock.left
+                                      : PracticeHudDock.side,
+                                  initiallyExpanded: showPracticeInitially,
+                                  applySafeArea: false,
+                                  onSeekMs: _jumpToMs,
+                                  onSetPointA: _setPointA,
+                                  onSetPointB: _setPointB,
+                                  onClearAbLoop: _clearAbLoop,
+                                  onJumpToA: _abPointA != null
+                                      ? () => _jumpToMs(_abPointA!)
+                                      : null,
+                                  onPlaybackRateChanged: _changePlaybackRate,
+                                  onToggleAutoPlay: _toggleAutoPlay,
+                                  onTogglePause: _togglePause,
+                                  onRestart: _restartChart,
+                                  onExit: _exitGameplay,
                                 ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                    if (showAutoAir)
-                      Positioned(
-                        top: autoAirTop,
-                        left: 10,
-                        child: SafeArea(
-                          bottom: false,
-                          child: IgnorePointer(
-                            child: ArcadeParallelogramStrip(
-                              key: const Key('gameplay_auto_air_hud_badge'),
-                              skewOffset: 8,
-                              color: const Color(0xE60B2A3D),
-                              borderColor: ArcadeXversePalette.xverseCyan,
-                              borderWidth: 1.8,
-                              showStripes: false,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 4,
-                              ),
-                              child: const Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  DecoratedBox(
-                                    decoration: BoxDecoration(
-                                      color: Color(0xFF00E5FF),
-                                      shape: BoxShape.circle,
-                                    ),
-                                    child: SizedBox(width: 7, height: 7),
-                                  ),
-                                  SizedBox(width: 6),
-                                  Text(
-                                    'AUTO AIR',
-                                    style: TextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w900,
-                                      letterSpacing: 1.4,
-                                      color: Color(0xFFE0F9FF),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    Positioned(
-                      top: fitsLeftDock ? leftDockTop : (hudH + 8.0),
-                      left: fitsLeftDock ? 10.0 : null,
-                      right: fitsLeftDock ? null : 10.0,
-                      child: SafeArea(
-                        bottom: false,
-                        child: PracticeHudOverlay(
-                          key: const Key('gameplay_practice_hud_dock'),
-                          currentMs: _currentTimeMs,
-                          totalDurationMs: math.max(1000.0, chart.durationMs),
-                          playbackRate: _liveSettings.playbackRate,
-                          autoPlay: _liveSettings.autoPlay,
-                          isPaused: _isPaused,
-                          abLoopEnabled: _abLoopActive,
-                          abStartMs: _abPointA,
-                          abEndMs: _abPointB,
-                          dock: fitsLeftDock
-                              ? PracticeHudDock.left
-                              : PracticeHudDock.side,
-                          initiallyExpanded: showPracticeInitially,
-                          applySafeArea: false,
-                          onSeekMs: _jumpToMs,
-                          onSetPointA: _setPointA,
-                          onSetPointB: _setPointB,
-                          onClearAbLoop: _clearAbLoop,
-                          onJumpToA: _abPointA != null
-                              ? () => _jumpToMs(_abPointA!)
-                              : null,
-                          onPlaybackRateChanged: _changePlaybackRate,
-                          onToggleAutoPlay: _toggleAutoPlay,
-                          onTogglePause: _togglePause,
-                          onRestart: _restartChart,
-                          onExit: _exitGameplay,
-                        ),
-                      ),
-                    ),
-                  ],
+                      ],
+                    );
+                  },
                 );
               },
             ),

@@ -10,6 +10,7 @@ import '../audio/audio.dart';
 import '../core_types/core_types.dart';
 import '../engine_bridge/engine_bridge.dart';
 import '../features/features.dart';
+import '../gameplay/renderer/note_texture_atlas.dart';
 import '../input/input.dart';
 import '../ui/flow/flow.dart';
 import '../ui/header_and_userbox/header_and_userbox.dart';
@@ -48,6 +49,8 @@ class ChuniAppController extends ChangeNotifier {
     this.iosDocumentsDirOverride,
     this.isAndroidOverride,
     this.androidExternalPacksDirOverride,
+    this.bgmCacheMaxFiles = defaultBgmCacheMaxFiles,
+    this.bgmCacheMaxBytes = defaultBgmCacheMaxBytes,
   })  : storage = storage ?? LocalStorageService(),
         translation = translation ?? ChuniTranslationLoader(),
         bridge = bridge ?? HybridChuniEngineBridge(),
@@ -136,6 +139,10 @@ class ChuniAppController extends ChangeNotifier {
       (initStepTimeout < const Duration(seconds: 2)
           ? initStepTimeout
           : const Duration(seconds: 45));
+  static const int defaultBgmCacheMaxFiles = 18;
+  static const int defaultBgmCacheMaxBytes = 600 * 1024 * 1024;
+  static const Duration defaultBgmPrewarmDebounce = Duration(milliseconds: 250);
+
   final Future<bool> Function(String assetPath)? bundledStarterPackExistsChecker;
   final Future<ByteData> Function(String assetPath)? bundledStarterPackLoader;
   final bool? isIosOverride;
@@ -143,12 +150,24 @@ class ChuniAppController extends ChangeNotifier {
   final String? iosDocumentsDirOverride;
   final bool? isAndroidOverride;
   final String? androidExternalPacksDirOverride;
+  final int bgmCacheMaxFiles;
+  final int bgmCacheMaxBytes;
 
   final List<ChupackZipReader> _mountedArchiveReaders = <ChupackZipReader>[];
+  String? _lastCleanedBgmFingerprint;
+  final Map<String, Future<String?>> _inFlightBgmPrepares =
+      <String, Future<String?>>{};
+  final Map<String, int> _bgmCacheTouchSeq = <String, int>{};
+  int _bgmTouchCounter = 0;
+  Timer? _bgmPrewarmTimer;
+  int _bgmPrewarmGeneration = 0;
+  int? _lastPrewarmedCueId;
+  String? _lastPrewarmedFingerprint;
 
   bool get _isIosRuntime => isIosOverride ?? (!kIsWeb && Platform.isIOS);
   bool get _isAndroidRuntime =>
       isAndroidOverride ?? (!kIsWeb && Platform.isAndroid);
+  bool get _isMobileRuntime => _isIosRuntime || _isAndroidRuntime;
   List<ChupackZipReader> get mountedArchiveReaders =>
       List<ChupackZipReader>.unmodifiable(_mountedArchiveReaders);
 
@@ -189,11 +208,79 @@ class ChuniAppController extends ChangeNotifier {
   SongEntry? get firstPlayableSong =>
       _catalog.isNotEmpty ? _catalog.first : null;
 
-  /// Writable cache directory used for debounced song previews and audio cache.
+  /// Deterministic 8-hex FNV-1a fingerprint derived from all currently mounted
+  /// VFS layers (`id + versionString + songCount`).
+  ///
+  /// Isolates `bgm_cache/cue_<cueId>_<fp>.(wav|ogg)` across multi-pack stack
+  /// upgrades and rollbacks without invalidating on iOS container UUID rotation.
+  static String computeVfsFingerprint(VfsVersionInfo? info) {
+    final layers = info?.layers ?? const <VfsLayerInfo>[];
+    if (layers.isEmpty) return '00000000';
+    var hash = 0x811c9dc5;
+    void mix(String value) {
+      for (int i = 0; i < value.length; i++) {
+        hash ^= value.codeUnitAt(i);
+        hash = (hash * 0x01000193) & 0xFFFFFFFF;
+      }
+      hash ^= 0x1F;
+      hash = (hash * 0x01000193) & 0xFFFFFFFF;
+    }
+
+    for (final layer in layers) {
+      mix(layer.id);
+      mix(layer.versionString);
+      mix(layer.songCount.toString());
+    }
+    return hash.toRadixString(16).padLeft(8, '0');
+  }
+
+  /// Canonical fingerprinted BGM cache filename (`cue_<cueId>_<fp>.<ext>`).
+  static String bgmCacheFileName(
+    int cueId,
+    String fingerprint, {
+    String extension = 'wav',
+  }) {
+    final cleanExt =
+        extension.startsWith('.') ? extension.substring(1) : extension;
+    return 'cue_${cueId}_$fingerprint.$cleanExt';
+  }
+
+  /// Deterministic 8-hex fingerprint of the active mounted VFS layer stack.
+  String get vfsFingerprint => computeVfsFingerprint(versionInfo);
+
+  /// `true` when only `mobile_delta` pack(s) with `requiresBase == true` are
+  /// mounted without any full/base layer (`FullLibrary` / `A000`).
+  bool get hasMissingBaseWarning => packManager.hasMissingBaseWarning();
+
+  /// Human-readable non-blocking missing-base advisory banner copy, or `null`
+  /// when a base layer is mounted or no delta pack requires one.
+  String? get missingBaseWarningMessage => hasMissingBaseWarning
+      ? '仅检测到增量更新包，缺少基础全量包 FullLibrary.chupack，请将基础包放入同一目录以启用完整曲库与 UI/音效'
+      : null;
+
+  /// Uninstalls a mounted Delta `.chupack` layer cleanly via [PackUpgradeManager],
+  /// hot-reloading back to the Base stack and purging stale audio caches
+  /// without ever touching `user_data/`.
+  Future<PackUpgradeDiff> uninstallDeltaLayer(
+    String deltaArchivePath, {
+    bool deleteArchiveFile = false,
+    void Function(String statusMessage)? onStatus,
+  }) async {
+    final diff = await packManager.uninstallDeltaLayer(
+      deltaArchivePath,
+      deleteArchiveFile: deleteArchiveFile,
+      onStatus: onStatus,
+    );
+    await reloadCatalog(clearCaches: true);
+    return diff;
+  }
+
+  /// Writable cache directory used for debounced song previews and audio cache,
+  /// isolated by the active [vfsFingerprint].
   String? get writablePreviewCacheDir {
     if (storage.inMemoryOnly) return null;
     try {
-      return p.join(storage.rootDirectory.path, 'preview_cache');
+      return p.join(storage.rootDirectory.path, 'preview_cache', vfsFingerprint);
     } catch (_) {
       return null;
     }
@@ -245,6 +332,10 @@ class ChuniAppController extends ChangeNotifier {
 
   void _forwardNotify() {
     if (!_disposed) {
+      if (_lastCleanedBgmFingerprint != null &&
+          vfsFingerprint != _lastCleanedBgmFingerprint) {
+        unawaited(_cleanupStaleBgmCacheIfFingerprintChanged());
+      }
       notifyListeners();
     }
   }
@@ -452,6 +543,20 @@ class ChuniAppController extends ChangeNotifier {
           debugPrint('[ChuniMate] Android external pack auto-mount skipped: $e');
         }
       }
+      if (enableBundledStarterPack &&
+          !storage.inMemoryOnly &&
+          _isWindowsRuntime) {
+        try {
+          await packManager
+              .maybeSyncWindowsPacksDir(
+                isWindowsOverride: _isWindowsRuntime,
+                onStatus: _setInitStatus,
+              )
+              .timeout(_effectiveMountStepTimeout);
+        } catch (e) {
+          debugPrint('[ChuniMate] Windows packs dir auto-sync skipped: $e');
+        }
+      }
 
       // 4c. Optional first-boot bundled starter-pack auto-extraction (no-op for lean APKs).
       if (enableBundledStarterPack &&
@@ -477,8 +582,13 @@ class ChuniAppController extends ChangeNotifier {
       } catch (_) {}
 
       // 5. Configure GPU Texture Atlas, A000 Catalog, zero-copy ZIP64 readers,
-      //    and pack translations.
+      //    pack metadata cache, stale BGM cache pruning, and pack translations.
       await _syncMountedArchiveReaders();
+      try {
+        await packManager.refreshMountedPackMetadata().timeout(initStepTimeout);
+      } catch (_) {}
+      await _cleanupStaleBgmCacheIfFingerprintChanged();
+      await enforceBgmCacheLruCap();
       final effectiveMateRoot = _resolveEffectiveMateRoot();
       final packAssetRoot = _resolvePackAssetRoot();
       final effectiveAssetRoot = effectiveMateRoot ?? packAssetRoot;
@@ -571,6 +681,10 @@ class ChuniAppController extends ChangeNotifier {
       }
 
       // 7. Kick off non-blocking A000 scan & core UI texture warm-up on real installs or packs.
+      final hasGameplayTextureSource =
+          _mountedArchiveReaders.any(_archiveHasGameplayTextures) ||
+              effectiveMateRoot != null ||
+              (packAssetRoot != null && _dirHasGameplayTextures(packAssetRoot));
       if ((effectiveAssetRoot != null || _mountedArchiveReaders.isNotEmpty) &&
           (autoDetectMateFiles ||
               packAssetRoot != null ||
@@ -592,6 +706,9 @@ class ChuniAppController extends ChangeNotifier {
                 }
                 if (!_disposed) {
                   notifyListeners();
+                  if (hasGameplayTextureSource) {
+                    unawaited(triggerIdleCoreTexturePrewarm());
+                  }
                 }
               }
             })
@@ -604,6 +721,11 @@ class ChuniAppController extends ChangeNotifier {
               includeEffects: false,
             )
             .catchError((_) => 0);
+        // Idle gameplay texture prewarm (OPT-2 / iOS-R2 / AND-3) so first
+        // song entry hits 0ms synchronous texture binding.
+        if (hasGameplayTextureSource) {
+          unawaited(triggerIdleCoreTexturePrewarm());
+        }
       }
 
       // 8. Align input coordinator with persisted Air input mode.
@@ -1110,6 +1232,10 @@ class ChuniAppController extends ChangeNotifier {
     }
     if (clearCaches) {
       await _syncMountedArchiveReaders();
+      try {
+        await packManager.refreshMountedPackMetadata();
+      } catch (_) {}
+      await _cleanupStaleBgmCacheIfFingerprintChanged();
       if (_mountedArchiveReaders.isNotEmpty) {
         textureAtlas.configure(
           vfsByteReader: _readFromMountedArchives,
@@ -1120,10 +1246,64 @@ class ChuniAppController extends ChangeNotifier {
           clearCache: false,
         );
       }
+      if (!_disposed &&
+          (_mountedArchiveReaders.any(_archiveHasGameplayTextures) ||
+              (autoDetectMateFiles &&
+                  (_resolveEffectiveMateRoot() != null ||
+                      _resolvePackAssetRoot() != null)))) {
+        unawaited(triggerIdleCoreTexturePrewarm());
+      }
     }
     if (!_disposed) {
       notifyListeners();
     }
+  }
+
+  bool _archiveHasGameplayTextures(ChupackZipReader reader) {
+    if (reader.isClosed) return false;
+    for (final relPath in reader.entryPaths) {
+      final lower = relPath.toLowerCase();
+      if (lower.endsWith('.svo') ||
+          lower.endsWith('.afb') ||
+          lower.startsWith('dds/') ||
+          lower.startsWith('data/dds/')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _dirHasGameplayTextures(String dirPath) {
+    try {
+      return Directory(p.join(dirPath, 'svo')).existsSync() ||
+          Directory(p.join(dirPath, 'data', 'svo')).existsSync() ||
+          Directory(p.join(dirPath, 'acroarts')).existsSync() ||
+          Directory(p.join(dirPath, 'data', 'acroarts')).existsSync() ||
+          Directory(p.join(dirPath, 'dds')).existsSync() ||
+          Directory(p.join(dirPath, 'data', 'dds')).existsSync();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Triggers non-blocking idle prewarm of core gameplay `.svo`/`.afb`/`.dds`
+  /// textures into [textureAtlas] via [NoteTextureAtlas.prewarmCoreArcadeAssets]
+  /// so first gameplay entry hits the 0ms synchronous cache binding fast path.
+  Future<void> triggerIdleCoreTexturePrewarm() async {
+    if (_disposed) return;
+    final activeStage = activeStageEntry;
+    final activeFrame = activeFrameEntry;
+    try {
+      await NoteTextureAtlas.prewarmCoreArcadeAssets(
+        arcadeAtlas: textureAtlas,
+        bridge: bridge,
+        stageBackgroundPath: activeStage?.imageDdsRelPath,
+        stageNotesFieldAfbPath: activeStage?.notesFieldAfbRelPath,
+        stageBaseAfbPath: activeStage?.baseAfbRelPath,
+        stageLineColor: activeStage?.notesFieldLineColor,
+        framePath: activeFrame?.imageDdsRelPath,
+      );
+    } catch (_) {}
   }
 
   /// Persists updated gameplay settings and propagates them to live subsystems.
@@ -1179,28 +1359,325 @@ class ChuniAppController extends ChangeNotifier {
     return const <String>['wav', 'mp3', 'm4a', 'flac'];
   }
 
-  /// Resolves an already-extracted open-audio song file (`cueFile/cueFileXXXXXX/musicXXXX.<ext>`)
-  /// from mounted pack/VFS directories if directly playable on this platform.
+  Directory? _bgmCacheDirectory() {
+    if (storage.inMemoryOnly || !storage.isInitialized) return null;
+    try {
+      return Directory(p.join(storage.rootDirectory.path, 'bgm_cache'));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  void _recordBgmCacheTouch(String filePath) {
+    final norm = p.normalize(filePath).toLowerCase();
+    _bgmCacheTouchSeq[norm] = ++_bgmTouchCounter;
+    try {
+      final file = File(filePath);
+      if (file.existsSync()) {
+        file.setLastModifiedSync(DateTime.now());
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _writeFileAtomically(String outPath, Uint8List bytes) async {
+    assertSafeWritablePath(outPath);
+    final outFile = File(outPath);
+    if (!outFile.parent.existsSync()) {
+      await outFile.parent.create(recursive: true);
+    }
+    final tmpPath = '$outPath.${DateTime.now().microsecondsSinceEpoch}.tmp';
+    assertSafeWritablePath(tmpPath);
+    final tmpFile = File(tmpPath);
+    try {
+      await tmpFile.writeAsBytes(bytes, flush: true);
+      try {
+        await tmpFile.rename(outPath);
+      } catch (_) {
+        if (await outFile.exists()) {
+          await outFile.delete();
+        }
+        await tmpFile.rename(outPath);
+      }
+    } catch (_) {
+      try {
+        if (await tmpFile.exists()) {
+          await tmpFile.delete();
+        }
+      } catch (_) {}
+      rethrow;
+    }
+  }
+
+  /// Removes stale `bgm_cache/` files (and outdated `preview_cache/` fingerprint
+  /// subdirectories) whose VFS fingerprint does not match the active mount stack.
+  Future<int> cleanupStaleBgmCacheFiles({String? activeFingerprint}) async {
+    final fp = activeFingerprint ?? vfsFingerprint;
+    int removed = 0;
+
+    final cacheDir = _bgmCacheDirectory();
+    if (cacheDir != null && cacheDir.existsSync()) {
+      final validWavSuffix = '_$fp.wav';
+      final validOggSuffix = '_$fp.ogg';
+      try {
+        await for (final entity in cacheDir.list(followLinks: false)) {
+          if (entity is! File) continue;
+          final name = p.basename(entity.path).toLowerCase();
+          if (!name.startsWith('cue_')) continue;
+          final isAudioOrTmp = name.endsWith('.wav') ||
+              name.endsWith('.ogg') ||
+              name.endsWith('.tmp');
+          if (!isAudioOrTmp) continue;
+          if (name.endsWith(validWavSuffix) || name.endsWith(validOggSuffix)) {
+            continue;
+          }
+          try {
+            await entity.delete();
+            _bgmCacheTouchSeq.remove(p.normalize(entity.path).toLowerCase());
+            removed++;
+          } catch (_) {}
+        }
+      } catch (_) {}
+    }
+
+    if (!storage.inMemoryOnly && storage.isInitialized) {
+      try {
+        final previewRoot =
+            Directory(p.join(storage.rootDirectory.path, 'preview_cache'));
+        if (previewRoot.existsSync()) {
+          await for (final entity in previewRoot.list(followLinks: false)) {
+            final base = p.basename(entity.path);
+            if (entity is Directory && base != fp) {
+              try {
+                await entity.delete(recursive: true);
+                removed++;
+              } catch (_) {}
+            } else if (entity is File &&
+                base.toLowerCase().startsWith('preview_cue_')) {
+              try {
+                await entity.delete();
+                removed++;
+              } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    _lastCleanedBgmFingerprint = fp;
+    if (_lastPrewarmedFingerprint != fp) {
+      _lastPrewarmedCueId = null;
+      _lastPrewarmedFingerprint = null;
+    }
+    return removed;
+  }
+
+  Future<void> _cleanupStaleBgmCacheIfFingerprintChanged() async {
+    final fp = vfsFingerprint;
+    if (_lastCleanedBgmFingerprint == fp) return;
+    await cleanupStaleBgmCacheFiles(activeFingerprint: fp);
+  }
+
+  /// Enforces an LRU file-count and total-byte cap on `bgm_cache/` (iOS-R2:
+  /// default latest 18 files / ~600 MiB) so mobile sandboxes never bloat.
+  Future<int> enforceBgmCacheLruCap({
+    int? maxFiles,
+    int? maxBytes,
+  }) async {
+    final cacheDir = _bgmCacheDirectory();
+    if (cacheDir == null || !cacheDir.existsSync()) return 0;
+
+    final fileLimit = (maxFiles ?? bgmCacheMaxFiles).clamp(1, 10000);
+    final byteLimit = (maxBytes ?? bgmCacheMaxBytes).clamp(1, 1 << 60);
+
+    final entries = <({
+      File file,
+      String normKey,
+      int size,
+      DateTime modified,
+      int touchSeq,
+    })>[];
+    try {
+      await for (final entity in cacheDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final name = p.basename(entity.path).toLowerCase();
+        if (!name.startsWith('cue_')) continue;
+        if (!name.endsWith('.wav') && !name.endsWith('.ogg')) continue;
+        try {
+          final stat = await entity.stat();
+          final normKey = p.normalize(entity.path).toLowerCase();
+          entries.add((
+            file: entity,
+            normKey: normKey,
+            size: stat.size,
+            modified: stat.modified,
+            touchSeq: _bgmCacheTouchSeq[normKey] ?? 0,
+          ));
+        } catch (_) {}
+      }
+    } catch (_) {
+      return 0;
+    }
+
+    if (entries.isEmpty) return 0;
+
+    entries.sort((a, b) {
+      final diffMs = b.modified.difference(a.modified).inMilliseconds;
+      if (diffMs.abs() >= 1000) {
+        return diffMs.compareTo(0);
+      }
+      final seqCmp = b.touchSeq.compareTo(a.touchSeq);
+      if (seqCmp != 0) return seqCmp;
+      final mtimeCmp = b.modified.compareTo(a.modified);
+      if (mtimeCmp != 0) return mtimeCmp;
+      return b.normKey.compareTo(a.normKey);
+    });
+
+    int keptCount = 0;
+    int keptBytes = 0;
+    int evicted = 0;
+    for (final entry in entries) {
+      final mustKeepNewest = keptCount == 0;
+      final withinCount = keptCount < fileLimit;
+      final withinBytes = keptBytes + entry.size <= byteLimit;
+      if (mustKeepNewest || (withinCount && withinBytes)) {
+        keptCount++;
+        keptBytes += entry.size;
+        continue;
+      }
+      try {
+        await entry.file.delete();
+        _bgmCacheTouchSeq.remove(entry.normKey);
+        evicted++;
+      } catch (_) {}
+    }
+    return evicted;
+  }
+
+  Future<Uint8List?> _readCueAudioFromMountedArchives(
+    int cueId,
+    String ext,
+  ) async {
+    final cueDirName = 'cueFile${cueId.toString().padLeft(6, '0')}';
+    final musicName = 'music${cueId.toString().padLeft(4, '0')}';
+    final cleanExt = ext.toLowerCase();
+
+    final primary = await _readFromMountedArchives(
+      'cueFile/$cueDirName/$musicName.$cleanExt',
+    );
+    if (primary != null && primary.length > 44) return primary;
+
+    final a000Rel = await _readFromMountedArchives(
+      'data/A000/cueFile/$cueDirName/$musicName.$cleanExt',
+    );
+    if (a000Rel != null && a000Rel.length > 44) return a000Rel;
+
+    final folderToken = 'cuefile/${cueDirName.toLowerCase()}/';
+    final extSuffix = '.$cleanExt';
+    final previewSuffix = '_preview.$cleanExt';
+    for (int i = _mountedArchiveReaders.length - 1; i >= 0; i--) {
+      final reader = _mountedArchiveReaders[i];
+      if (reader.isClosed) continue;
+      for (final relPath in reader.entryPaths) {
+        final lower = relPath.toLowerCase();
+        if ((lower.startsWith(folderToken) ||
+                lower.startsWith('data/a000/$folderToken')) &&
+            lower.endsWith(extSuffix) &&
+            !lower.endsWith(previewSuffix)) {
+          final bytes = await reader.readEntryBytes(relPath);
+          if (bytes != null && bytes.length > 44) {
+            return bytes;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  /// Resolves an open-audio song file (`cueFile/cueFileXXXXXX/musicXXXX.<ext>`)
+  /// from mounted `.chupack` archives (streaming directly into
+  /// `bgm_cache/cue_<cueId>_<vfsFingerprint>.<ext>` on Android to bypass ~35MB
+  /// Rust WAV transcoding) or from mounted physical directories.
   Future<String?> resolveDirectOpenAudioForSong(
     SongEntry song, {
     List<String>? allowedExtensions,
   }) async {
     if (song.cueId < 0) return null;
-    final exts = allowedExtensions ?? directPlayableBgmExtensions();
+    final exts = allowedExtensions ??
+        directPlayableBgmExtensions(
+          isAndroidOverride: _isAndroidRuntime,
+          isWindowsOverride: _isWindowsRuntime,
+        );
     if (exts.isEmpty) return null;
 
     final cueDirName = 'cueFile${song.cueId.toString().padLeft(6, '0')}';
     final musicName = 'music${song.cueId.toString().padLeft(4, '0')}';
 
+    // Ensure zero-copy archive readers are open if archives are mounted.
+    if (_mountedArchiveReaders.isEmpty &&
+        packManager.activeMountedChupackPaths.isNotEmpty) {
+      await _syncMountedArchiveReaders();
+    }
+
+    // 1. Android / direct-open zero-copy `.chupack` archive fast path:
+    //    stream the ~3 MB `.ogg` directly to fingerprinted `bgm_cache/` via
+    //    `_readFromMountedArchives` (highest-priority archive first).
+    if (_mountedArchiveReaders.isNotEmpty &&
+        !storage.inMemoryOnly &&
+        storage.isInitialized) {
+      await _cleanupStaleBgmCacheIfFingerprintChanged();
+      final fp = vfsFingerprint;
+      final cacheDir = _bgmCacheDirectory();
+      if (cacheDir != null) {
+        // Fast hit: already extracted for this exact VFS mount fingerprint.
+        for (final ext in exts) {
+          final cachedPath = p.join(
+            cacheDir.path,
+            bgmCacheFileName(song.cueId, fp, extension: ext),
+          );
+          final cachedFile = File(cachedPath);
+          try {
+            if (await cachedFile.exists() && await cachedFile.length() > 44) {
+              _recordBgmCacheTouch(cachedPath);
+              return cachedPath;
+            }
+          } catch (_) {}
+        }
+
+        // Stream directly from mounted archives (Delta overrides Base).
+        for (final ext in exts) {
+          try {
+            final bytes = await _readCueAudioFromMountedArchives(
+              song.cueId,
+              ext,
+            );
+            if (bytes != null && bytes.length > 44) {
+              final outPath = p.join(
+                cacheDir.path,
+                bgmCacheFileName(song.cueId, fp, extension: ext),
+              );
+              await _writeFileAtomically(outPath, bytes);
+              _recordBgmCacheTouch(outPath);
+              await enforceBgmCacheLruCap();
+              return outPath;
+            }
+          } catch (_) {}
+        }
+      }
+    }
+
+    // 2. Physical directory fallback (highest-priority mounted layers first).
     final roots = <String>[];
     void addRoot(String? raw) {
       if (raw == null) return;
       final t = raw.trim();
-      if (t.isEmpty || t.startsWith('builtin://')) return;
+      if (t.isEmpty ||
+          t.startsWith('builtin://') ||
+          t.toLowerCase().endsWith('.chupack')) {
+        return;
+      }
       if (!roots.contains(t)) roots.add(t);
     }
 
-    // Highest-priority mounted layers first.
     final layers = versionInfo?.layers ?? const <VfsLayerInfo>[];
     for (int i = layers.length - 1; i >= 0; i--) {
       addRoot(layers[i].path);
@@ -1229,32 +1706,131 @@ class ChuniAppController extends ChangeNotifier {
     return null;
   }
 
-  /// Resolves or transcodes a song's cue audio inside the app-writable cache
-  /// directory (never touching read-only game directories).
+  /// Schedules a debounced (default 250 ms) background BGM cache prewarm when
+  /// song selection/preview settles (iOS-R2), avoiding a sudden WAV transcode
+  /// or archive write stall on the Play button tap.
   ///
-  /// On Android, directly returns already-extracted `.ogg` song tracks from
-  /// `.chupack` layers in <1 ms instead of blocking entry to decode a 35 MB WAV.
-  Future<String?> prepareBgmWavForSong(SongEntry song) async {
-    if (song.cueId < 0) return null;
+  /// Rapid browsing cancels any prior pending timer so only the settled song is
+  /// prepared. Deduplicates cleanly with [prepareBgmWavForSong].
+  void scheduleBgmPrewarmForSong(
+    SongEntry song, {
+    Duration debounce = defaultBgmPrewarmDebounce,
+    bool mobileOnly = false,
+  }) {
+    if (_disposed || song.cueId < 0 || storage.inMemoryOnly) return;
+    if (mobileOnly && !_isMobileRuntime) return;
+
+    _bgmPrewarmTimer?.cancel();
+    _bgmPrewarmTimer = null;
+    final gen = ++_bgmPrewarmGeneration;
+
+    Future<void> runPrewarm() async {
+      if (_disposed || gen != _bgmPrewarmGeneration) return;
+      final fp = vfsFingerprint;
+      if (_lastPrewarmedCueId == song.cueId &&
+          _lastPrewarmedFingerprint == fp) {
+        return;
+      }
+      final preparedPath = await prepareBgmWavForSong(song);
+      if (_disposed || gen != _bgmPrewarmGeneration) return;
+      if (preparedPath != null && preparedPath.isNotEmpty) {
+        _lastPrewarmedCueId = song.cueId;
+        _lastPrewarmedFingerprint = fp;
+        if (!(_isIosRuntime && preparedPath.toLowerCase().endsWith('.ogg'))) {
+          audioEngine.registerSongPreviewPath(song.musicId, preparedPath);
+        }
+      }
+    }
+
+    if (debounce <= Duration.zero) {
+      unawaited(runPrewarm());
+      return;
+    }
+
+    _bgmPrewarmTimer = Timer(debounce, () {
+      _bgmPrewarmTimer = null;
+      unawaited(runPrewarm());
+    });
+  }
+
+  /// Cancels any pending debounced BGM prewarm timer.
+  void cancelPendingBgmPrewarm() {
+    _bgmPrewarmTimer?.cancel();
+    _bgmPrewarmTimer = null;
+    _bgmPrewarmGeneration++;
+  }
+
+  /// Resolves, streams, or transcodes a song's cue audio inside the app-writable
+  /// `bgm_cache/` directory isolated by [vfsFingerprint] (never touching
+  /// read-only game directories).
+  ///
+  /// - Android: streams ~3 MB `.ogg` directly from mounted `.chupack` archives
+  ///   (or physical pack dirs) into `bgm_cache/cue_<cueId>_<fp>.ogg`, skipping
+  ///   ~35 MB Rust WAV decoding.
+  /// - iOS / Windows: caches transcoded WAVs at `bgm_cache/cue_<cueId>_<fp>.wav`
+  ///   with automatic LRU eviction ([enforceBgmCacheLruCap]).
+  Future<String?> prepareBgmWavForSong(SongEntry song) {
+    if (song.cueId < 0) return Future<String?>.value(null);
+    final fp = vfsFingerprint;
+    final inFlightKey = '${song.cueId}_$fp';
+    final existing = _inFlightBgmPrepares[inFlightKey];
+    if (existing != null) return existing;
+
+    final future = _prepareBgmForSongInternal(song, fp).whenComplete(() {
+      _inFlightBgmPrepares.remove(inFlightKey);
+    });
+    _inFlightBgmPrepares[inFlightKey] = future;
+    return future;
+  }
+
+  Future<String?> _prepareBgmForSongInternal(SongEntry song, String fp) async {
     try {
+      await _cleanupStaleBgmCacheIfFingerprintChanged();
       final directPath = await resolveDirectOpenAudioForSong(song);
       if (directPath != null && directPath.isNotEmpty) {
         return directPath;
       }
       if (storage.inMemoryOnly) return null;
-      final cacheDir = Directory(
-        p.join(storage.rootDirectory.path, 'bgm_cache'),
-      );
+      final cacheDir = _bgmCacheDirectory();
+      if (cacheDir == null) return null;
       if (!cacheDir.existsSync()) {
         await cacheDir.create(recursive: true);
       }
-      final outPath = p.join(cacheDir.path, 'cue_${song.cueId}.wav');
+      final outPath = p.join(
+        cacheDir.path,
+        bgmCacheFileName(song.cueId, fp, extension: 'wav'),
+      );
       assertSafeWritablePath(outPath);
       final outFile = File(outPath);
       if (outFile.existsSync() && outFile.lengthSync() > 44) {
+        _recordBgmCacheTouch(outPath);
         return outPath;
       }
-      return await bridge.transcodeAudioToWav(song.cueId, outPath);
+
+      // Reuse a full-track WAV already decoded during Song Select preview dwell
+      // for the exact same VFS fingerprint, avoiding a duplicate 35 MB transcode.
+      final previewDir = writablePreviewCacheDir;
+      if (previewDir != null) {
+        final previewWav = File(
+          p.join(previewDir, 'preview_cue_${song.cueId}.wav'),
+        );
+        try {
+          if (await previewWav.exists() && await previewWav.length() > 512 * 1024) {
+            final bytes = await previewWav.readAsBytes();
+            await _writeFileAtomically(outPath, bytes);
+            _recordBgmCacheTouch(outPath);
+            await enforceBgmCacheLruCap();
+            return outPath;
+          }
+        } catch (_) {}
+      }
+
+      final transcoded = await bridge.transcodeAudioToWav(song.cueId, outPath);
+      if (transcoded != null && transcoded.isNotEmpty) {
+        _recordBgmCacheTouch(transcoded);
+        await enforceBgmCacheLruCap();
+      }
+      return transcoded;
     } catch (_) {
       return null;
     }
@@ -1448,6 +2024,9 @@ class ChuniAppController extends ChangeNotifier {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _bgmPrewarmTimer?.cancel();
+    _bgmPrewarmTimer = null;
+    _inFlightBgmPrepares.clear();
     storage.removeListener(_forwardNotify);
     translation.removeListener(_forwardNotify);
     networkManager.removeListener(_forwardNotify);

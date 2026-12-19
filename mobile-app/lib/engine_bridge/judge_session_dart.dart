@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 
 import '../core_types/interfaces.dart';
@@ -4339,6 +4340,8 @@ class _ScoreCalc {
   double gaugeValue;
   bool hardFailed = false;
   final List<double> deltaHistoryMs = <double>[];
+  final List<int> _cat0DetailBuf = List<int>.filled(7, 0);
+  late final List<int> _cat0DetailView = UnmodifiableListView<int>(_cat0DetailBuf);
 
   int get miss => tierCounts[_JudgeTier.miss.index];
   int get attack => tierCounts[_JudgeTier.attack.index];
@@ -4368,22 +4371,29 @@ class _ScoreCalc {
 
   /// Authentic 7-bar distribution (`0x00bb1ad0`) strictly for `Cat 0`:
   /// `[fastAtk, fastJus, fastJcr, jhv, lateJcr, lateJus, lateAtk]`.
-  List<int> cat0JudgeDetail() {
+  ///
+  /// Updates and returns the cached zero-allocation [UnmodifiableListView]
+  /// for real-time [SessionSnapshot] construction (OPT-1 / iOS-R1).
+  List<int> cat0JudgeDetailView() {
     final m = matrix[0];
     final f = _FastLateDir.fast.index;
     final l = _FastLateDir.late.index;
-    final jhv = m[_JudgeTier.justiceHeaven.index][0] +
+    _cat0DetailBuf[0] = m[_JudgeTier.attack.index][f];
+    _cat0DetailBuf[1] = m[_JudgeTier.justice.index][f];
+    _cat0DetailBuf[2] = m[_JudgeTier.justiceCritical.index][f];
+    _cat0DetailBuf[3] = m[_JudgeTier.justiceHeaven.index][0] +
         m[_JudgeTier.justiceHeaven.index][1] +
         m[_JudgeTier.justiceHeaven.index][2];
-    return <int>[
-      m[_JudgeTier.attack.index][f],
-      m[_JudgeTier.justice.index][f],
-      m[_JudgeTier.justiceCritical.index][f],
-      jhv,
-      m[_JudgeTier.justiceCritical.index][l],
-      m[_JudgeTier.justice.index][l],
-      m[_JudgeTier.attack.index][l],
-    ];
+    _cat0DetailBuf[4] = m[_JudgeTier.justiceCritical.index][l];
+    _cat0DetailBuf[5] = m[_JudgeTier.justice.index][l];
+    _cat0DetailBuf[6] = m[_JudgeTier.attack.index][l];
+    return _cat0DetailView;
+  }
+
+  /// Allocates a frozen 7-element list for final [PlayResult] settlement.
+  List<int> cat0JudgeDetail() {
+    cat0JudgeDetailView();
+    return List<int>.unmodifiable(_cat0DetailBuf);
   }
 
   /// Exact integer-floor 1,010,000 formula (`0x00bb2d40`).
@@ -4634,6 +4644,7 @@ class DartJudgeSession implements ChuniJudgeSession {
   DartJudgeSession({
     required this.chart,
     this.config = const JudgeTimingConfig(),
+    this.enablePrefixCursor = true,
   }) : _timing = config.resolveNativeTiming(),
        _effectiveDiffIdx = (config.diffIdx ?? chart.diffIdx).clamp(0, 5),
        _isCustom = config.isCustom,
@@ -4938,6 +4949,7 @@ class DartJudgeSession implements ChuniJudgeSession {
   final double _timingAFrame;
   final double _timingBFrame;
   final double _stepFrame;
+  final bool enablePrefixCursor;
 
   late final _AirInputState _airInput;
   late final _ScoreCalc _scoreCalc;
@@ -4950,10 +4962,23 @@ class DartJudgeSession implements ChuniJudgeSession {
   final Map<int, List<_AirActionState>> _actionsByParent =
       <int, List<_AirActionState>>{};
 
-  final Set<int> _litSustainNoteIds = <int>{};
-  final Set<int> _completedNoteIds = <int>{};
-  final List<int> _earliestTargetPerLane = List<int>.filled(16, -1);
+  // Ping-pong double buffer for lit sustain IDs so adjacent snapshots never
+  // clobber each other while avoiding per-substep `Set.unmodifiable` copies (iOS-R1).
+  final Set<int> _litSetA = <int>{};
+  final Set<int> _litSetB = <int>{};
+  late final Set<int> _litViewA = UnmodifiableSetView<int>(_litSetA);
+  late final Set<int> _litViewB = UnmodifiableSetView<int>(_litSetB);
+  bool _useLitSetA = true;
 
+  // Monotonically growing completed ID set wrapped in a single O(1) cached view (OPT-1).
+  final Set<int> _completedNoteIds = <int>{};
+  late final Set<int> _completedNoteIdsView =
+      UnmodifiableSetView<int>(_completedNoteIds);
+  final List<int> _earliestTargetPerLane = List<int>.filled(16, -1);
+  final List<_RawJudgeOutcome> _rawOutcomesScratch = <_RawJudgeOutcome>[];
+  final List<JudgeEvent> _emittedEventsScratch = <JudgeEvent>[];
+
+  int _firstUncompletedIndex = 0;
   bool _hasStepped = false;
   double _lastFrame = 0.0;
   double _lastNowMs = 0.0;
@@ -5318,7 +5343,12 @@ class DartJudgeSession implements ChuniJudgeSession {
         safeNowMs * kMsToFrame60 + _timing.offset.music - _timingAFrame;
     _lastNowMs = safeNowMs;
 
-    final emittedEvents = <JudgeEvent>[];
+    // Flip ping-pong lit sustain buffer ONCE per `step()` call so the previous
+    // snapshot's `UnmodifiableSetView` stays intact across multi-substep catch-up.
+    _useLitSetA = !_useLitSetA;
+
+    final emittedEvents = _emittedEventsScratch;
+    emittedEvents.clear();
 
     if (!_hasStepped) {
       _hasStepped = true;
@@ -5331,7 +5361,9 @@ class DartJudgeSession implements ChuniJudgeSession {
         outEvents: emittedEvents,
       );
       _lastFrame = targetFrame;
-      return _buildSnapshot(safeNowMs, emittedEvents);
+      final snap = _buildSnapshot(safeNowMs, emittedEvents);
+      emittedEvents.clear();
+      return snap;
     }
 
     final deltaF = targetFrame - _lastFrame;
@@ -5348,7 +5380,9 @@ class DartJudgeSession implements ChuniJudgeSession {
         outEvents: emittedEvents,
       );
       _lastFrame = clampedCur;
-      return _buildSnapshot(safeNowMs, emittedEvents);
+      final snap = _buildSnapshot(safeNowMs, emittedEvents);
+      emittedEvents.clear();
+      return snap;
     }
 
     // Multi-step catch-up: intermediate substeps preserve previous `prevMask` (`airMotion = 0`),
@@ -5396,7 +5430,9 @@ class DartJudgeSession implements ChuniJudgeSession {
     );
     _lastFrame = targetFrame;
 
-    return _buildSnapshot(safeNowMs, emittedEvents);
+    final snap = _buildSnapshot(safeNowMs, emittedEvents);
+    emittedEvents.clear();
+    return snap;
   }
 
   void _runSubstep({
@@ -5440,7 +5476,20 @@ class DartJudgeSession implements ChuniJudgeSession {
     }
     final lookaheadCutoffFrame = curFrame + _maxLookaheadFrame;
 
-    for (final entry in _entries) {
+    // Monotonic completed-prefix cursor (OPT-1): `isCompleted` is irreversible
+    // and Pass 1/Pass 2 both start with `if (entry.isCompleted) continue;`, so
+    // skipping an all-completed prefix is mathematically identical to scanning from 0.
+    if (_isSortedByTimeMs && enablePrefixCursor) {
+      while (_firstUncompletedIndex < _entries.length &&
+          _entries[_firstUncompletedIndex].isCompleted) {
+        _firstUncompletedIndex++;
+      }
+    }
+    final startIdx =
+        (_isSortedByTimeMs && enablePrefixCursor) ? _firstUncompletedIndex : 0;
+
+    for (int i = startIdx; i < _entries.length; i++) {
+      final entry = _entries[i];
       if (entry.isCompleted) continue;
       if (_isSortedByTimeMs &&
           entry.note.timeMs * kMsToFrame60 > lookaheadCutoffFrame) {
@@ -5475,10 +5524,13 @@ class DartJudgeSession implements ChuniJudgeSession {
     }
 
     // 4. Pass 2 (`0x00b44580`): single mixed chart-order traversal (NO separate Pass 0 timeout!).
-    final rawOutcomes = <_RawJudgeOutcome>[];
-    _litSustainNoteIds.clear();
+    final rawOutcomes = _rawOutcomesScratch;
+    rawOutcomes.clear();
+    final currentLitSet = _useLitSetA ? _litSetA : _litSetB;
+    currentLitSet.clear();
 
-    for (final entry in _entries) {
+    for (int i = startIdx; i < _entries.length; i++) {
+      final entry = _entries[i];
       if (entry.isCompleted) continue;
       if (_isSortedByTimeMs &&
           entry.note.timeMs * kMsToFrame60 > lookaheadCutoffFrame) {
@@ -5559,7 +5611,7 @@ class DartJudgeSession implements ChuniJudgeSession {
           final gs = entry.groundSustain!;
           gs.step(ctx, _timing, _earliestTargetPerLane, rawOutcomes);
           if (gs.isLit && !gs.isCompleted) {
-            _litSustainNoteIds.add(entry.note.id);
+            currentLitSet.add(entry.note.id);
           }
           break;
 
@@ -5571,7 +5623,7 @@ class DartJudgeSession implements ChuniJudgeSession {
           final ah = entry.airHoldSlide!;
           ah.step(ctx, _airInput, _timing, rawOutcomes);
           if (ah.isLit && !ah.isCompleted) {
-            _litSustainNoteIds.add(entry.note.id);
+            currentLitSet.add(entry.note.id);
           }
           break;
 
@@ -5612,6 +5664,7 @@ class DartJudgeSession implements ChuniJudgeSession {
     for (final outcome in rawOutcomes) {
       outEvents.add(_scoreCalc.commit(outcome, substepTimeMs));
     }
+    rawOutcomes.clear();
 
     // 6. Rotate frame-to-frame touch & keep-claim bitmaps.
     _prevSliderMask32 = cellOn32;
@@ -5625,7 +5678,10 @@ class DartJudgeSession implements ChuniJudgeSession {
     final isFcLive = allJudged && _scoreCalc.miss == 0;
     final isAjLive = isFcLive && _scoreCalc.attack == 0;
     final isAjcLive = isAjLive && _scoreCalc.justice == 0;
-    final litSet = Set<int>.unmodifiable(_litSustainNoteIds);
+    final currentLitSet = _useLitSetA ? _litSetA : _litSetB;
+    final litSet = currentLitSet.isEmpty
+        ? const <int>{}
+        : (_useLitSetA ? _litViewA : _litViewB);
 
     return SessionSnapshot(
       nowMs: nowMs,
@@ -5642,15 +5698,17 @@ class DartJudgeSession implements ChuniJudgeSession {
       gaugeRatio: _scoreCalc.gaugeRatio,
       isFullCombo: isFcLive,
       isAllJustice: isAjLive,
-      recentEvents: List<JudgeEvent>.unmodifiable(recentEvents),
+      recentEvents: recentEvents.isEmpty
+          ? const <JudgeEvent>[]
+          : List<JudgeEvent>.unmodifiable(recentEvents),
       activeNoteIds: litSet,
-      completedNoteIds: Set<int>.unmodifiable(_completedNoteIds),
-      deltaHistoryMs: List<double>.unmodifiable(_scoreCalc.deltaHistoryMs),
+      completedNoteIds: _completedNoteIdsView,
+      deltaHistoryMs: const <double>[],
       litSustainNoteIds: litSet,
       justiceHeaven: _scoreCalc.justiceHeaven,
       heavenCombo: _scoreCalc.heavenCombo,
       isAllJusticeCritical: isAjcLive,
-      cat0JudgeDetail: List<int>.unmodifiable(_scoreCalc.cat0JudgeDetail()),
+      cat0JudgeDetail: _scoreCalc.cat0JudgeDetailView(),
     );
   }
 
@@ -5696,14 +5754,15 @@ class DartJudgeSession implements ChuniJudgeSession {
       justiceHeaven: _scoreCalc.justiceHeaven,
       heavenCombo: _scoreCalc.maxHeavenCombo,
       isAllJusticeCritical: isAjc,
-      cat0JudgeDetail: List<int>.unmodifiable(_scoreCalc.cat0JudgeDetail()),
+      cat0JudgeDetail: _scoreCalc.cat0JudgeDetail(),
     );
   }
 
   @override
   void dispose() {
     _disposed = true;
-    _litSustainNoteIds.clear();
+    _litSetA.clear();
+    _litSetB.clear();
   }
 
   /// Exposed for unit testing / telemetry.

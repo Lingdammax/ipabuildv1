@@ -103,7 +103,7 @@ class AuthenticStageSpriteSpecs {
   }
 
   /// Returns `true` when [relPath] points to a verified non-DUMMY stage ID so
-  /// mobile renderers can skip an expensive GPU->CPU `toByteData()` readback.
+  /// mobile renderers can skip even the CPU 4-corner DUMMY stage check.
   static bool isVerifiedRealStagePath(String? relPath) {
     if (relPath == null || relPath.trim().isEmpty) return false;
     final match = _stagePathIdRe.firstMatch(relPath);
@@ -923,9 +923,756 @@ class NoteTextureAtlas extends ChangeNotifier {
 
   bool get hasAnyTexture => loadedCount > 0;
 
+  /// Returns `true` on mobile platforms (Android and iOS, excluding web) where
+  /// textures are capped at 2048px, decoded with bounded concurrency, and heavy
+  /// 4K v20 flipbooks default to `false`.
+  static bool get isMobile =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
+  static const List<({String family, List<int> widths, bool loadAdditive, bool loadSecondary})>
+      _noteFamilySpecs = <({
+    String family,
+    List<int> widths,
+    bool loadAdditive,
+    bool loadSecondary,
+  })>[
+    (family: 'tap', widths: <int>[1, 2, 4, 8, 16], loadAdditive: false, loadSecondary: false),
+    (family: 'extap', widths: <int>[1, 2, 4, 5, 8, 16], loadAdditive: false, loadSecondary: true),
+    (family: 'hold', widths: <int>[1, 2, 4, 8, 16], loadAdditive: false, loadSecondary: false),
+    (family: 'holdend', widths: <int>[2, 4, 8], loadAdditive: false, loadSecondary: false),
+    (family: 'slide', widths: <int>[1, 2, 4, 8, 16], loadAdditive: false, loadSecondary: false),
+    (family: 'slideend', widths: <int>[2, 4, 8], loadAdditive: false, loadSecondary: false),
+    (family: 'flick', widths: <int>[1, 2, 4, 8, 16], loadAdditive: false, loadSecondary: false),
+    (family: 'ahtap', widths: <int>[2, 4, 8], loadAdditive: false, loadSecondary: false),
+    (family: 'ahact', widths: <int>[2, 4, 8], loadAdditive: false, loadSecondary: true),
+    (family: 'dmg', widths: <int>[2, 4, 5, 8], loadAdditive: false, loadSecondary: true),
+    (family: 'airup', widths: <int>[2, 4, 8], loadAdditive: true, loadSecondary: false),
+    (family: 'airuptilt', widths: <int>[2, 4, 8], loadAdditive: true, loadSecondary: false),
+    (family: 'airdw', widths: <int>[2, 4, 8], loadAdditive: true, loadSecondary: false),
+    (family: 'airdwtilt', widths: <int>[2, 4, 8], loadAdditive: true, loadSecondary: false),
+  ];
+
+  static const List<String> _batch2AfbPaths = <String>[
+    AuthenticStageSpriteSpecs.afbComboCount,
+    AuthenticStageSpriteSpecs.afbScoreCount,
+    AuthenticStageSpriteSpecs.afbTapText,
+    AuthenticStageSpriteSpecs.afbTapTextAirAction,
+    AuthenticStageSpriteSpecs.afbTapKeyBeam,
+    AuthenticStageSpriteSpecs.afbAirBounceKeyBeam,
+    AuthenticStageSpriteSpecs.afbTapBomb,
+    AuthenticStageSpriteSpecs.afbTapReactionV10,
+    AuthenticStageSpriteSpecs.afbFlickReactionV10,
+    AuthenticStageSpriteSpecs.afbFlickBomb,
+    AuthenticStageSpriteSpecs.afbSlideKeep,
+    AuthenticStageSpriteSpecs.afbAirBomb01,
+    AuthenticStageSpriteSpecs.afbAirDownBomb01,
+    AuthenticStageSpriteSpecs.afbExNoteNml,
+    AuthenticStageSpriteSpecs.afbBorderCount,
+  ];
+
+  static const List<String> _batch4StandalonePaths = <String>[
+    AuthenticStageSpriteSpecs.playingHudPath,
+    AuthenticStageSpriteSpecs.fieldJointPath,
+    AuthenticStageSpriteSpecs.holdJointPath,
+    AuthenticStageSpriteSpecs.slideJointPath,
+    AuthenticStageSpriteSpecs.slideJointEffectPath,
+    AuthenticStageSpriteSpecs.slideLinePath,
+    AuthenticStageSpriteSpecs.airHoldSlideJointPath,
+    AuthenticStageSpriteSpecs.airHoldLinePath,
+    AuthenticStageSpriteSpecs.airHoldLinePinkPath,
+    AuthenticStageSpriteSpecs.airHoldRoofPath,
+    AuthenticStageSpriteSpecs.airHoldRoofPinkPath,
+    AuthenticStageSpriteSpecs.airLadLinePath,
+    AuthenticStageSpriteSpecs.airTrainPath,
+    AuthenticStageSpriteSpecs.fallbackFieldWallPath,
+  ];
+
+  static final Expando<Future<void>> _inFlightPrewarm =
+      Expando<Future<void>>('note_texture_atlas_prewarm');
+
+  static ({
+    String lineColorRaw,
+    String lineColorKey,
+    String effectiveStageBg,
+    String effectiveNfAfb,
+    String effectiveBaseAfb,
+    String effectiveFrame,
+  }) _resolveEffectivePaths({
+    required String fallbackLineColor,
+    String? stageBackgroundPath,
+    String? stageNotesFieldAfbPath,
+    String? stageBaseAfbPath,
+    String? stageLineColor,
+    String? framePath,
+  }) {
+    // Guard against Sega's blank `"設定なし"` (`stage099999`) AND the 83 yellow
+    // `DUMMY / CHU_UI_Stage 960x450` placeholder stages (including `stage000001..000010`);
+    // upgrade cleanly to verified real CHUNITHM VERSE `stage000011` / real fallbacks!
+    final isPlaceholderStage =
+        AuthenticStageSpriteSpecs.isKnownDummyStagePath(stageBackgroundPath);
+
+    final rawColor = isPlaceholderStage
+        ? AuthenticStageSpriteSpecs.defaultStageLineColor
+        : (stageLineColor ?? fallbackLineColor);
+    final lineColorKey = _sanitizeLineColor(rawColor.toLowerCase());
+
+    final effectiveStageBg = (!isPlaceholderStage &&
+            stageBackgroundPath != null &&
+            stageBackgroundPath.isNotEmpty)
+        ? stageBackgroundPath
+        : AuthenticStageSpriteSpecs.defaultStageBackdropPath;
+    final effectiveNfAfb = (!isPlaceholderStage &&
+            stageNotesFieldAfbPath != null &&
+            stageNotesFieldAfbPath.isNotEmpty)
+        ? stageNotesFieldAfbPath
+        : AuthenticStageSpriteSpecs.defaultStageNotesFieldAfb;
+    final effectiveBaseAfb = (!isPlaceholderStage &&
+            stageBaseAfbPath != null &&
+            stageBaseAfbPath.isNotEmpty)
+        ? stageBaseAfbPath
+        : AuthenticStageSpriteSpecs.defaultStageBaseAfb;
+    final effectiveFrame = (framePath != null && framePath.isNotEmpty)
+        ? framePath
+        : AuthenticStageSpriteSpecs.defaultFramePath;
+
+    return (
+      lineColorRaw: rawColor,
+      lineColorKey: lineColorKey,
+      effectiveStageBg: effectiveStageBg,
+      effectiveNfAfb: effectiveNfAfb,
+      effectiveBaseAfb: effectiveBaseAfb,
+      effectiveFrame: effectiveFrame,
+    );
+  }
+
+  static ({List<EmbeddedDdsEntry>? entries, bool resolved})
+      _lookupCachedEmbeddedWithFlatFallback(
+    ArcadeTextureAtlas atlas,
+    String relPath, {
+    int? maxDimension,
+  }) {
+    final primary = atlas.getCachedEmbeddedTextures(
+      relPath,
+      maxDimension: maxDimension,
+    );
+    if (primary != null && primary.isNotEmpty) {
+      return (entries: primary, resolved: true);
+    }
+    bool allChecked = primary != null;
+    for (final alt in AuthenticStageSpriteSpecs.flatAssetFallbackPaths(relPath)) {
+      final entries = atlas.getCachedEmbeddedTextures(
+        alt,
+        maxDimension: maxDimension,
+      );
+      if (entries != null && entries.isNotEmpty) {
+        return (entries: entries, resolved: true);
+      }
+      if (entries == null) {
+        allChecked = false;
+      }
+    }
+    if (allChecked) {
+      return (entries: const <EmbeddedDdsEntry>[], resolved: true);
+    }
+    return (entries: null, resolved: false);
+  }
+
+  static ({ui.Image? image, bool resolved}) _lookupCachedTextureWithFlatFallback(
+    ArcadeTextureAtlas atlas,
+    String relPath, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) {
+    final candidates = <String>[
+      relPath,
+      ...AuthenticStageSpriteSpecs.flatAssetFallbackPaths(relPath),
+    ];
+    for (final cand in candidates) {
+      if (rejectYellowDummyStage && atlas.isCachedYellowDummyStage(cand)) {
+        continue;
+      }
+      final img = atlas.getCached(cand, maxDimension: maxDimension);
+      if (img != null) {
+        return (image: img, resolved: true);
+      }
+      if (!atlas.hasCachedTextureEntry(cand, maxDimension: maxDimension)) {
+        return (image: null, resolved: false);
+      }
+    }
+    return (image: null, resolved: true);
+  }
+
+  static ({ui.Image? image, bool resolved}) _lookupCachedFirstTexture(
+    ArcadeTextureAtlas atlas,
+    List<String> paths, {
+    int? maxDimension,
+    bool filterDummyStage = false,
+  }) {
+    final tried = <String>{};
+    for (final p in paths) {
+      if (p.isEmpty || !tried.add(p)) continue;
+      if (filterDummyStage &&
+          AuthenticStageSpriteSpecs.isKnownDummyStagePath(p)) {
+        continue;
+      }
+      final rejectDummy = filterDummyStage &&
+          !AuthenticStageSpriteSpecs.isVerifiedRealStagePath(p);
+      final hit = _lookupCachedTextureWithFlatFallback(
+        atlas,
+        p,
+        maxDimension: maxDimension,
+        rejectYellowDummyStage: rejectDummy,
+      );
+      if (hit.image != null) {
+        return (image: hit.image, resolved: true);
+      }
+      if (!hit.resolved) {
+        return (image: null, resolved: false);
+      }
+    }
+    return (image: null, resolved: true);
+  }
+
+  void _applyNfEntries(List<EmbeddedDdsEntry> nfEntries) {
+    if (nfEntries.isEmpty) return;
+    _stageDeckFloor = nfEntries[0].image;
+    for (final e in nfEntries) {
+      if (e.name.toLowerCase().contains('side')) {
+        _stageSideRail = e.image;
+        break;
+      }
+    }
+    _stageSideRail ??= nfEntries.length > 2 ? nfEntries[2].image : null;
+  }
+
+  void _applyBaseAfbEntries(List<EmbeddedDdsEntry> stEntries) {
+    if (stEntries.isEmpty) return;
+    _stageRing0 = stEntries[0].image;
+    if (stEntries.length > 1) _stageRing1 = stEntries[1].image;
+  }
+
+  void _applyBatch2Afb(int index, List<EmbeddedDdsEntry> entries) {
+    switch (index) {
+      case 0:
+        if (entries.isNotEmpty) _comboDigits = entries[0].image;
+        if (entries.length > 1) _comboLabel = entries[1].image;
+        break;
+      case 1:
+        if (entries.isNotEmpty) _scoreLabel = entries[0].image;
+        if (entries.length > 1) _scoreDigits = entries[1].image;
+        if (entries.length > 2) _scoreComma = entries[2].image;
+        break;
+      case 2:
+        if (entries.isNotEmpty) _judgeTextAtlas = entries[0].image;
+        if (entries.length > 1) _judgeJCritHeaven = entries[1].image;
+        break;
+      case 3:
+        if (entries.length > 1) _judgeAirActionArch = entries[1].image;
+        if (entries.length > 2) _judgeAirActionFL = entries[2].image;
+        break;
+      case 4:
+        if (entries.isNotEmpty) _tapKeyBeam = entries[0].image;
+        break;
+      case 5:
+        if (entries.isNotEmpty) _airBounceKeyBeam = entries[0].image;
+        break;
+      case 6:
+        if (entries.isNotEmpty) _tapBombYellow = entries[0].image;
+        if (entries.length > 1) _tapBombOrange = entries[1].image;
+        if (entries.length > 2) _tapBombGreen = entries[2].image;
+        break;
+      case 7:
+        if (entries.length > 6) {
+          _tapFlash = entries[1].image;
+          _tapUzuA = entries[2].image;
+          _tapHamonRing = entries[3].image;
+          _tapUzuJC = entries[5].image;
+          _tapUzuJ = entries[6].image;
+        }
+        break;
+      case 8:
+        if (entries.isNotEmpty) _flickArrow = entries[0].image;
+        break;
+      case 9:
+        if (entries.isNotEmpty) _flickBombStar01 = entries[0].image;
+        if (entries.length > 1) _flickBombStar02 = entries[1].image;
+        break;
+      case 10:
+        if (entries.isNotEmpty) _slideKeepRing = entries[0].image;
+        if (entries.length > 1) _slideKeepBall = entries[1].image;
+        if (entries.length > 2) _slideKeepLightning = entries[2].image;
+        break;
+      case 11:
+        if (entries.length > 1) _airBombGlowline = entries[1].image;
+        if (entries.length > 2) _airBombBelt = entries[2].image;
+        if (entries.length > 6) _airBombFlareYellow = entries[6].image;
+        break;
+      case 12:
+        if (entries.length > 2) _airDownBombBelt = entries[2].image;
+        break;
+      case 13:
+        if (entries.isNotEmpty) _exNoteAwa01 = entries[0].image;
+        if (entries.length > 4) _exNoteRing = entries[4].image;
+        break;
+      case 14:
+        if (entries.isNotEmpty) _borderDigits = entries[0].image;
+        if (entries.length > 1) _borderComma = entries[1].image;
+        if (entries.length > 2) _borderLabels = entries[2].image;
+        break;
+    }
+  }
+
+  void _applyNoteSvoEntries(
+    String family,
+    int w,
+    List<EmbeddedDdsEntry> entries, {
+    required bool loadAdditive,
+    required bool loadSecondary,
+  }) {
+    if (entries.isEmpty) return;
+    final bodyIdx = AuthenticStageSpriteSpecs.svoBodyDdsIndex(family, w);
+    if (bodyIdx < entries.length) {
+      _noteBodies.putIfAbsent(family, () => <int, ui.Image>{})[w] =
+          entries[bodyIdx].image;
+    }
+    if (loadAdditive) {
+      final effIdx = AuthenticStageSpriteSpecs.svoEffectDdsIndex(family, w);
+      if (effIdx < entries.length) {
+        _noteAdditives.putIfAbsent(family, () => <int, ui.Image>{})[w] =
+            entries[effIdx].image;
+      }
+    }
+    if (loadSecondary && w == 4) {
+      if (family == 'extap' && entries.length > 1) {
+        _exTapShimmer ??= entries[1].image;
+      } else if (family == 'ahact' && entries.length > 1) {
+        _airActionRim ??= entries[1].image;
+      } else if (family == 'dmg' && entries.length > 2) {
+        _damageBiri04 ??= entries[1].image;
+        _damageBiriEf01 ??= entries[2].image;
+      }
+    }
+  }
+
+  void _applyBatch4Standalone(int idx, ui.Image? img) {
+    if (img == null) return;
+    switch (idx) {
+      case 0:
+        _playingHudSheet = img;
+        break;
+      case 1:
+        _fieldJoint = img;
+        break;
+      case 2:
+        _holdJoint = img;
+        break;
+      case 3:
+        _slideJoint = img;
+        break;
+      case 4:
+        _slideJointEffect = img;
+        break;
+      case 5:
+        _slideLine = img;
+        break;
+      case 6:
+        _airHoldSlideJoint = img;
+        break;
+      case 7:
+        _airHoldLine = img;
+        break;
+      case 8:
+        _airHoldLinePink = img;
+        break;
+      case 9:
+        _airHoldRoof = img;
+        break;
+      case 10:
+        _airHoldRoofPink = img;
+        break;
+      case 11:
+        _airLadLine = img;
+        break;
+      case 12:
+        _airTrain = img;
+        break;
+      case 13:
+        _fieldWall = img;
+        break;
+    }
+  }
+
+  /// Synchronously binds all already-cached core `.svo`, `.afb`, and `.dds`
+  /// textures (plus stage backdrop / frame / HUD if cached) from [atlas]
+  /// (defaulting to [ArcadeTextureAtlas.instance]) in 0ms without microtasks or
+  /// redundant `notifyListeners()`.
+  ///
+  /// Returns `true` when ALL requested gameplay textures are already bound (so
+  /// callers can skip [loadAuthenticArcadeAssets] entirely). Returns `false`
+  /// when any texture (such as an uncached stage background or unwarmed core
+  /// bundle) still needs asynchronous decoding via [loadAuthenticArcadeAssets];
+  /// any textures that WERE cached remain bound.
+  bool tryBindCachedAssetsSynchronously(
+    ArcadeTextureAtlas? atlas, {
+    String? stageBackgroundPath,
+    String? stageNotesFieldAfbPath,
+    String? stageBaseAfbPath,
+    String? stageLineColor,
+    String? framePath,
+    bool? includeHighResReactionFlipbooks,
+  }) {
+    if (_disposed) return false;
+    final effectiveAtlas = atlas ?? ArcadeTextureAtlas.instance;
+    if (effectiveAtlas.cachedTextureCount == 0 &&
+        effectiveAtlas.cachedEmbeddedBundleCount == 0) {
+      return false;
+    }
+
+    final paths = _resolveEffectivePaths(
+      fallbackLineColor: _stageLineColor,
+      stageBackgroundPath: stageBackgroundPath,
+      stageNotesFieldAfbPath: stageNotesFieldAfbPath,
+      stageBaseAfbPath: stageBaseAfbPath,
+      stageLineColor: stageLineColor,
+      framePath: framePath,
+    );
+    _stageLineColor = paths.lineColorRaw;
+
+    final mobile = isMobile;
+    final int? mobileMaxDim = mobile ? 2048 : null;
+    final bool loadV20 = includeHighResReactionFlipbooks ?? !mobile;
+
+    bool allResolved = true;
+
+    // Batch 1: Stage nf_*.afb + st_*.afb + SVO lines
+    var nfHit = _lookupCachedEmbeddedWithFlatFallback(
+      effectiveAtlas,
+      paths.effectiveNfAfb,
+      maxDimension: mobileMaxDim,
+    );
+    if (!nfHit.resolved) {
+      allResolved = false;
+    } else if (nfHit.entries!.isEmpty &&
+        paths.effectiveNfAfb != 'data/A000/stage/stage099999/nf_99999.afb') {
+      nfHit = _lookupCachedEmbeddedWithFlatFallback(
+        effectiveAtlas,
+        'data/A000/stage/stage099999/nf_99999.afb',
+        maxDimension: mobileMaxDim,
+      );
+      if (!nfHit.resolved) allResolved = false;
+    }
+    if (nfHit.entries != null && nfHit.entries!.isNotEmpty) {
+      _applyNfEntries(nfHit.entries!);
+    }
+
+    final stHit = _lookupCachedEmbeddedWithFlatFallback(
+      effectiveAtlas,
+      paths.effectiveBaseAfb,
+      maxDimension: mobileMaxDim,
+    );
+    if (!stHit.resolved) {
+      allResolved = false;
+    } else if (stHit.entries!.isNotEmpty) {
+      _applyBaseAfbEntries(stHit.entries!);
+    }
+
+    final goalHit = _lookupCachedEmbeddedWithFlatFallback(
+      effectiveAtlas,
+      AuthenticStageSpriteSpecs.svoGoalLine,
+      maxDimension: mobileMaxDim,
+    );
+    if (!goalHit.resolved) {
+      allResolved = false;
+    } else if (goalHit.entries!.isNotEmpty) {
+      _goalLine = goalHit.entries![0].image;
+    }
+
+    final barHit = _lookupCachedEmbeddedWithFlatFallback(
+      effectiveAtlas,
+      AuthenticStageSpriteSpecs.svoBarLineWhite,
+      maxDimension: mobileMaxDim,
+    );
+    if (!barHit.resolved) {
+      allResolved = false;
+    } else if (barHit.entries!.isNotEmpty) {
+      _barLineWhite = barHit.entries![0].image;
+    }
+
+    var majorHit = _lookupCachedEmbeddedWithFlatFallback(
+      effectiveAtlas,
+      'data/svo/chu_notesfield_line_${paths.lineColorKey}_04_v10.svo',
+      maxDimension: mobileMaxDim,
+    );
+    if (!majorHit.resolved) {
+      allResolved = false;
+    } else if (majorHit.entries!.isEmpty && paths.lineColorKey != 'orange') {
+      majorHit = _lookupCachedEmbeddedWithFlatFallback(
+        effectiveAtlas,
+        AuthenticStageSpriteSpecs.svoNotesFieldLineOrange04,
+        maxDimension: mobileMaxDim,
+      );
+      if (!majorHit.resolved) allResolved = false;
+    }
+    if (majorHit.entries != null && majorHit.entries!.isNotEmpty) {
+      _notesFieldLineMajor = majorHit.entries![0].image;
+    }
+
+    var minorHit = _lookupCachedEmbeddedWithFlatFallback(
+      effectiveAtlas,
+      'data/svo/chu_notesfield_line_${paths.lineColorKey}_08_v10.svo',
+      maxDimension: mobileMaxDim,
+    );
+    if (!minorHit.resolved) {
+      allResolved = false;
+    } else if (minorHit.entries!.isEmpty && paths.lineColorKey != 'orange') {
+      minorHit = _lookupCachedEmbeddedWithFlatFallback(
+        effectiveAtlas,
+        AuthenticStageSpriteSpecs.svoNotesFieldLineOrange08,
+        maxDimension: mobileMaxDim,
+      );
+      if (!minorHit.resolved) allResolved = false;
+    }
+    if (minorHit.entries != null && minorHit.entries!.isNotEmpty) {
+      _notesFieldLineMinor = minorHit.entries![0].image;
+    }
+
+    final shadowHit = _lookupCachedEmbeddedWithFlatFallback(
+      effectiveAtlas,
+      AuthenticStageSpriteSpecs.svoAirHoldShadow04,
+      maxDimension: mobileMaxDim,
+    );
+    if (!shadowHit.resolved) {
+      allResolved = false;
+    } else if (shadowHit.entries!.isNotEmpty) {
+      _airHoldShadow = shadowHit.entries![0].image;
+    }
+
+    // Batch 2: Bitmap Counters, Judge Art & Core Additive FX (.afb + PNG fallbacks)
+    for (int i = 0; i < _batch2AfbPaths.length; i++) {
+      final hit = _lookupCachedEmbeddedWithFlatFallback(
+        effectiveAtlas,
+        _batch2AfbPaths[i],
+        maxDimension: mobileMaxDim,
+      );
+      if (!hit.resolved) {
+        allResolved = false;
+      } else if (hit.entries!.isNotEmpty) {
+        _applyBatch2Afb(i, hit.entries!);
+      }
+    }
+
+    if (_judgeTextAtlas == null) {
+      final r = _lookupCachedFirstTexture(
+        effectiveAtlas,
+        const <String>[
+          'judge/chu_ef_textset_full.png',
+          'extracted_ui_kit/judge/chu_ef_textset_full.png',
+        ],
+        maxDimension: mobileMaxDim,
+      );
+      if (!r.resolved) allResolved = false;
+      if (r.image != null) _judgeTextAtlas = r.image;
+    }
+    if (_borderLabels == null) {
+      final r = _lookupCachedFirstTexture(
+        effectiveAtlas,
+        const <String>[
+          'digits/border/border.png',
+          'extracted_ui_kit/digits/border/border.png',
+        ],
+        maxDimension: mobileMaxDim,
+      );
+      if (!r.resolved) allResolved = false;
+      if (r.image != null) _borderLabels = r.image;
+    }
+    if (_comboDigits == null) {
+      final r = _lookupCachedFirstTexture(
+        effectiveAtlas,
+        const <String>[
+          'digits/combo/sheet.png',
+          'extracted_ui_kit/digits/combo/sheet.png',
+        ],
+        maxDimension: mobileMaxDim,
+      );
+      if (!r.resolved) allResolved = false;
+      if (r.image != null) _comboDigits = r.image;
+    }
+    if (_comboLabel == null) {
+      final r = _lookupCachedFirstTexture(
+        effectiveAtlas,
+        const <String>[
+          'digits/combo/label_combo.png',
+          'extracted_ui_kit/digits/combo/label_combo.png',
+        ],
+        maxDimension: mobileMaxDim,
+      );
+      if (!r.resolved) allResolved = false;
+      if (r.image != null) _comboLabel = r.image;
+    }
+
+    // Batch 3: 14 SVO Note Families
+    for (final spec in _noteFamilySpecs) {
+      for (final w in spec.widths) {
+        final hit = _lookupCachedEmbeddedWithFlatFallback(
+          effectiveAtlas,
+          AuthenticStageSpriteSpecs.svoPath(spec.family, w),
+          maxDimension: mobileMaxDim,
+        );
+        if (!hit.resolved) {
+          allResolved = false;
+        } else if (hit.entries!.isNotEmpty) {
+          _applyNoteSvoEntries(
+            spec.family,
+            w,
+            hit.entries!,
+            loadAdditive: spec.loadAdditive,
+            loadSecondary: spec.loadSecondary,
+          );
+        }
+      }
+    }
+
+    // Batch 4: Stage backdrop, decorative frame, Top HUD & standalone DDS ribbons
+    final stageHit = _lookupCachedFirstTexture(
+      effectiveAtlas,
+      <String>[
+        paths.effectiveStageBg,
+        ...AuthenticStageSpriteSpecs.verifiedRealStageBackdropFallbacks,
+      ],
+      maxDimension: mobileMaxDim,
+      filterDummyStage: true,
+    );
+    if (!stageHit.resolved) {
+      allResolved = false;
+    } else if (stageHit.image != null) {
+      _stageBackground = stageHit.image;
+    }
+
+    final frameHit = _lookupCachedFirstTexture(
+      effectiveAtlas,
+      <String>[
+        paths.effectiveFrame,
+        AuthenticStageSpriteSpecs.defaultFramePath,
+        AuthenticStageSpriteSpecs.fallbackFramePath,
+      ],
+      maxDimension: mobileMaxDim,
+    );
+    if (!frameHit.resolved) {
+      allResolved = false;
+    } else if (frameHit.image != null) {
+      _decorativeFrame = frameHit.image;
+    }
+
+    for (int i = 0; i < _batch4StandalonePaths.length; i++) {
+      final hit = _lookupCachedTextureWithFlatFallback(
+        effectiveAtlas,
+        _batch4StandalonePaths[i],
+        maxDimension: mobileMaxDim,
+      );
+      if (!hit.resolved) {
+        allResolved = false;
+      } else if (hit.image != null) {
+        _applyBatch4Standalone(i, hit.image);
+      }
+    }
+
+    // Batch 5 (optional): High-res v20 Starburst Flipbooks
+    if (loadV20) {
+      final v20Hit = _lookupCachedEmbeddedWithFlatFallback(
+        effectiveAtlas,
+        AuthenticStageSpriteSpecs.afbTapReactionV20,
+        maxDimension: 2048,
+      );
+      if (!v20Hit.resolved) {
+        allResolved = false;
+      } else if (v20Hit.entries!.length >= 3) {
+        _tapReactionA = v20Hit.entries![0].image;
+        _tapReactionJC = v20Hit.entries![1].image;
+        _tapReactionJ = v20Hit.entries![2].image;
+      }
+    }
+
+    if (hasAnyTexture) {
+      _authenticLoaded = true;
+    }
+    if (allResolved) {
+      _hasAttemptedLoad = true;
+    }
+    return allResolved;
+  }
+
+  /// Idle prewarm helper that decodes all core gameplay `.svo`, `.afb`, and
+  /// standalone `.dds` textures (plus optional stage/frame) into [arcadeAtlas]
+  /// (defaulting to [ArcadeTextureAtlas.instance]) using the persistent
+  /// background Isolate and mobile bounded concurrency.
+  ///
+  /// Call once after song library mounts (`ChuniAppController`) so subsequent
+  /// gameplay entries hit [tryBindCachedAssetsSynchronously] in 0ms!
+  /// Concurrent calls on the same [ArcadeTextureAtlas] share one in-flight task.
+  static Future<void> prewarmCoreArcadeAssets({
+    ArcadeTextureAtlas? arcadeAtlas,
+    ChuniEngineBridge? bridge,
+    String? stageBackgroundPath,
+    String? stageNotesFieldAfbPath,
+    String? stageBaseAfbPath,
+    String? stageLineColor,
+    String? framePath,
+    bool? includeHighResReactionFlipbooks,
+  }) {
+    final atlas = arcadeAtlas ?? ArcadeTextureAtlas.instance;
+    final existing = _inFlightPrewarm[atlas];
+    if (existing != null) return existing;
+
+    final future = () async {
+      final temp = NoteTextureAtlas();
+      try {
+        if (temp.tryBindCachedAssetsSynchronously(
+          atlas,
+          stageBackgroundPath: stageBackgroundPath,
+          stageNotesFieldAfbPath: stageNotesFieldAfbPath,
+          stageBaseAfbPath: stageBaseAfbPath,
+          stageLineColor: stageLineColor,
+          framePath: framePath,
+          includeHighResReactionFlipbooks: includeHighResReactionFlipbooks,
+        )) {
+          return;
+        }
+        await temp.loadAuthenticArcadeAssets(
+          arcadeAtlas: atlas,
+          bridge: bridge,
+          stageBackgroundPath: stageBackgroundPath,
+          stageNotesFieldAfbPath: stageNotesFieldAfbPath,
+          stageBaseAfbPath: stageBaseAfbPath,
+          stageLineColor: stageLineColor,
+          framePath: framePath,
+          includeHighResReactionFlipbooks: includeHighResReactionFlipbooks,
+        );
+      } finally {
+        temp.dispose();
+      }
+    }();
+
+    _inFlightPrewarm[atlas] = future;
+    future.whenComplete(() {
+      if (identical(_inFlightPrewarm[atlas], future)) {
+        _inFlightPrewarm[atlas] = null;
+      }
+    });
+    return future;
+  }
+
   /// Loads ALL authentic CHUNITHM X-VERSE stage, note SVO, DDS ribbon, AFB
   /// bitmap counter, judge art, and additive particle FX textures via
   /// [ArcadeTextureAtlas].
+  ///
+  /// Binds already-cached textures synchronously first, skipping already-cached
+  /// bundles/textures so stage switches only decode the newly requested assets.
+  /// On mobile (Android & iOS), caps textures at 2048px, uses bounded
+  /// concurrency (`2..3`), offloads DDS decoding/premultiplication to the
+  /// background Isolate, and defaults [includeHighResReactionFlipbooks] to
+  /// `false` (crisp low-VRAM v10 modular FX unless explicitly opted in).
   ///
   /// Gracefully degrades to whatever textures are available (and never throws
   /// in headless test environments where `E:/Game/mate/` is absent).
@@ -937,7 +1684,7 @@ class NoteTextureAtlas extends ChangeNotifier {
     String? stageBaseAfbPath,
     String? stageLineColor,
     String? framePath,
-    bool includeHighResReactionFlipbooks = true,
+    bool? includeHighResReactionFlipbooks,
   }) async {
     if (_disposed || _isLoading) return;
     _isLoading = true;
@@ -947,46 +1694,40 @@ class NoteTextureAtlas extends ChangeNotifier {
     }
 
     try {
-      // Guard against Sega's blank `"設定なし"` (`stage099999`) AND the 83 yellow
-      // `DUMMY / CHU_UI_Stage 960x450` placeholder stages (including `stage000001..000010`);
-      // upgrade cleanly to verified real CHUNITHM VERSE `stage000011` / real fallbacks!
-      final isPlaceholderStage =
-          AuthenticStageSpriteSpecs.isKnownDummyStagePath(stageBackgroundPath);
+      final mobile = isMobile;
+      final int? mobileMaxDim = mobile ? 2048 : null;
+      final bool loadV20 = includeHighResReactionFlipbooks ?? !mobile;
 
-      final rawColor = isPlaceholderStage
-          ? AuthenticStageSpriteSpecs.defaultStageLineColor
-          : (stageLineColor ?? _stageLineColor);
-      _stageLineColor = rawColor;
-      final lineColorKey = _sanitizeLineColor(rawColor.toLowerCase());
+      // 0ms synchronous cache-hit fast path: bind everything already cached!
+      final alreadyComplete = tryBindCachedAssetsSynchronously(
+        atlas,
+        stageBackgroundPath: stageBackgroundPath,
+        stageNotesFieldAfbPath: stageNotesFieldAfbPath,
+        stageBaseAfbPath: stageBaseAfbPath,
+        stageLineColor: stageLineColor,
+        framePath: framePath,
+        includeHighResReactionFlipbooks: loadV20,
+      );
+      if (alreadyComplete) {
+        return;
+      }
 
-      final effectiveStageBg = (!isPlaceholderStage &&
-              stageBackgroundPath != null &&
-              stageBackgroundPath.isNotEmpty)
-          ? stageBackgroundPath
-          : AuthenticStageSpriteSpecs.defaultStageBackdropPath;
-      final effectiveNfAfb = (!isPlaceholderStage &&
-              stageNotesFieldAfbPath != null &&
-              stageNotesFieldAfbPath.isNotEmpty)
-          ? stageNotesFieldAfbPath
-          : AuthenticStageSpriteSpecs.defaultStageNotesFieldAfb;
-      final effectiveBaseAfb = (!isPlaceholderStage &&
-              stageBaseAfbPath != null &&
-              stageBaseAfbPath.isNotEmpty)
-          ? stageBaseAfbPath
-          : AuthenticStageSpriteSpecs.defaultStageBaseAfb;
-      final effectiveFrame = (framePath != null && framePath.isNotEmpty)
-          ? framePath
-          : AuthenticStageSpriteSpecs.defaultFramePath;
-
-      final isAndroidMobile =
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-      final int? mobileMaxDim = isAndroidMobile ? 2048 : null;
+      final paths = _resolveEffectivePaths(
+        fallbackLineColor: _stageLineColor,
+        stageBackgroundPath: stageBackgroundPath,
+        stageNotesFieldAfbPath: stageNotesFieldAfbPath,
+        stageBaseAfbPath: stageBaseAfbPath,
+        stageLineColor: stageLineColor,
+        framePath: framePath,
+      );
+      _stageLineColor = paths.lineColorRaw;
 
       Future<List<T>> runBounded<T>(
         List<Future<T> Function()> tasks, {
-        int concurrency = 4,
+        int concurrency = 3,
       }) async {
-        if (!isAndroidMobile) {
+        if (tasks.isEmpty) return <T>[];
+        if (!mobile) {
           return Future.wait<T>(tasks.map((fn) => fn()));
         }
         final results = <T>[];
@@ -1004,97 +1745,101 @@ class NoteTextureAtlas extends ChangeNotifier {
       }
 
       // Batch 1: Stage nf_*.afb + st_*.afb + SVO goalline/barline/lane lines
-      // (loaded via loadEmbeddedTextures so ArcadeTextureAtlas keeps them pinned
-      // in _embeddedCache and never evicts them).
-      final batch1 = await runBounded<List<EmbeddedDdsEntry>>(
-        <Future<List<EmbeddedDdsEntry>> Function()>[
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            effectiveNfAfb,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            effectiveBaseAfb,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.svoGoalLine,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.svoBarLineWhite,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            'data/svo/chu_notesfield_line_${lineColorKey}_04_v10.svo',
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            'data/svo/chu_notesfield_line_${lineColorKey}_08_v10.svo',
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.svoAirHoldShadow04,
-            maxDimension: mobileMaxDim,
-          ),
-        ],
-        concurrency: 3,
-      );
-      if (_disposed || batch1.length < 7) return;
+      // (skipping items already bound from cache to avoid unnecessary yields).
+      final batch1Paths = <String>[
+        paths.effectiveNfAfb,
+        paths.effectiveBaseAfb,
+        AuthenticStageSpriteSpecs.svoGoalLine,
+        AuthenticStageSpriteSpecs.svoBarLineWhite,
+        'data/svo/chu_notesfield_line_${paths.lineColorKey}_04_v10.svo',
+        'data/svo/chu_notesfield_line_${paths.lineColorKey}_08_v10.svo',
+        AuthenticStageSpriteSpecs.svoAirHoldShadow04,
+      ];
+      final batch1Results = List<List<EmbeddedDdsEntry>?>.filled(7, null);
+      final batch1Tasks = <Future<void> Function()>[];
+      for (int i = 0; i < batch1Paths.length; i++) {
+        final hit = _lookupCachedEmbeddedWithFlatFallback(
+          atlas,
+          batch1Paths[i],
+          maxDimension: mobileMaxDim,
+        );
+        if (hit.resolved) {
+          batch1Results[i] = hit.entries!;
+        } else {
+          final idx = i;
+          batch1Tasks.add(() async {
+            batch1Results[idx] = await _loadEmbeddedWithFlatFallback(
+              atlas,
+              batch1Paths[idx],
+              maxDimension: mobileMaxDim,
+            );
+          });
+        }
+      }
+      if (batch1Tasks.isNotEmpty) {
+        await runBounded<void>(batch1Tasks, concurrency: 3);
+      }
+      if (_disposed) return;
 
-      var nfEntries = batch1[0];
+      var nfEntries = batch1Results[0] ?? const <EmbeddedDdsEntry>[];
       // Modern stages (e.g. stage000011 VERSE, stage000010 LUMINOUS) ship a
       // thin 31KB nf_*.afb stub referencing the shared notes-field deck floor
-      // and brushed side rails in stage099999/nf_99999.afb. Fall back cleanly
-      // (including flat `<packsDir>/stage/stage099999/nf_99999.afb`!)
+      // and brushed side rails in stage099999/nf_99999.afb.
       if (nfEntries.isEmpty &&
-          effectiveNfAfb != 'data/A000/stage/stage099999/nf_99999.afb') {
-        nfEntries = await _loadEmbeddedWithFlatFallback(
+          paths.effectiveNfAfb != 'data/A000/stage/stage099999/nf_99999.afb') {
+        final nfFallbackHit = _lookupCachedEmbeddedWithFlatFallback(
           atlas,
           'data/A000/stage/stage099999/nf_99999.afb',
           maxDimension: mobileMaxDim,
         );
+        nfEntries = nfFallbackHit.resolved
+            ? nfFallbackHit.entries!
+            : await _loadEmbeddedWithFlatFallback(
+                atlas,
+                'data/A000/stage/stage099999/nf_99999.afb',
+                maxDimension: mobileMaxDim,
+              );
         if (_disposed) return;
       }
-      if (nfEntries.isNotEmpty) {
-        _stageDeckFloor = nfEntries[0].image;
-        for (final e in nfEntries) {
-          if (e.name.toLowerCase().contains('side')) {
-            _stageSideRail = e.image;
-            break;
-          }
-        }
-        _stageSideRail ??= nfEntries.length > 2 ? nfEntries[2].image : null;
+      _applyNfEntries(nfEntries);
+      _applyBaseAfbEntries(batch1Results[1] ?? const <EmbeddedDdsEntry>[]);
+      if (batch1Results[2] != null && batch1Results[2]!.isNotEmpty) {
+        _goalLine = batch1Results[2]![0].image;
       }
-      final stEntries = batch1[1];
-      if (stEntries.isNotEmpty) {
-        _stageRing0 = stEntries[0].image;
-        if (stEntries.length > 1) _stageRing1 = stEntries[1].image;
+      if (batch1Results[3] != null && batch1Results[3]!.isNotEmpty) {
+        _barLineWhite = batch1Results[3]![0].image;
       }
-      if (batch1[2].isNotEmpty) _goalLine = batch1[2][0].image;
-      if (batch1[3].isNotEmpty) _barLineWhite = batch1[3][0].image;
-      var fieldLineMajorEntries = batch1[4];
-      if (fieldLineMajorEntries.isEmpty && lineColorKey != 'orange') {
-        fieldLineMajorEntries = await _loadEmbeddedWithFlatFallback(
+
+      var fieldLineMajorEntries = batch1Results[4] ?? const <EmbeddedDdsEntry>[];
+      if (fieldLineMajorEntries.isEmpty && paths.lineColorKey != 'orange') {
+        final hit = _lookupCachedEmbeddedWithFlatFallback(
           atlas,
           AuthenticStageSpriteSpecs.svoNotesFieldLineOrange04,
           maxDimension: mobileMaxDim,
         );
+        fieldLineMajorEntries = hit.resolved
+            ? hit.entries!
+            : await _loadEmbeddedWithFlatFallback(
+                atlas,
+                AuthenticStageSpriteSpecs.svoNotesFieldLineOrange04,
+                maxDimension: mobileMaxDim,
+              );
         if (_disposed) return;
       }
-      var fieldLineMinorEntries = batch1[5];
-      if (fieldLineMinorEntries.isEmpty && lineColorKey != 'orange') {
-        fieldLineMinorEntries = await _loadEmbeddedWithFlatFallback(
+      var fieldLineMinorEntries = batch1Results[5] ?? const <EmbeddedDdsEntry>[];
+      if (fieldLineMinorEntries.isEmpty && paths.lineColorKey != 'orange') {
+        final hit = _lookupCachedEmbeddedWithFlatFallback(
           atlas,
           AuthenticStageSpriteSpecs.svoNotesFieldLineOrange08,
           maxDimension: mobileMaxDim,
         );
+        fieldLineMinorEntries = hit.resolved
+            ? hit.entries!
+            : await _loadEmbeddedWithFlatFallback(
+                atlas,
+                AuthenticStageSpriteSpecs.svoNotesFieldLineOrange08,
+                maxDimension: mobileMaxDim,
+              );
         if (_disposed) return;
       }
       if (fieldLineMajorEntries.isNotEmpty) {
@@ -1103,328 +1848,251 @@ class NoteTextureAtlas extends ChangeNotifier {
       if (fieldLineMinorEntries.isNotEmpty) {
         _notesFieldLineMinor = fieldLineMinorEntries[0].image;
       }
-      if (batch1[6].isNotEmpty) _airHoldShadow = batch1[6][0].image;
+      if (batch1Results[6] != null && batch1Results[6]!.isNotEmpty) {
+        _airHoldShadow = batch1Results[6]![0].image;
+      }
 
       // Batch 2: Bitmap Counters, Judge Art & Core Additive FX (.afb).
-      final batch2 = await runBounded<List<EmbeddedDdsEntry>>(
-        <Future<List<EmbeddedDdsEntry>> Function()>[
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbComboCount,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbScoreCount,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbTapText,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbTapTextAirAction,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbTapKeyBeam,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbAirBounceKeyBeam,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbTapBomb,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbTapReactionV10,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbFlickReactionV10,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbFlickBomb,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbSlideKeep,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbAirBomb01,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbAirDownBomb01,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbExNoteNml,
-            maxDimension: mobileMaxDim,
-          ),
-          () => _loadEmbeddedWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.afbBorderCount,
-            maxDimension: mobileMaxDim,
-          ),
-        ],
-        concurrency: 3,
-      );
-      if (_disposed || batch2.length < 15) return;
-
-      final comboAfb = batch2[0];
-      if (comboAfb.isNotEmpty) _comboDigits = comboAfb[0].image;
-      if (comboAfb.length > 1) _comboLabel = comboAfb[1].image;
-
-      final scoreAfb = batch2[1];
-      if (scoreAfb.isNotEmpty) _scoreLabel = scoreAfb[0].image;
-      if (scoreAfb.length > 1) _scoreDigits = scoreAfb[1].image;
-      if (scoreAfb.length > 2) _scoreComma = scoreAfb[2].image;
-
-      final tapTextAfb = batch2[2];
-      if (tapTextAfb.isNotEmpty) _judgeTextAtlas = tapTextAfb[0].image;
-      if (tapTextAfb.length > 1) _judgeJCritHeaven = tapTextAfb[1].image;
-
-      final airTextAfb = batch2[3];
-      if (airTextAfb.length > 1) _judgeAirActionArch = airTextAfb[1].image;
-      if (airTextAfb.length > 2) _judgeAirActionFL = airTextAfb[2].image;
-
-      final keyBeamAfb = batch2[4];
-      if (keyBeamAfb.isNotEmpty) _tapKeyBeam = keyBeamAfb[0].image;
-
-      final airBounceAfb = batch2[5];
-      if (airBounceAfb.isNotEmpty) _airBounceKeyBeam = airBounceAfb[0].image;
-
-      final tapBombAfb = batch2[6];
-      if (tapBombAfb.isNotEmpty) _tapBombYellow = tapBombAfb[0].image;
-      if (tapBombAfb.length > 1) _tapBombOrange = tapBombAfb[1].image;
-      if (tapBombAfb.length > 2) _tapBombGreen = tapBombAfb[2].image;
-
-      final tapReact10 = batch2[7];
-      if (tapReact10.length > 6) {
-        _tapFlash = tapReact10[1].image;
-        _tapUzuA = tapReact10[2].image;
-        _tapHamonRing = tapReact10[3].image;
-        _tapUzuJC = tapReact10[5].image;
-        _tapUzuJ = tapReact10[6].image;
+      final batch2Tasks = <Future<void> Function()>[];
+      for (int i = 0; i < _batch2AfbPaths.length; i++) {
+        final hit = _lookupCachedEmbeddedWithFlatFallback(
+          atlas,
+          _batch2AfbPaths[i],
+          maxDimension: mobileMaxDim,
+        );
+        if (hit.resolved) {
+          _applyBatch2Afb(i, hit.entries!);
+        } else {
+          final idx = i;
+          batch2Tasks.add(() async {
+            final entries = await _loadEmbeddedWithFlatFallback(
+              atlas,
+              _batch2AfbPaths[idx],
+              maxDimension: mobileMaxDim,
+            );
+            if (!_disposed) {
+              _applyBatch2Afb(idx, entries);
+            }
+          });
+        }
       }
-
-      final flickReact10 = batch2[8];
-      if (flickReact10.isNotEmpty) _flickArrow = flickReact10[0].image;
-
-      final flickBombAfb = batch2[9];
-      if (flickBombAfb.isNotEmpty) _flickBombStar01 = flickBombAfb[0].image;
-      if (flickBombAfb.length > 1) _flickBombStar02 = flickBombAfb[1].image;
-
-      final slideKeepAfb = batch2[10];
-      if (slideKeepAfb.isNotEmpty) _slideKeepRing = slideKeepAfb[0].image;
-      if (slideKeepAfb.length > 1) _slideKeepBall = slideKeepAfb[1].image;
-      if (slideKeepAfb.length > 2) _slideKeepLightning = slideKeepAfb[2].image;
-
-      final airBombAfb = batch2[11];
-      if (airBombAfb.length > 1) _airBombGlowline = airBombAfb[1].image;
-      if (airBombAfb.length > 2) _airBombBelt = airBombAfb[2].image;
-      if (airBombAfb.length > 6) _airBombFlareYellow = airBombAfb[6].image;
-
-      final airDownBombAfb = batch2[12];
-      if (airDownBombAfb.length > 2) {
-        _airDownBombBelt = airDownBombAfb[2].image;
+      bool loadedNewBatch2 = batch2Tasks.isNotEmpty;
+      if (batch2Tasks.isNotEmpty) {
+        await runBounded<void>(batch2Tasks, concurrency: 3);
       }
+      if (_disposed) return;
 
-      final exNmlAfb = batch2[13];
-      if (exNmlAfb.isNotEmpty) _exNoteAwa01 = exNmlAfb[0].image;
-      if (exNmlAfb.length > 4) _exNoteRing = exNmlAfb[4].image;
-
-      final borderAfb = batch2[14];
-      if (borderAfb.isNotEmpty) _borderDigits = borderAfb[0].image;
-      if (borderAfb.length > 1) _borderComma = borderAfb[1].image;
-      if (borderAfb.length > 2) _borderLabels = borderAfb[2].image;
-
-      // Fallback to pre-extracted `extracted_ui_kit` PNGs on Android / lightweight
+      // Fallback to pre-extracted `extracted_ui_kit` PNGs on mobile / lightweight
       // starter packs if any .afb container wasn't bundled in the VFS layer.
       if (_judgeTextAtlas == null) {
-        _judgeTextAtlas = await _loadFirstTexture(atlas, const <String>[
-          'judge/chu_ef_textset_full.png',
-          'extracted_ui_kit/judge/chu_ef_textset_full.png',
-        ]);
+        final cached = _lookupCachedFirstTexture(
+          atlas,
+          const <String>[
+            'judge/chu_ef_textset_full.png',
+            'extracted_ui_kit/judge/chu_ef_textset_full.png',
+          ],
+          maxDimension: mobileMaxDim,
+        );
+        _judgeTextAtlas = cached.resolved
+            ? cached.image
+            : await _loadFirstTexture(
+                atlas,
+                const <String>[
+                  'judge/chu_ef_textset_full.png',
+                  'extracted_ui_kit/judge/chu_ef_textset_full.png',
+                ],
+                maxDimension: mobileMaxDim,
+              );
         if (_disposed) return;
       }
       if (_borderLabels == null) {
-        _borderLabels = await _loadFirstTexture(atlas, const <String>[
-          'digits/border/border.png',
-          'extracted_ui_kit/digits/border/border.png',
-        ]);
+        final cached = _lookupCachedFirstTexture(
+          atlas,
+          const <String>[
+            'digits/border/border.png',
+            'extracted_ui_kit/digits/border/border.png',
+          ],
+          maxDimension: mobileMaxDim,
+        );
+        _borderLabels = cached.resolved
+            ? cached.image
+            : await _loadFirstTexture(
+                atlas,
+                const <String>[
+                  'digits/border/border.png',
+                  'extracted_ui_kit/digits/border/border.png',
+                ],
+                maxDimension: mobileMaxDim,
+              );
         if (_disposed) return;
       }
       if (_comboDigits == null) {
-        _comboDigits = await _loadFirstTexture(atlas, const <String>[
-          'digits/combo/sheet.png',
-          'extracted_ui_kit/digits/combo/sheet.png',
-        ]);
+        final cached = _lookupCachedFirstTexture(
+          atlas,
+          const <String>[
+            'digits/combo/sheet.png',
+            'extracted_ui_kit/digits/combo/sheet.png',
+          ],
+          maxDimension: mobileMaxDim,
+        );
+        _comboDigits = cached.resolved
+            ? cached.image
+            : await _loadFirstTexture(
+                atlas,
+                const <String>[
+                  'digits/combo/sheet.png',
+                  'extracted_ui_kit/digits/combo/sheet.png',
+                ],
+                maxDimension: mobileMaxDim,
+              );
         if (_disposed) return;
       }
       if (_comboLabel == null) {
-        _comboLabel = await _loadFirstTexture(atlas, const <String>[
-          'digits/combo/label_combo.png',
-          'extracted_ui_kit/digits/combo/label_combo.png',
-        ]);
+        final cached = _lookupCachedFirstTexture(
+          atlas,
+          const <String>[
+            'digits/combo/label_combo.png',
+            'extracted_ui_kit/digits/combo/label_combo.png',
+          ],
+          maxDimension: mobileMaxDim,
+        );
+        _comboLabel = cached.resolved
+            ? cached.image
+            : await _loadFirstTexture(
+                atlas,
+                const <String>[
+                  'digits/combo/label_combo.png',
+                  'extracted_ui_kit/digits/combo/label_combo.png',
+                ],
+                maxDimension: mobileMaxDim,
+              );
         if (_disposed) return;
       }
 
       // Immediately expose judge sprites, bitmap counters & hit FX to the 120fps
-      // renderer before the larger SVO note batch completes!
-      if (!_disposed && hasAnyTexture) {
+      // renderer if Batch 2 actually decoded new textures!
+      if (!_disposed && loadedNewBatch2 && hasAnyTexture) {
         notifyListeners();
       }
 
       // Batch 3: Authentic 3D Note SVO capsules using the Fast 5-Bucket
       // Preload Shortcut (`specs/authentic_stage_fx.md` 1.3) + verified w05
       // index-trap samples (`extap_05`, `dmg_05`), pinned in `_embeddedCache`!
-      const pot5 = <int>[1, 2, 4, 8, 16];
-      const pot3 = <int>[2, 4, 8];
-
-      await _loadNoteFamilySvos(atlas, 'tap', pot5);
-      await _loadNoteFamilySvos(atlas, 'extap', const <int>[1, 2, 4, 5, 8, 16], loadSecondary: true);
-      await _loadNoteFamilySvos(atlas, 'hold', pot5);
-      await _loadNoteFamilySvos(atlas, 'holdend', pot3);
-      await _loadNoteFamilySvos(atlas, 'slide', pot5);
-      await _loadNoteFamilySvos(atlas, 'slideend', pot3);
-      await _loadNoteFamilySvos(atlas, 'flick', pot5);
-      await _loadNoteFamilySvos(atlas, 'ahtap', pot3);
-      await _loadNoteFamilySvos(atlas, 'ahact', pot3, loadSecondary: true);
-      await _loadNoteFamilySvos(atlas, 'dmg', const <int>[2, 4, 5, 8], loadSecondary: true);
-      await _loadNoteFamilySvos(atlas, 'airup', pot3, loadAdditive: true);
-      await _loadNoteFamilySvos(atlas, 'airuptilt', pot3, loadAdditive: true);
-      await _loadNoteFamilySvos(atlas, 'airdw', pot3, loadAdditive: true);
-      await _loadNoteFamilySvos(atlas, 'airdwtilt', pot3, loadAdditive: true);
-      if (_disposed) return;
+      for (final spec in _noteFamilySpecs) {
+        await _loadNoteFamilySvos(
+          atlas,
+          spec.family,
+          spec.widths,
+          loadAdditive: spec.loadAdditive,
+          loadSecondary: spec.loadSecondary,
+        );
+        if (_disposed) return;
+      }
 
       // Batch 4 (LAST so standalone textures sit at the hottest tail of
       // ArcadeTextureAtlas._cache and are never evicted): Stage backdrop,
       // decorative frame, Top HUD, standalone DDS ribbons & FieldWall.
-      final batch4 = await runBounded<ui.Image?>(
-        <Future<ui.Image?> Function()>[
-          () => _loadFirstNonDummyStageTexture(atlas, <String>[
-            effectiveStageBg,
-            ...AuthenticStageSpriteSpecs.verifiedRealStageBackdropFallbacks,
-          ]),
-          () => _loadFirstTexture(atlas, <String>[
-            effectiveFrame,
-            AuthenticStageSpriteSpecs.defaultFramePath,
-            AuthenticStageSpriteSpecs.fallbackFramePath,
-          ]),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.playingHudPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.fieldJointPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.holdJointPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.slideJointPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.slideJointEffectPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.slideLinePath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.airHoldSlideJointPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.airHoldLinePath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.airHoldLinePinkPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.airHoldRoofPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.airHoldRoofPinkPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.airLadLinePath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.airTrainPath,
-          ),
-          () => _loadTextureWithFlatFallback(
-            atlas,
-            AuthenticStageSpriteSpecs.fallbackFieldWallPath,
-          ),
-        ],
-        concurrency: 3,
+      final batch4Tasks = <Future<void> Function()>[];
+
+      final stagePaths = <String>[
+        paths.effectiveStageBg,
+        ...AuthenticStageSpriteSpecs.verifiedRealStageBackdropFallbacks,
+      ];
+      final cachedStage = _lookupCachedFirstTexture(
+        atlas,
+        stagePaths,
+        maxDimension: mobileMaxDim,
+        filterDummyStage: true,
       );
-      if (_disposed || batch4.length < 16) return;
+      if (cachedStage.resolved) {
+        _stageBackground = cachedStage.image ?? _stageBackground;
+      } else {
+        batch4Tasks.add(() async {
+          final img = await _loadFirstNonDummyStageTexture(
+            atlas,
+            stagePaths,
+            maxDimension: mobileMaxDim,
+          );
+          if (!_disposed && img != null) _stageBackground = img;
+        });
+      }
 
-      _stageBackground = batch4[0] ?? _stageBackground;
-      _decorativeFrame = batch4[1] ?? _decorativeFrame;
-      _playingHudSheet = batch4[2] ?? _playingHudSheet;
-      _fieldJoint = batch4[3] ?? _fieldJoint;
-      _holdJoint = batch4[4] ?? _holdJoint;
-      _slideJoint = batch4[5] ?? _slideJoint;
-      _slideJointEffect = batch4[6] ?? _slideJointEffect;
-      _slideLine = batch4[7] ?? _slideLine;
-      _airHoldSlideJoint = batch4[8] ?? _airHoldSlideJoint;
-      _airHoldLine = batch4[9] ?? _airHoldLine;
-      _airHoldLinePink = batch4[10] ?? _airHoldLinePink;
-      _airHoldRoof = batch4[11] ?? _airHoldRoof;
-      _airHoldRoofPink = batch4[12] ?? _airHoldRoofPink;
-      _airLadLine = batch4[13] ?? _airLadLine;
-      _airTrain = batch4[14] ?? _airTrain;
-      _fieldWall = batch4[15] ?? _fieldWall;
+      final framePaths = <String>[
+        paths.effectiveFrame,
+        AuthenticStageSpriteSpecs.defaultFramePath,
+        AuthenticStageSpriteSpecs.fallbackFramePath,
+      ];
+      final cachedFrame = _lookupCachedFirstTexture(
+        atlas,
+        framePaths,
+        maxDimension: mobileMaxDim,
+      );
+      if (cachedFrame.resolved) {
+        _decorativeFrame = cachedFrame.image ?? _decorativeFrame;
+      } else {
+        batch4Tasks.add(() async {
+          final img = await _loadFirstTexture(
+            atlas,
+            framePaths,
+            maxDimension: mobileMaxDim,
+          );
+          if (!_disposed && img != null) _decorativeFrame = img;
+        });
+      }
 
-      // Notify listeners as soon as core notes/stage/HUD/modular FX are ready!
+      for (int i = 0; i < _batch4StandalonePaths.length; i++) {
+        final hit = _lookupCachedTextureWithFlatFallback(
+          atlas,
+          _batch4StandalonePaths[i],
+          maxDimension: mobileMaxDim,
+        );
+        if (hit.resolved) {
+          _applyBatch4Standalone(i, hit.image);
+        } else {
+          final idx = i;
+          batch4Tasks.add(() async {
+            final img = await _loadTextureWithFlatFallback(
+              atlas,
+              _batch4StandalonePaths[idx],
+              maxDimension: mobileMaxDim,
+            );
+            if (!_disposed) {
+              _applyBatch4Standalone(idx, img);
+            }
+          });
+        }
+      }
+
+      if (batch4Tasks.isNotEmpty) {
+        await runBounded<void>(batch4Tasks, concurrency: 3);
+      }
+      if (_disposed) return;
+
+      // Notify listeners as soon as core notes/stage/HUD/modular FX are ready
+      // when optional Batch 5 is about to run; otherwise `finally` notifies once.
       _authenticLoaded = hasAnyTexture;
       _hasAttemptedLoad = true;
-      notifyListeners();
 
       // Batch 5 (optional): 60fps 8x8 Starburst Flipbooks (`CHU_EF_Tap_reaction_v20.afb`,
       // downsampled to 2048x2048 = 256x256 per cell for low VRAM & blazing speed).
-      if (includeHighResReactionFlipbooks && !_disposed) {
-        final react20 = await _loadEmbeddedWithFlatFallback(
+      if (loadV20 && !_disposed) {
+        notifyListeners();
+        final v20Hit = _lookupCachedEmbeddedWithFlatFallback(
           atlas,
           AuthenticStageSpriteSpecs.afbTapReactionV20,
           maxDimension: 2048,
         );
+        final react20 = v20Hit.resolved
+            ? v20Hit.entries!
+            : await _loadEmbeddedWithFlatFallback(
+                atlas,
+                AuthenticStageSpriteSpecs.afbTapReactionV20,
+                maxDimension: 2048,
+              );
         if (!_disposed && react20.length >= 3) {
           _tapReactionA = react20[0].image;
           _tapReactionJC = react20[1].image;
           _tapReactionJ = react20[2].image;
-          notifyListeners();
         }
       }
     } finally {
@@ -1459,12 +2127,22 @@ class NoteTextureAtlas extends ChangeNotifier {
 
   static Future<ui.Image?> _loadTextureWithFlatFallback(
     ArcadeTextureAtlas atlas,
-    String relPath,
-  ) async {
-    final primary = await atlas.loadTexture(relPath);
+    String relPath, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
+    final primary = await atlas.loadTexture(
+      relPath,
+      maxDimension: maxDimension,
+      rejectYellowDummyStage: rejectYellowDummyStage,
+    );
     if (primary != null) return primary;
     for (final alt in AuthenticStageSpriteSpecs.flatAssetFallbackPaths(relPath)) {
-      final img = await atlas.loadTexture(alt);
+      final img = await atlas.loadTexture(
+        alt,
+        maxDimension: maxDimension,
+        rejectYellowDummyStage: rejectYellowDummyStage,
+      );
       if (img != null) return img;
     }
     return null;
@@ -1479,117 +2157,107 @@ class NoteTextureAtlas extends ChangeNotifier {
   }) async {
     if (_disposed) return;
 
-    final isAndroidMobile =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-    final int? mobileMaxDim = isAndroidMobile ? 2048 : null;
+    final mobile = isMobile;
+    final int? mobileMaxDim = mobile ? 2048 : null;
+
+    // Bind already-cached widths synchronously and only queue uncached widths.
+    final pendingWidths = <int>[];
+    for (final w in widths) {
+      final relPath = AuthenticStageSpriteSpecs.svoPath(family, w);
+      final hit = _lookupCachedEmbeddedWithFlatFallback(
+        atlas,
+        relPath,
+        maxDimension: mobileMaxDim,
+      );
+      if (hit.resolved) {
+        _applyNoteSvoEntries(
+          family,
+          w,
+          hit.entries!,
+          loadAdditive: loadAdditive,
+          loadSecondary: loadSecondary,
+        );
+      } else {
+        pendingWidths.add(w);
+      }
+    }
+    if (pendingWidths.isEmpty) return;
 
     Future<void> loadWidth(int w) async {
       final relPath = AuthenticStageSpriteSpecs.svoPath(family, w);
-      final bodyIdx = AuthenticStageSpriteSpecs.svoBodyDdsIndex(family, w);
       final entries = await _loadEmbeddedWithFlatFallback(
         atlas,
         relPath,
         maxDimension: mobileMaxDim,
       );
       if (_disposed || entries.isEmpty) return;
-      if (bodyIdx < entries.length) {
-        _noteBodies.putIfAbsent(family, () => <int, ui.Image>{})[w] =
-            entries[bodyIdx].image;
-      }
-      if (loadAdditive) {
-        final effIdx = AuthenticStageSpriteSpecs.svoEffectDdsIndex(family, w);
-        if (effIdx < entries.length) {
-          _noteAdditives.putIfAbsent(family, () => <int, ui.Image>{})[w] =
-              entries[effIdx].image;
-        }
-      }
-      if (loadSecondary && w == 4) {
-        if (family == 'extap' && entries.length > 1) {
-          _exTapShimmer ??= entries[1].image;
-        } else if (family == 'ahact' && entries.length > 1) {
-          _airActionRim ??= entries[1].image;
-        } else if (family == 'dmg' && entries.length > 2) {
-          _damageBiri04 ??= entries[1].image;
-          _damageBiriEf01 ??= entries[2].image;
-        }
-      }
+      _applyNoteSvoEntries(
+        family,
+        w,
+        entries,
+        loadAdditive: loadAdditive,
+        loadSecondary: loadSecondary,
+      );
     }
 
-    if (isAndroidMobile) {
-      for (int i = 0; i < widths.length; i += 2) {
+    if (mobile) {
+      for (int i = 0; i < pendingWidths.length; i += 2) {
         if (_disposed) return;
-        final end = math.min(i + 2, widths.length);
-        await Future.wait<void>(widths.sublist(i, end).map(loadWidth));
+        final end = math.min(i + 2, pendingWidths.length);
+        await Future.wait<void>(pendingWidths.sublist(i, end).map(loadWidth));
         await Future<void>.delayed(Duration.zero);
       }
       return;
     }
 
-    await Future.wait<void>(widths.map(loadWidth));
+    await Future.wait<void>(pendingWidths.map(loadWidth));
   }
 
   static Future<ui.Image?> _loadFirstNonDummyStageTexture(
     ArcadeTextureAtlas atlas,
-    List<String> paths,
-  ) async {
+    List<String> paths, {
+    int? maxDimension,
+  }) async {
     final tried = <String>{};
     for (final p in paths) {
       if (p.isEmpty || !tried.add(p)) continue;
       if (AuthenticStageSpriteSpecs.isKnownDummyStagePath(p)) continue;
-      final img = await _loadTextureWithFlatFallback(atlas, p);
-      if (img == null) continue;
       // Verified non-DUMMY stages (e.g. stage000011, 24201, 24901, 26401)
-      // skip GPU->CPU `toByteData()` readback (faster & safer on Vulkan Impeller).
-      if (!AuthenticStageSpriteSpecs.isVerifiedRealStagePath(p) &&
-          await isYellowDummyStageImage(img)) {
-        continue;
-      }
-      return img;
+      // skip even the CPU 4-corner check; custom/third-party stages are checked
+      // directly on CPU RGBA pixels BEFORE GPU upload (zero GPU readback!).
+      final rejectDummy = !AuthenticStageSpriteSpecs.isVerifiedRealStagePath(p);
+      final img = await _loadTextureWithFlatFallback(
+        atlas,
+        p,
+        maxDimension: maxDimension,
+        rejectYellowDummyStage: rejectDummy,
+      );
+      if (img != null) return img;
     }
     return null;
   }
 
-  /// Runtime pixel check that detects Sega's bright-yellow symmetric
-  /// `DUMMY / CHU_UI_Stage 960 x 450 px` placeholder DDS so it can never slip
-  /// onto the gameplay stage even from custom/third-party `.chupack` archives.
-  static Future<bool> isYellowDummyStageImage(ui.Image image) async {
-    if (image.width != 960 || image.height != 450) return false;
-    try {
-      final bd = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
-      if (bd == null || bd.lengthInBytes < 960 * 450 * 4) return false;
-      final bytes = bd.buffer.asUint8List();
-
-      bool isTopYellow(int x, int y) {
-        final o = (y * 960 + x) * 4;
-        final r = bytes[o];
-        final g = bytes[o + 1];
-        final b = bytes[o + 2];
-        return r >= 242 && g >= 192 && g <= 225 && b <= 45;
-      }
-
-      bool isBotAmber(int x, int y) {
-        final o = (y * 960 + x) * 4;
-        final r = bytes[o];
-        final g = bytes[o + 1];
-        final b = bytes[o + 2];
-        return r >= 242 && g >= 138 && g <= 175 && b <= 48;
-      }
-
-      return isTopYellow(10, 10) &&
-          isTopYellow(949, 10) &&
-          isBotAmber(10, 439) &&
-          isBotAmber(949, 439);
-    } catch (_) {
-      return false;
-    }
-  }
+  /// Pure-CPU 4-corner pixel check that detects Sega's bright-yellow symmetric
+  /// `DUMMY / CHU_UI_Stage 960 x 450 px` placeholder directly on RGBA8888 bytes
+  /// BEFORE uploading to the GPU (eliminating Vulkan/Metal GPU readback stalls).
+  static bool isYellowDummyStageRgba(
+    Uint8List rgbaBytes,
+    int width,
+    int height,
+  ) =>
+      ArcadeDdsExtractor.isYellowDummyStageRgba(rgbaBytes, width, height);
 
   static Future<ui.Image?> _loadFirstTexture(
     ArcadeTextureAtlas atlas,
-    List<String> paths,
-  ) async {
+    List<String> paths, {
+    int? maxDimension,
+  }) async {
     for (final p in paths) {
-      final img = await _loadTextureWithFlatFallback(atlas, p);
+      final img = await _loadTextureWithFlatFallback(
+        atlas,
+        p,
+        maxDimension: maxDimension,
+      );
       if (img != null) return img;
     }
     return null;

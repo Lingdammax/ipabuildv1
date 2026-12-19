@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -220,6 +221,15 @@ class GroundSliderEngine extends ChangeNotifier {
   final Float64List _cellGraceUntilMs = Float64List(cellCount);
   final Float64List _cellIntensitiesFloat = Float64List(cellCount);
   final List<int> _cellIntensitiesInt = List<int>.filled(cellCount, 0);
+  late final UnmodifiableListView<int> _cellIntensitiesView =
+      UnmodifiableListView<int>(_cellIntensitiesInt);
+
+  /// When `true`, skips `notifyListeners()` during high-rate pointer/mask
+  /// updates (`_recomputeMasks`) because an external VSync driver (such as
+  /// `GameplayScreen`'s frame notifier) handles visual repaints at most once
+  /// per VSync frame. Mask calculation, `cellIntensities`, and
+  /// `_recordIntraFrameSnapshot` ALWAYS run at 0 latency regardless.
+  bool _suppressHighRateNotifications = false;
 
   // Zero-GC intra-frame discrete touch snapshot history for 120Hz dual-substep
   // capture (prevents 0->1->0 fast tap/lift or 1->0->1 jack swallowing at 60Hz).
@@ -248,6 +258,18 @@ class GroundSliderEngine extends ChangeNotifier {
   set config(GroundSliderConfig value) {
     _sliderConfig = value;
     notifyListeners();
+  }
+
+  /// Whether high-frequency pointer/mask `notifyListeners()` calls are
+  /// suppressed in favor of an external VSync repaint driver (default `false`).
+  bool get suppressHighRateNotifications => _suppressHighRateNotifications;
+
+  set suppressHighRateNotifications(bool value) {
+    if (_suppressHighRateNotifications == value) return;
+    _suppressHighRateNotifications = value;
+    if (!value) {
+      notifyListeners();
+    }
   }
 
   /// Currently tracked touch pointers (10+ fingers supported simultaneously).
@@ -794,7 +816,7 @@ class GroundSliderEngine extends ChangeNotifier {
       sliderMask32: mask32,
       airMask6: airMask6 & 0x3F,
       airMotion: airMotion.clamp(-1, 1),
-      cellIntensities: List<int>.unmodifiable(_cellIntensitiesInt),
+      cellIntensities: _cellIntensitiesView,
       activePointerCount: _pointers.length + extraPointerCount,
     );
   }
@@ -913,7 +935,7 @@ class GroundSliderEngine extends ChangeNotifier {
       }
       _cellIntensitiesInt[c] = _cellIntensitiesFloat[c].round().clamp(0, 255);
     }
-    if (notify) {
+    if (notify && !_suppressHighRateNotifications) {
       notifyListeners();
     }
   }

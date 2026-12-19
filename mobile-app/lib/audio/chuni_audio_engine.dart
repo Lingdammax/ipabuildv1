@@ -6,10 +6,13 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../core_types/core_types.dart';
+import 'android_low_latency_sfx.dart';
 import 'audio_clock_pll.dart';
 import 'chu_sfx_resolver.dart';
 import 'ios_low_latency_sfx.dart';
 import 'sfx_synthesizer.dart';
+
+export 'android_low_latency_sfx.dart';
 
 /// Default round-robin polyphony voice allocation for dedicated gameplay SFX pools.
 ///
@@ -67,12 +70,14 @@ class ChuniAudioEngine implements ChuniAudioController {
     this.previewFadeDuration = const Duration(milliseconds: 240),
     this.defaultPreviewStartMs = 28000.0,
     IosLowLatencySfxBridge? iosSfxBridge,
+    AndroidLowLatencySfxBridge? androidSfxBridge,
     int Function()? monotonicMicros,
     Duration sfxChordCoalesceWindow = const Duration(milliseconds: 12),
   })  : _clockPll = clockPll ?? AudioClockPll(),
         _sfxPoolSizes = Map<SfxKind, int>.unmodifiable(sfxPoolSizes),
         _resolver = resolver ?? ChuSfxResolver.defaults(),
         _iosSfxBridge = iosSfxBridge ?? IosLowLatencySfxBridge(),
+        _androidSfxBridge = androidSfxBridge ?? AndroidLowLatencySfxBridge(),
         _monotonicMicros = monotonicMicros ?? _defaultMonotonicMicros,
         _sfxChordCoalesceWindowMicros = sfxChordCoalesceWindow.inMicroseconds;
 
@@ -80,6 +85,9 @@ class ChuniAudioEngine implements ChuniAudioController {
   static int _defaultMonotonicMicros() => _sharedSfxClock.elapsedMicroseconds;
 
   static const int _uiSfxPoolSize = 4;
+  static const int _answerTapPoolSize = 2;
+  static const double _answerTapVolumeScaleThreshold = 0.5;
+  static const double _answerTapDefaultScale = 0.45;
   static const double _systemBgmGain = 0.78;
   static const double _previewMinSeekMs = 25000.0;
   static const double _previewMaxSeekMs = 35000.0;
@@ -91,6 +99,7 @@ class ChuniAudioEngine implements ChuniAudioController {
   final Duration previewFadeDuration;
   final double defaultPreviewStartMs;
   final IosLowLatencySfxBridge _iosSfxBridge;
+  final AndroidLowLatencySfxBridge _androidSfxBridge;
   final int Function() _monotonicMicros;
   final int _sfxChordCoalesceWindowMicros;
 
@@ -98,6 +107,7 @@ class ChuniAudioEngine implements ChuniAudioController {
   bool _initialized = false;
   bool _hardwareAvailable = false;
   bool _useIosNativeSfx = false;
+  bool _useAndroidNativeSfx = false;
   bool _disposed = false;
 
   // Gameplay BGM player & subscriptions
@@ -130,7 +140,7 @@ class ChuniAudioEngine implements ChuniAudioController {
   double _previewFadeGain = 0.0;
   final Map<int, String> _songPreviewPaths = {};
 
-  // Dedicated gameplay SFX pools + shared UI SFX pool
+  // Dedicated gameplay SFX pools + isolated Answer Sound tap pool + shared UI pool
   final Map<SfxKind, List<AudioPlayer>> _sfxPools = {};
   final Map<SfxKind, List<bool>> _sfxPreloaded = {};
   final Map<SfxKind, List<double?>> _sfxSlotVolumes = {};
@@ -139,6 +149,11 @@ class ChuniAudioEngine implements ChuniAudioController {
   final Map<SfxKind, Uint8List> _nativeSfxOverrides = {};
   final Map<SfxKind, String> _sfxFilePaths = {};
   final Map<SfxKind, int> _lastSfxDispatchMicros = {};
+  final List<AudioPlayer> _answerTapPool = [];
+  final List<bool> _answerTapPreloaded = [];
+  final List<double?> _answerTapSlotVolumes = [];
+  int _answerTapCursor = 0;
+  int? _lastAnswerTapDispatchMicros;
   final List<AudioPlayer> _uiSfxPool = [];
   int _uiSfxCursor = 0;
   bool _creatingFallbackUiPool = false;
@@ -188,8 +203,10 @@ class ChuniAudioEngine implements ChuniAudioController {
     String? filePath,
     String mimeType = 'audio/wav',
   }) async {
-    final needsLocalFile =
-        _isAndroidRuntime || _isIosRuntime || _iosSfxBridge.isSupported;
+    final needsLocalFile = _isAndroidRuntime ||
+        _isIosRuntime ||
+        _iosSfxBridge.isSupported ||
+        _androidSfxBridge.isSupported;
     if (needsLocalFile) {
       if (filePath != null && filePath.isNotEmpty) {
         try {
@@ -324,6 +341,8 @@ class ChuniAudioEngine implements ChuniAudioController {
   bool get isHardwareAudioAvailable => _hardwareAvailable;
   bool get isUsingIosNativeSfx => _useIosNativeSfx;
   IosLowLatencySfxBridge get iosSfxBridge => _iosSfxBridge;
+  bool get isUsingAndroidNativeSfx => _useAndroidNativeSfx;
+  AndroidLowLatencySfxBridge get androidSfxBridge => _androidSfxBridge;
   bool get isBgmPlaying => _isBgmPlaying;
   bool get isBgmSourceReady => _bgmSourceReady;
   int get bgmGeneration => _bgmGeneration;
@@ -464,12 +483,23 @@ class ChuniAudioEngine implements ChuniAudioController {
     }
 
     // Step 2c: On iOS, warm up the native AVAudioEngine + RAM AVAudioPCMBuffer
-    // 16-voice SFX mixer (5ms I/O buffer). When available, we skip allocating
+    // 16/32-voice SFX mixer (5ms I/O buffer). When available, we skip allocating
     // the 28 audioplayers AVPlayer SFX slots entirely.
     if (_iosSfxBridge.isSupported) {
       _useIosNativeSfx = await _iosSfxBridge.initialize();
       if (_useIosNativeSfx) {
         _iosSfxBridge.setVolume(_sfxVolume);
+      }
+    }
+
+    // Step 2d: On Android (API 26+), warm up the native C++17 AAudio 32-voice
+    // lock-free RAM PCM mixer (`AAUDIO_SHARING_MODE_SHARED`, zero AudioFocus).
+    // If unavailable (API < 26 or library load failure), transparently falls
+    // back to improved SoundPool pools (AND-2a).
+    if (_androidSfxBridge.isSupported) {
+      _useAndroidNativeSfx = _androidSfxBridge.initialize();
+      if (_useAndroidNativeSfx) {
+        _androidSfxBridge.setMasterVolume(_sfxVolume);
       }
     }
 
@@ -541,9 +571,9 @@ class ChuniAudioEngine implements ChuniAudioController {
 
     // Step 5: Pre-allocate dedicated low-latency pools for gameplay hit SFX
     // concurrently under a strict total startup budget so slow emulators can
-    // never stall splash boot. On iOS with native AVAudioEngine SFX active,
-    // skip creating the 28 streaming AVPlayer SFX slots entirely.
-    if (!_useIosNativeSfx) {
+    // never stall splash boot. When iOS AVAudioEngine or Android AAudio native
+    // RAM mixer is active, skip creating the 28 audioplayers SFX slots entirely.
+    if (!_useIosNativeSfx && !_useAndroidNativeSfx) {
       try {
         await _initializeSfxPools().timeout(const Duration(seconds: 3));
       } catch (_) {
@@ -616,6 +646,51 @@ class ChuniAudioEngine implements ChuniAudioController {
         }
       }());
     }
+
+    // Step 5b (AND-2a): Dedicated pre-leveled Answer Sound tap pool
+    // (`0.45 * _sfxVolume`), isolated from player 1.0x `SfxKind.tap` slots so
+    // Answer Sound never triggers alternating `setVolume()` IPC storms.
+    final tapSource = _sfxSources[SfxKind.tap];
+    final canUseAnswerLowLatency =
+        !_isAndroidRuntime || tapSource == null || tapSource is! BytesSource;
+    final answerTargetMode =
+        canUseAnswerLowLatency ? PlayerMode.lowLatency : PlayerMode.mediaPlayer;
+    final initialAnswerVol = (_sfxVolume * _answerTapDefaultScale).clamp(0.0, 1.0);
+    poolFutures.add(() async {
+      for (var i = 0; i < _answerTapPoolSize; i++) {
+        if (_disposed) break;
+        try {
+          final player = AudioPlayer(playerId: 'chuni_sfx_answer_tap_$i');
+          await player
+              .setPlayerMode(answerTargetMode)
+              .timeout(const Duration(milliseconds: 800));
+          await player
+              .setReleaseMode(ReleaseMode.stop)
+              .timeout(const Duration(milliseconds: 800));
+          await player
+              .setVolume(initialAnswerVol)
+              .timeout(const Duration(milliseconds: 800));
+
+          var didPreload = false;
+          if (tapSource != null) {
+            try {
+              await player
+                  .setSource(tapSource)
+                  .timeout(const Duration(milliseconds: 800));
+              didPreload = true;
+            } catch (_) {
+              didPreload = false;
+            }
+          }
+
+          _answerTapPool.add(player);
+          _answerTapPreloaded.add(didPreload);
+          _answerTapSlotVolumes.add(initialAnswerVol);
+        } catch (_) {
+          break;
+        }
+      }
+    }());
 
     // Step 6: Allocate compact shared low-latency pool for UI/transition SFX.
     final uiPoolCount = _isAndroidRuntime ? 2 : _uiSfxPoolSize;
@@ -1375,7 +1450,11 @@ class ChuniAudioEngine implements ChuniAudioController {
   /// hit sound tail leaks across song transitions, restarts, or exit.
   Future<void> stopAllSfx() async {
     _lastSfxDispatchMicros.clear();
+    _lastAnswerTapDispatchMicros = null;
     if (_disposed) return;
+    if (_useAndroidNativeSfx) {
+      _androidSfxBridge.stopAll();
+    }
     if (_useIosNativeSfx) {
       await _iosSfxBridge.stopAll();
     }
@@ -1394,6 +1473,17 @@ class ChuniAudioEngine implements ChuniAudioController {
         }
       }
     }
+    for (final player in _answerTapPool) {
+      if (player.state == PlayerState.playing ||
+          player.state == PlayerState.paused) {
+        futures.add(
+          player
+              .stop()
+              .timeout(const Duration(milliseconds: 400))
+              .catchError((_) {}),
+        );
+      }
+    }
     for (final player in _uiSfxPool) {
       if (player.state == PlayerState.playing ||
           player.state == PlayerState.paused) {
@@ -1407,6 +1497,22 @@ class ChuniAudioEngine implements ChuniAudioController {
     }
     if (futures.isNotEmpty) {
       await Future.wait<void>(futures);
+    }
+  }
+
+  /// Pauses the native Android AAudio stream (e.g. on app lifecycle pause).
+  void pauseNativeSfx() {
+    if (_disposed) return;
+    if (_useAndroidNativeSfx) {
+      _androidSfxBridge.pause();
+    }
+  }
+
+  /// Resumes the native Android AAudio stream (e.g. on app lifecycle resume).
+  void resumeNativeSfx() {
+    if (_disposed) return;
+    if (_useAndroidNativeSfx) {
+      _androidSfxBridge.resume();
     }
   }
 
@@ -1674,6 +1780,9 @@ class ChuniAudioEngine implements ChuniAudioController {
       if (_iosSfxBridge.isSupported) {
         _iosSfxBridge.setVolume(_sfxVolume);
       }
+      if (_androidSfxBridge.isSupported) {
+        _androidSfxBridge.setMasterVolume(_sfxVolume);
+      }
       if (voice == null) {
         _voiceVolume = _sfxVolume;
       }
@@ -1730,8 +1839,21 @@ class ChuniAudioEngine implements ChuniAudioController {
     return null;
   }
 
+  SfxKind? _resolvePreloadedAndroidNativeSfxKind(SfxKind kind) {
+    if (_androidSfxBridge.isKindPreloaded(kind)) return kind;
+    if (kind == SfxKind.metronome || kind == SfxKind.metronomeAccent) {
+      final primary =
+          kind == SfxKind.metronomeAccent ? SfxKind.tap : SfxKind.holdTick;
+      final secondary =
+          kind == SfxKind.metronomeAccent ? SfxKind.holdTick : SfxKind.tap;
+      if (_androidSfxBridge.isKindPreloaded(primary)) return primary;
+      if (_androidSfxBridge.isKindPreloaded(secondary)) return secondary;
+    }
+    return null;
+  }
+
   /// Directly triggers an [SfxKind] through its dedicated low-latency pool (or
-  /// the native iOS `AVAudioEngine` mixer / shared low-latency UI pool).
+  /// the native Android AAudio / iOS `AVAudioEngine` RAM mixer / shared UI pool).
   void triggerSfx(SfxKind kind, {double volumeScale = 1.0}) {
     if (_disposed) return;
     _lastTriggeredSfx = kind;
@@ -1741,20 +1863,46 @@ class ChuniAudioEngine implements ChuniAudioController {
     final effectiveVolume = (_sfxVolume * clampedScale).clamp(0.0, 1.0);
     if (effectiveVolume <= 0.001) return;
 
+    // Separate Answer Sound (`volumeScale <= 0.5` tap triggers) from player
+    // `1.0x` Tap triggers so Answer Sound neither coalesces early player taps
+    // nor causes alternating `setVolume()` IPC storms on SoundPool slots.
+    final isAnswerTap =
+        kind == SfxKind.tap && clampedScale <= _answerTapVolumeScaleThreshold;
+
     // Cross-platform 12ms same-frame chord coalesce guard: simultaneous chords
     // of the identical SfxKind fire 1 crisp punchy cue instead of stacking
     // multiple overlapping/clipping streams, while keeping triggeredSfxCount
     // and lastTriggeredSfx 100% accurate.
     final nowMicros = _monotonicMicros();
-    final lastMicros = _lastSfxDispatchMicros[kind];
+    final lastMicros =
+        isAnswerTap ? _lastAnswerTapDispatchMicros : _lastSfxDispatchMicros[kind];
     if (_sfxChordCoalesceWindowMicros > 0 &&
         lastMicros != null &&
         nowMicros - lastMicros < _sfxChordCoalesceWindowMicros) {
       _coalescedSfxCount++;
       return;
     }
-    _lastSfxDispatchMicros[kind] = nowMicros;
+    if (isAnswerTap) {
+      _lastAnswerTapDispatchMicros = nowMicros;
+    } else {
+      _lastSfxDispatchMicros[kind] = nowMicros;
+    }
     _dispatchedSfxCount++;
+
+    // Android native AAudio 32-voice lock-free FFI fast path (< 1 us, 0 IPC).
+    if (_useAndroidNativeSfx && _androidSfxBridge.isAvailable) {
+      final nativeKind = _resolvePreloadedAndroidNativeSfxKind(kind);
+      if (nativeKind != null &&
+          _androidSfxBridge.trigger(nativeKind, clampedScale)) {
+        return;
+      }
+      _dispatchAudioplayersSfxFallback(
+        kind,
+        effectiveVolume,
+        isAnswerTap: isAnswerTap,
+      );
+      return;
+    }
 
     if (_useIosNativeSfx && _iosSfxBridge.isAvailable) {
       final nativeKind = _resolvePreloadedIosNativeSfxKind(kind);
@@ -1763,19 +1911,35 @@ class ChuniAudioEngine implements ChuniAudioController {
           nativeKind,
           clampedScale,
           onFallbackNeeded: () {
-            _dispatchAudioplayersSfxFallback(kind, effectiveVolume);
+            _dispatchAudioplayersSfxFallback(
+              kind,
+              effectiveVolume,
+              isAnswerTap: isAnswerTap,
+            );
           },
         );
         return;
       }
-      _dispatchAudioplayersSfxFallback(kind, effectiveVolume);
+      _dispatchAudioplayersSfxFallback(
+        kind,
+        effectiveVolume,
+        isAnswerTap: isAnswerTap,
+      );
       return;
     }
 
-    _dispatchAudioplayersSfxFallback(kind, effectiveVolume);
+    _dispatchAudioplayersSfxFallback(
+      kind,
+      effectiveVolume,
+      isAnswerTap: isAnswerTap,
+    );
   }
 
-  void _dispatchAudioplayersSfxFallback(SfxKind kind, double effectiveVolume) {
+  void _dispatchAudioplayersSfxFallback(
+    SfxKind kind,
+    double effectiveVolume, {
+    bool isAnswerTap = false,
+  }) {
     if (_disposed || !_hardwareAvailable || effectiveVolume <= 0.001) return;
 
     // Resolve authentic game SFX source (calibration metronome falls back to
@@ -1789,6 +1953,40 @@ class ChuniAudioEngine implements ChuniAudioController {
     }
     if (source == null) return;
     if (_isIosRuntime && source is BytesSource) return;
+
+    // AND-2a: Route Answer Sound tap cues to their dedicated pre-leveled slot
+    // pool (`0.45 * _sfxVolume`) isolated from the 1.0x `SfxKind.tap` pool.
+    if (isAnswerTap && _answerTapPool.isNotEmpty) {
+      final slotIndex = _answerTapCursor % _answerTapPool.length;
+      _answerTapCursor = (slotIndex + 1) % _answerTapPool.length;
+
+      final player = _answerTapPool[slotIndex];
+      final isPreloaded = slotIndex < _answerTapPreloaded.length
+          ? _answerTapPreloaded[slotIndex]
+          : false;
+      final lastVolume = slotIndex < _answerTapSlotVolumes.length
+          ? _answerTapSlotVolumes[slotIndex]
+          : null;
+
+      unawaited(_fireSfxSlot(
+        player: player,
+        source: source,
+        isPreloaded: isPreloaded,
+        volume: effectiveVolume,
+        lastAppliedVolume: lastVolume,
+        onVolumeApplied: (applied) {
+          if (!_disposed && slotIndex < _answerTapSlotVolumes.length) {
+            _answerTapSlotVolumes[slotIndex] = applied;
+          }
+        },
+        onPreloadedChanged: (ready) {
+          if (!_disposed && slotIndex < _answerTapPreloaded.length) {
+            _answerTapPreloaded[slotIndex] = ready;
+          }
+        },
+      ));
+      return;
+    }
 
     final pool = _sfxPools[kind];
     if (pool != null && pool.isNotEmpty) {
@@ -1826,7 +2024,7 @@ class ChuniAudioEngine implements ChuniAudioController {
       return;
     }
 
-    // UI / transition cues (and iOS native fallback hits) share a compact
+    // UI / transition cues (and mobile native fallback hits) share a compact
     // low-latency round-robin pool.
     if (_uiSfxPool.isNotEmpty) {
       final slotIndex = _uiSfxCursor % _uiSfxPool.length;
@@ -1840,16 +2038,19 @@ class ChuniAudioEngine implements ChuniAudioController {
       return;
     }
 
-    // On iOS, upfront pool allocation is skipped while the native AVAudioEngine
-    // mixer is healthy. If a single cue failed preload or native `play` returns
-    // `false`, lazily spin up a compact 2-slot fallback pool so gameplay stays
-    // audible without crashing.
-    if (_iosSfxBridge.isSupported || _isIosRuntime) {
-      unawaited(_fireLazyIosFallbackSfx(source, effectiveVolume));
+    // On iOS / Android with native mixer active, upfront pool allocation is
+    // skipped while the native RAM mixer is healthy. If a single cue failed
+    // preload or native trigger returns `false`, lazily spin up a compact
+    // 2-slot fallback pool so gameplay stays audible without crashing.
+    if (_iosSfxBridge.isSupported ||
+        _isIosRuntime ||
+        _androidSfxBridge.isSupported ||
+        _isAndroidRuntime) {
+      unawaited(_fireLazyMobileFallbackSfx(source, effectiveVolume));
     }
   }
 
-  Future<void> _fireLazyIosFallbackSfx(Source source, double volume) async {
+  Future<void> _fireLazyMobileFallbackSfx(Source source, double volume) async {
     if (_disposed || !_hardwareAvailable) return;
     if (_uiSfxPool.isEmpty && !_creatingFallbackUiPool) {
       _creatingFallbackUiPool = true;
@@ -1857,7 +2058,8 @@ class ChuniAudioEngine implements ChuniAudioController {
         for (var i = 0; i < 2; i++) {
           if (_disposed) break;
           try {
-            final player = AudioPlayer(playerId: 'chuni_ios_fallback_sfx_$i');
+            final player =
+                AudioPlayer(playerId: 'chuni_mobile_fallback_sfx_$i');
             await player
                 .setPlayerMode(PlayerMode.lowLatency)
                 .timeout(const Duration(milliseconds: 600));
@@ -2040,17 +2242,54 @@ class ChuniAudioEngine implements ChuniAudioController {
     final targetSfxKinds = loadUiSfx
         ? ChuSfxResolver.allNativeSfxKinds
         : ChuSfxResolver.gameplaySfxKinds;
+    final preferAndroidNativeWav =
+        _useAndroidNativeSfx && _androidSfxBridge.isAvailable;
+
+    Future<String?> resolvePlayableSfxFile(
+      String kitFile, {
+      required int? nativeCueId,
+    }) async {
+      final playable = await resolvePlayableKitFile(
+        kitFile,
+        nativeCueId: nativeCueId,
+        cachePrefix: 'ios_sfx',
+      );
+      if (playable == null) return null;
+      // On Android with native AAudio WAV mixer active, resolve sibling or
+      // cached/transcoded WAV for .ogg SFX so they load straight into the
+      // 32-voice RAM mixer (BGM stays untouched .ogg on MediaPlayer!).
+      // If WAV resolution is unavailable, fall back to the original .ogg.
+      if (preferAndroidNativeWav &&
+          !shouldTranscodeOgg &&
+          playable.toLowerCase().endsWith('.ogg')) {
+        final wavPath = await _ensurePlayableWavForOgg(
+          playable,
+          bridge: bridge,
+          cacheDir: safeCacheDir,
+          nativeCueId: nativeCueId,
+          cachePrefix: 'and_sfx',
+        );
+        if (wavPath != null) {
+          return wavPath;
+        }
+      }
+      return playable;
+    }
+
     for (final kind in targetSfxKinds) {
       final kitFile = kitIndex.sfxPaths[kind];
       if (kitFile != null) {
-        final playable = await resolvePlayableKitFile(
+        final nativeCueId = kitIndex.pathToNativeCueId[kitFile] ??
+            _resolver.nativeSfxCueIdFor(kind);
+        final playable = await resolvePlayableSfxFile(
           kitFile,
-          nativeCueId: kitIndex.pathToNativeCueId[kitFile] ??
-              _resolver.nativeSfxCueIdFor(kind),
-          cachePrefix: 'ios_sfx',
+          nativeCueId: nativeCueId,
         );
         if (playable != null) {
-          final loaded = await _tryInstallSfxFromFile(kind, playable);
+          var loaded = await _tryInstallSfxFromFile(kind, playable);
+          if (!loaded && playable != kitFile) {
+            loaded = await _tryInstallSfxFromFile(kind, kitFile);
+          }
           if (loaded) {
             loadedSfx.add(kind);
             continue;
@@ -2064,18 +2303,21 @@ class ChuniAudioEngine implements ChuniAudioController {
     for (final metroKind in const [SfxKind.metronome, SfxKind.metronomeAccent]) {
       final metroFile = kitIndex.sfxPaths[metroKind];
       if (metroFile != null) {
-        final playable = await resolvePlayableKitFile(
+        final nativeCueId = kitIndex.pathToNativeCueId[metroFile] ??
+            _resolver.nativeSfxCueIdFor(
+              metroKind == SfxKind.metronomeAccent
+                  ? SfxKind.tap
+                  : SfxKind.holdTick,
+            );
+        final playable = await resolvePlayableSfxFile(
           metroFile,
-          nativeCueId: kitIndex.pathToNativeCueId[metroFile] ??
-              _resolver.nativeSfxCueIdFor(
-                metroKind == SfxKind.metronomeAccent
-                    ? SfxKind.tap
-                    : SfxKind.holdTick,
-              ),
-          cachePrefix: 'ios_sfx',
+          nativeCueId: nativeCueId,
         );
         if (playable != null) {
-          await _tryInstallSfxFromFile(metroKind, playable);
+          final loaded = await _tryInstallSfxFromFile(metroKind, playable);
+          if (!loaded && playable != metroFile) {
+            await _tryInstallSfxFromFile(metroKind, metroFile);
+          }
         }
       }
     }
@@ -2543,6 +2785,16 @@ class ChuniAudioEngine implements ChuniAudioController {
 
     if (_disposed) return;
 
+    // On Android, preload resolved WAV cues directly into the native C++17
+    // AAudio 32-voice lock-free RAM PCM mixer. Any non-WAV or failed cue stays
+    // unloaded in native so triggerSfx falls back cleanly to SoundPool.
+    if (_useAndroidNativeSfx && _androidSfxBridge.isAvailable) {
+      final localPath = _sfxFilePaths[kind];
+      if (localPath != null && localPath.isNotEmpty) {
+        _androidSfxBridge.loadWav(kind, localPath);
+      }
+    }
+
     // On iOS, preload every resolved WAV cue directly into the native
     // AVAudioEngine RAM buffer mixer.
     if (_useIosNativeSfx && _iosSfxBridge.isAvailable) {
@@ -2556,6 +2808,33 @@ class ChuniAudioEngine implements ChuniAudioController {
     }
 
     if (!_hardwareAvailable || _disposed) return;
+
+    // Keep the isolated Answer Sound tap pool preloaded in sync with Tap SFX.
+    if (kind == SfxKind.tap && _answerTapPool.isNotEmpty) {
+      if (_isAndroidRuntime && source is BytesSource) {
+        for (var i = 0; i < _answerTapPreloaded.length; i++) {
+          _answerTapPreloaded[i] = false;
+        }
+      } else {
+        await Future.wait<void>(
+          List<Future<void>>.generate(_answerTapPool.length, (i) async {
+            try {
+              await _answerTapPool[i]
+                  .setSource(source)
+                  .timeout(const Duration(milliseconds: 800));
+              if (i < _answerTapPreloaded.length) {
+                _answerTapPreloaded[i] = true;
+              }
+            } catch (_) {
+              if (i < _answerTapPreloaded.length) {
+                _answerTapPreloaded[i] = false;
+              }
+            }
+          }),
+        );
+      }
+    }
+
     final pool = _sfxPools[kind];
     final preloaded = _sfxPreloaded[kind];
     if (pool == null || preloaded == null) return;
@@ -2624,9 +2903,9 @@ class ChuniAudioEngine implements ChuniAudioController {
     if (_disposed || source == null) return;
     try {
       if (isPreloaded) {
-        if (player.state == PlayerState.playing) {
-          await player.stop();
-        }
+        // AND-2a: Do NOT issue a serial `await player.stop()` before
+        // retriggering preloaded low-latency slots — avoids an extra
+        // MethodChannel roundtrip and EventChannel state-broadcast storm.
         if (lastAppliedVolume == null ||
             (lastAppliedVolume - volume).abs() > 1e-3) {
           await player.setVolume(volume);
@@ -2671,6 +2950,29 @@ class ChuniAudioEngine implements ChuniAudioController {
     _sfxCursors[kind] = 0;
   }
 
+  /// Installs a synthetic test Answer Sound (`volumeScale <= 0.5`) tap pool to
+  /// verify AND-2a volume isolation deterministically in headless unit tests.
+  @visibleForTesting
+  void debugInstallTestAnswerTapPool(
+    List<AudioPlayer> players, {
+    required Source source,
+    bool preloaded = true,
+    double? initialVolume,
+  }) {
+    _hardwareAvailable = true;
+    _sfxSources.putIfAbsent(SfxKind.tap, () => source);
+    _answerTapPool
+      ..clear()
+      ..addAll(players);
+    _answerTapPreloaded
+      ..clear()
+      ..addAll(List<bool>.filled(players.length, preloaded));
+    _answerTapSlotVolumes
+      ..clear()
+      ..addAll(List<double?>.filled(players.length, initialVolume));
+    _answerTapCursor = 0;
+  }
+
   /// Enables or disables the iOS native SFX routing flag in headless tests
   /// paired with an injected mock [IosLowLatencySfxBridge].
   @visibleForTesting
@@ -2678,6 +2980,16 @@ class ChuniAudioEngine implements ChuniAudioController {
     _useIosNativeSfx = enabled;
     if (enabled && _iosSfxBridge.isSupported) {
       _iosSfxBridge.setVolume(_sfxVolume);
+    }
+  }
+
+  /// Enables or disables the Android native AAudio SFX routing flag in headless
+  /// tests paired with an injected mock [AndroidLowLatencySfxBridge].
+  @visibleForTesting
+  void debugSetAndroidNativeSfxEnabledForTest(bool enabled) {
+    _useAndroidNativeSfx = enabled;
+    if (enabled && _androidSfxBridge.isSupported) {
+      _androidSfxBridge.setMasterVolume(_sfxVolume);
     }
   }
 
@@ -2691,7 +3003,8 @@ class ChuniAudioEngine implements ChuniAudioController {
         ? PlayerMode.mediaPlayer
         : PlayerMode.lowLatency;
     try {
-      if (player.state == PlayerState.playing) {
+      if (mode != PlayerMode.lowLatency &&
+          player.state == PlayerState.playing) {
         await player.stop();
       }
       await player.play(
@@ -2751,12 +3064,19 @@ class ChuniAudioEngine implements ChuniAudioController {
         disposePlayer(player);
       }
     }
+    for (final player in _answerTapPool) {
+      disposePlayer(player);
+    }
     for (final player in _uiSfxPool) {
       disposePlayer(player);
+    }
+    if (_androidSfxBridge.isSupported) {
+      _androidSfxBridge.dispose();
     }
     if (_iosSfxBridge.isSupported) {
       unawaited(_iosSfxBridge.dispose());
     }
+    _useAndroidNativeSfx = false;
     _useIosNativeSfx = false;
     _sfxPools.clear();
     _sfxPreloaded.clear();
@@ -2764,6 +3084,11 @@ class ChuniAudioEngine implements ChuniAudioController {
     _sfxCursors.clear();
     _sfxFilePaths.clear();
     _lastSfxDispatchMicros.clear();
+    _answerTapPool.clear();
+    _answerTapPreloaded.clear();
+    _answerTapSlotVolumes.clear();
+    _answerTapCursor = 0;
+    _lastAnswerTapDispatchMicros = null;
     _uiSfxPool.clear();
   }
 }

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -12,9 +13,11 @@ import '../../audio/calibration_wizard_dialog.dart'
 import '../../audio/chuni_audio_engine.dart';
 import '../../audio/sfx_synthesizer.dart';
 import '../../core_types/core_types.dart';
+import '../../gameplay/gameplay_perf_telemetry.dart';
 import '../../input/air_input_controller.dart';
 import '../../input/wireless_controller_server.dart';
 import '../android_file_picker.dart';
+import '../chupack_zip_reader.dart';
 import '../ios_file_picker.dart';
 import '../local_storage_service.dart';
 import '../network_profile_manager.dart';
@@ -184,6 +187,7 @@ class ArcadeTestMenuScreen extends StatefulWidget {
     this.iosPickChupackOverride,
     this.isAndroidOverride,
     this.androidPickChupackOverride,
+    this.perfSummaryOverride,
   });
 
   final LocalStorageService storage;
@@ -204,6 +208,7 @@ class ArcadeTestMenuScreen extends StatefulWidget {
   final Future<String?> Function()? iosPickChupackOverride;
   final bool? isAndroidOverride;
   final Future<String?> Function()? androidPickChupackOverride;
+  final GameplayPerfSummary? perfSummaryOverride;
 
   static const List<String> rootMenuLabels = <String>[
     'NETWORK / SEGATOOLS.INI',
@@ -305,6 +310,7 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
 
     _refreshDiscoveredPacks();
     _refreshKitInspection();
+    _refreshMountedPackMetaIfNeeded();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -417,6 +423,7 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
       _subSelection = 0;
       if (next == ArcadeTestMenuPage.contentPack) {
         _refreshDiscoveredPacks();
+        _refreshMountedPackMetaIfNeeded();
       } else if (next == ArcadeTestMenuPage.gameAssignments) {
         _refreshKitInspection();
       }
@@ -1011,6 +1018,68 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
     }
   }
 
+  void _refreshMountedPackMetaIfNeeded() {
+    final mgr = widget.packManager;
+    if (mgr == null) return;
+    final hasUncachedPack = mgr.activeMountedChupackPaths.any(
+      (path) => mgr.packMetaForPath(path) == null,
+    );
+    if (hasUncachedPack) {
+      unawaited(
+        mgr
+            .refreshMountedPackMetadata()
+            .catchError((_) => <String, ChupackPackMeta>{}),
+      );
+    }
+  }
+
+  Future<PackUpgradeDiff> _mergePickedChupackIntoStack(
+    PackUpgradeManager mgr,
+    String resolvedPath, {
+    required String sourceLabel,
+  }) async {
+    // `mountChupackZeroCopy` clears any prior uninstall-disabled mark for
+    // explicitly picked archives, preserves all existing mounted layers (e.g.
+    // FullLibrary.chupack), sorts the combined stack deterministically
+    // (Starter < Base < Delta1 < Delta2 < Custom), and mounts in one shot.
+    return mgr.mountChupackZeroCopy(
+      resolvedPath,
+      onStatus: (msg) => _setStatus('[$sourceLabel] $msg'),
+    );
+  }
+
+  Future<void> _uninstallDeltaLayer(String deltaPath) async {
+    final mgr = widget.packManager;
+    if (mgr == null) {
+      _setStatus('PACK UPGRADE MANAGER NOT ATTACHED', isError: true);
+      return;
+    }
+    try {
+      final diff = await mgr.uninstallDeltaLayer(
+        deltaPath,
+        deleteArchiveFile: false,
+        onStatus: (msg) => _setStatus(msg),
+      );
+      if (!mounted) return;
+      _refreshDiscoveredPacks();
+      if (diff.validationPassed) {
+        if (mgr.versionInfo != null) {
+          widget.onVfsReloaded?.call(mgr.versionInfo!);
+        }
+        _setStatus(
+          'UNINSTALLED DELTA ${p.basename(deltaPath)} -> ${diff.afterVersion} (${diff.afterSongCount} SONGS, user_data/ PRESERVED)',
+        );
+      } else {
+        _setStatus(
+          'UNINSTALL REJECTED: ${diff.validationMessage}',
+          isError: true,
+        );
+      }
+    } catch (e) {
+      _setStatus('DELTA UNINSTALL ERROR: $e', isError: true);
+    }
+  }
+
   Future<void> _pickChupackFromIosFiles() async {
     if (_isPickingIosPack) return;
     final mgr = widget.packManager;
@@ -1041,11 +1110,12 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
       final resolvedPath = pickedPath.trim();
       _chupackPathCtrl.text = resolvedPath;
       _refreshDiscoveredPacks();
-      _setStatus('MOUNTING ${p.basename(resolvedPath)} (ZERO-COPY)...');
+      _setStatus('MERGING ${p.basename(resolvedPath)} INTO MULTI-PACK STACK...');
 
-      final diff = await mgr.mountChupackZeroCopy(
+      final diff = await _mergePickedChupackIntoStack(
+        mgr,
         resolvedPath,
-        onStatus: (msg) => _setStatus(msg),
+        sourceLabel: 'iOS FILES',
       );
       if (!mounted) return;
       _refreshDiscoveredPacks();
@@ -1101,11 +1171,12 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
       final resolvedPath = pickedPath.trim();
       _chupackPathCtrl.text = resolvedPath;
       _refreshDiscoveredPacks();
-      _setStatus('MOUNTING ${p.basename(resolvedPath)} (ZERO-COPY)...');
+      _setStatus('MERGING ${p.basename(resolvedPath)} INTO MULTI-PACK STACK...');
 
-      final diff = await mgr.mountChupackZeroCopy(
+      final diff = await _mergePickedChupackIntoStack(
+        mgr,
         resolvedPath,
-        onStatus: (msg) => _setStatus(msg),
+        sourceLabel: 'ANDROID FILES',
       );
       if (!mounted) return;
       _refreshDiscoveredPacks();
@@ -1644,6 +1715,9 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
   }
 
   String _fmtBytes(int bytes) {
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
     if (bytes >= 1024 * 1024) {
       return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
     }
@@ -1651,6 +1725,48 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
       return '${(bytes / 1024).toStringAsFixed(1)} KB';
     }
     return '$bytes B';
+  }
+
+  ChupackRole? _resolveLayerRole(VfsLayerInfo layer, ChupackPackMeta? meta) {
+    if (meta != null) return meta.role;
+    final lowerPath = layer.path.toLowerCase();
+    final lowerKind = layer.kind.toLowerCase();
+    final lowerId = layer.id.toLowerCase();
+    final isChupackLayer =
+        lowerPath.endsWith('.chupack') || lowerKind.contains('chupack');
+    if (!isChupackLayer) {
+      return null;
+    }
+    if (lowerId.contains('starter') ||
+        lowerPath.contains('starter') ||
+        lowerKind.contains('starter')) {
+      return ChupackRole.starter;
+    }
+    if (lowerId.contains('delta') ||
+        lowerPath.contains('delta') ||
+        lowerKind.contains('delta')) {
+      return ChupackRole.delta;
+    }
+    return ChupackRole.base;
+  }
+
+  Color _colorForChupackRole(ChupackRole role) {
+    return switch (role) {
+      ChupackRole.base => ArcadeTestPalette.statusCyan,
+      ChupackRole.delta => const Color(0xFFFF4FD8),
+      ChupackRole.starter => ArcadeTestPalette.textMuted,
+      ChupackRole.custom => ArcadeTestPalette.selectYellow,
+    };
+  }
+
+  int _resolveLayerFileSize(VfsLayerInfo layer, ChupackPackMeta? meta) {
+    if (meta != null && meta.fileSize > 0) return meta.fileSize;
+    if (!layer.path.toLowerCase().endsWith('.chupack')) return 0;
+    try {
+      final f = File(layer.path);
+      if (f.existsSync()) return f.lengthSync();
+    } catch (_) {}
+    return 0;
   }
 
   // ---------------------------------------------------------------------------
@@ -2047,6 +2163,28 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _buildSubPageHeader('2. CONTENT PACK / .CHUPACK UPGRADE'),
+        if (mgr?.hasMissingBaseWarning() == true) ...[
+          Container(
+            key: const Key('test_pack_missing_base_warning'),
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: ArcadeTestPalette.selectBg,
+              border: Border.all(
+                color: ArcadeTestPalette.selectYellow,
+                width: 1.2,
+              ),
+            ),
+            child: Text(
+              'WARNING: DELTA PACK MOUNTED WITHOUT BASE (FullLibrary.chupack) - PLACE BASE PACK IN SAME DIR FOR FULL LIBRARY & UI/AUDIO',
+              style: ArcadeTestTypography.style(
+                size: 11,
+                color: ArcadeTestPalette.selectYellow,
+                weight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
         Text(
           'MOUNTED VFS LAYERS (HIGHEST PRIORITY FIRST):',
           style: ArcadeTestTypography.style(
@@ -2066,19 +2204,7 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
           )
         else
           for (final layer in layers)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2),
-              child: Text(
-                '  [P${layer.priority.toString().padLeft(3, '0')}] ${layer.id.padRight(14)} ${layer.kind.padRight(12)} v${layer.versionString.padRight(8)} SONGS:${layer.songCount.toString().padLeft(4)}  ${layer.path}',
-                style: ArcadeTestTypography.style(
-                  size: 12,
-                  color: layer.kind.toLowerCase().contains('pack')
-                      ? ArcadeTestPalette.selectYellow
-                      : ArcadeTestPalette.textPrimary,
-                ),
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
+            _buildMountedLayerRow(layer, mgr),
         const ArcadeTestDivider(),
         if (_isIosPlatform) ...[
           _buildKeyValueRow(
@@ -2245,7 +2371,7 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
           const SizedBox(height: 8),
           _buildKeyValueRow(
             'LAST UPGRADE DIFF',
-            '${diff.beforeVersion} -> ${diff.afterVersion} | SONGS ${diff.beforeSongCount} -> ${diff.afterSongCount} (${diff.validationPassed ? 'OK' : 'FAIL'})',
+            '${diff.beforeVersion} -> ${diff.afterVersion} | SONGS ${diff.beforeSongCount} -> ${diff.afterSongCount} (${diff.addedSongCount > 0 || diff.updatedSongCount > 0 ? '+${diff.addedSongCount} NEW / ${diff.updatedSongCount} UPD, ' : ''}${diff.validationPassed ? 'OK' : 'FAIL'})',
             diff.validationPassed
                 ? ArcadeTestPalette.okGreen
                 : ArcadeTestPalette.warningRed,
@@ -2260,6 +2386,58 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
           onTap: () => _openPage(ArcadeTestMenuPage.root),
         ),
       ],
+    );
+  }
+
+  Widget _buildMountedLayerRow(VfsLayerInfo layer, PackUpgradeManager? mgr) {
+    final meta = mgr?.packMetaForPath(layer.path);
+    final role = _resolveLayerRole(layer, meta);
+    final fileSize = _resolveLayerFileSize(layer, meta);
+    final versionLabel = (meta != null && meta.effectiveVersion.isNonZero)
+        ? meta.effectiveVersion.versionString
+        : layer.versionString;
+    final sizeToken = fileSize > 0 ? ' ${_fmtBytes(fileSize)}' : '';
+    final isDeltaArchive = role == ChupackRole.delta &&
+        layer.path.toLowerCase().endsWith('.chupack');
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 3),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          if (role != null) ...[
+            ArcadeStatusBadge(
+              label: role.badgeLabel,
+              color: _colorForChupackRole(role),
+            ),
+            const SizedBox(width: 6),
+          ],
+          Expanded(
+            child: Text(
+              '[P${layer.priority.toString().padLeft(3, '0')}] ${layer.id} (${layer.kind}) v$versionLabel$sizeToken  SONGS:${layer.songCount}  ${layer.path}',
+              style: ArcadeTestTypography.style(
+                size: 12,
+                color: role == ChupackRole.delta
+                    ? ArcadeTestPalette.selectYellow
+                    : (layer.kind.toLowerCase().contains('pack')
+                        ? ArcadeTestPalette.statusCyan
+                        : ArcadeTestPalette.textPrimary),
+              ),
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          if (isDeltaArchive) ...[
+            const SizedBox(width: 8),
+            ArcadeActionButton(
+              key: Key('test_pack_uninstall_${layer.id}'),
+              label: 'UNINSTALL DELTA',
+              color: ArcadeTestPalette.warningRed,
+              enabled: !(mgr?.isBusy ?? false),
+              onTap: () => _uninstallDeltaLayer(layer.path),
+            ),
+          ],
+        ],
+      ),
     );
   }
 
@@ -2726,6 +2904,8 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
             ArcadeTestPalette.okGreen,
           ),
         ],
+        const ArcadeTestDivider(),
+        _buildStutterTelemetrySection(keyPrefix: 'cal'),
         const SizedBox(height: 10),
         ArcadeMenuRow(
           key: const Key('test_page_back_row'),
@@ -3297,6 +3477,8 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
             ),
           ],
         ),
+        const ArcadeTestDivider(),
+        _buildStutterTelemetrySection(keyPrefix: 'assign'),
         const SizedBox(height: 10),
         ArcadeMenuRow(
           key: const Key('test_page_back_row'),
@@ -3312,6 +3494,87 @@ class _ArcadeTestMenuScreenState extends State<ArcadeTestMenuScreen>
   // ---------------------------------------------------------------------------
   // Shared Helpers
   // ---------------------------------------------------------------------------
+
+  Widget _buildStutterTelemetrySection({required String keyPrefix}) {
+    final summary = widget.perfSummaryOverride ?? GameplayPerfTelemetry.lastSummary;
+    final hasData = summary != null;
+
+    return Column(
+      key: Key('test_telemetry_section_$keyPrefix'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'STUTTER & PLL CLOCK TELEMETRY (LAST SONG / READ-ONLY):',
+          style: ArcadeTestTypography.style(
+            size: 12,
+            color: ArcadeTestPalette.statusCyan,
+            weight: FontWeight.w700,
+          ),
+        ),
+        if (!hasData) ...[
+          _buildKeyValueRow(
+            'LAST SONG',
+            'NO GAMEPLAY RUN RECORDED YET',
+            ArcadeTestPalette.textMuted,
+          ),
+          _buildKeyValueRow(
+            'FRAMES >12.5ms / >20.0ms',
+            '0 (0.00%) / 0 (0.00%)',
+            ArcadeTestPalette.textMuted,
+          ),
+          _buildKeyValueRow(
+            'PLL HARD SYNCS',
+            '0',
+            ArcadeTestPalette.textMuted,
+          ),
+          _buildKeyValueRow(
+            'AUDIO STALLED',
+            '0 EVENTS (0 FRAMES)',
+            ArcadeTestPalette.textMuted,
+          ),
+          _buildKeyValueRow(
+            'AUDIO ROUTE',
+            'N/A',
+            ArcadeTestPalette.textMuted,
+          ),
+        ] else ...[
+          _buildKeyValueRow(
+            'LAST SONG',
+            '${summary.songTitle} (#${summary.musicId}, FRAMES:${summary.totalFrames}, AVG:${summary.avgFrameDtMs.toStringAsFixed(1)}ms, MAX:${summary.maxFrameDtMs.toStringAsFixed(1)}ms)',
+            ArcadeTestPalette.textPrimary,
+          ),
+          _buildKeyValueRow(
+            'FRAMES >12.5ms / >20.0ms',
+            '${summary.framesOver12p5Ms} (${summary.drop12p5RatePercent.toStringAsFixed(2)}%) / ${summary.framesOver20Ms} (${summary.stutter20RatePercent.toStringAsFixed(2)}%)',
+            summary.framesOver20Ms > 0
+                ? ArcadeTestPalette.warningRed
+                : (summary.framesOver12p5Ms > 0
+                    ? ArcadeTestPalette.selectYellow
+                    : ArcadeTestPalette.okGreen),
+          ),
+          _buildKeyValueRow(
+            'PLL HARD SYNCS',
+            '${summary.hardSyncCountDelta}',
+            summary.hardSyncCountDelta > 0
+                ? ArcadeTestPalette.selectYellow
+                : ArcadeTestPalette.okGreen,
+          ),
+          _buildKeyValueRow(
+            'AUDIO STALLED',
+            '${summary.audioStallCount} EVENTS (${summary.audioStalledFrames} FRAMES)',
+            summary.audioStallCount > 0
+                ? ArcadeTestPalette.warningRed
+                : ArcadeTestPalette.okGreen,
+          ),
+          _buildKeyValueRow(
+            'AUDIO ROUTE',
+            summary.audioRouteHint,
+            ArcadeTestPalette.statusCyan,
+          ),
+        ],
+      ],
+    );
+  }
 
   Widget _buildSubPageHeader(String title) {
     return Padding(

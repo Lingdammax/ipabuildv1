@@ -3,11 +3,14 @@
 
 use crate::manifest::{
     format_data_conf, is_forbidden_binary_path, is_reserved_pack_path, is_version_nonzero,
-    normalize_rel_path, now_unix_ms, sha256_bytes, validate_safe_rel_path, write_progress,
-    MobilePackAssetCounts, PackFileEntry, PackManifest, PACK_FORMAT_VERSION,
-    PACK_MANIFEST_FILENAME,
+    max_version, md5_bytes, normalize_rel_path, now_unix_ms, sha256_bytes, sha256_file,
+    validate_safe_rel_path, version_tuple, write_progress, BasePackSummary,
+    MobilePackAssetCounts, PackFileEntry, PackHeader, PackManifest, PACK_FORMAT_VERSION,
+    PACK_HEADER_FILENAME, PACK_MANIFEST_FILENAME,
 };
-use crate::scanner::{resolve_source_tree, ResolvedSourceFile, SourceContent};
+use crate::scanner::{
+    is_layer_dir_name, normalize_layer_id, resolve_source_tree, ResolvedSourceFile, SourceContent,
+};
 use crate::{make_archive_temp_path, rename_replace_archive, zip_options_for_path};
 use chuni_media_audio::{
     compute_cache_key, validate_ogg_file, AudioFallbackMeta, AudioPipeline,
@@ -28,6 +31,8 @@ use zip::{ZipArchive, ZipWriter};
 
 pub const DEFAULT_DIST_DIR: &str = "E:/ChuniPort/dist";
 pub const DEFAULT_OGG_CACHE_DIR: &str = "E:/ChuniPort/toolchain/tmp/ogg_cache";
+/// Known yellow DUMMY placeholder stage `.dds` MD5 hash excluded from delta packs.
+pub const DUMMY_STAGE_DDS_MD5: &str = "898f43ead6229dd2aecd9637d9c94851";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MobilePackConfig {
@@ -97,6 +102,127 @@ pub struct MobilePackReport {
     pub warnings: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobileDeltaConfig {
+    /// New option zip, `option/` directory, single `Axxx/` layer, or full game tree.
+    pub src_path: PathBuf,
+    /// Optional directory to auto-scan for existing `*.chupack` base/delta packs.
+    /// When `None` and `base_packs` is empty, falls back to:
+    /// `src parent -> tool executable dir -> src_parent/RELEASE/`.
+    pub scan_dir: Option<PathBuf>,
+    /// Explicit base `.chupack` archives (or unpacked pack dirs). When non-empty and
+    /// `scan_dir` is `None`, only these base packs are used.
+    pub base_packs: Vec<PathBuf>,
+    /// Optional explicit output `.chupack` path. When `None`, auto-named
+    /// `ChuniMate-Delta-vX.XX.XX-Axxx-Ayyy.chupack` (or `-Axxx.chupack` for a single layer).
+    pub out_archive: Option<PathBuf>,
+    /// Optional directory for auto-named output `.chupack` (defaults to resolved `scan_dir`,
+    /// else `src_path` parent).
+    pub out_dir: Option<PathBuf>,
+    /// When `false` (default), excludes starter/40songs subset packs if a full/mobile_authentic
+    /// base pack exists in `scan_dir`.
+    pub include_all_packs: bool,
+    /// When `false` (default), excludes static UI/VFX/audio kits (`extracted_ui_kit/`,
+    /// `extracted_audio_kit/`, `surfboard/`, `ui_atlas_manifest.json`, `dds/`, `uvc/`, `data/`,
+    /// `ddsFieldWall/`).
+    pub include_authentic_kit: bool,
+    /// Optional dist dir (only consulted when `include_authentic_kit == true`).
+    pub dist_dir: Option<PathBuf>,
+    /// Target Ogg Vorbis bitrate in kbps (default: 192).
+    pub ogg_bitrate_kbps: u32,
+    /// Parallel worker thread count for audio transcoding (`None` or `Some(0)` uses rayon default).
+    pub jobs: Option<usize>,
+    /// Whether to also transcode & bundle chorus preview `.ogg` clips (`<stem>_preview.ogg`).
+    pub include_preview: bool,
+    /// Persistent cache directory for transcoded `.ogg` files (default: `E:/ChuniPort/toolchain/tmp/ogg_cache`).
+    pub audio_cache_dir: Option<PathBuf>,
+    /// When `true` (default), omit raw `.awb`/`.acb` files (only emit 192kbps `.ogg`).
+    pub skip_raw_awb: bool,
+    /// Whether to transcode cue audio into 192kbps `.ogg` (default: `true`).
+    pub transcode_ogg: bool,
+    /// Optional explicit path to `audio_decoder.json` config.
+    pub audio_decoder_config: Option<PathBuf>,
+    /// Optional path for atomic real-time progress JSON.
+    pub progress_json_path: Option<PathBuf>,
+}
+
+impl Default for MobileDeltaConfig {
+    fn default() -> Self {
+        Self {
+            src_path: PathBuf::new(),
+            scan_dir: None,
+            base_packs: Vec::new(),
+            out_archive: None,
+            out_dir: None,
+            include_all_packs: false,
+            include_authentic_kit: false,
+            dist_dir: Some(PathBuf::from(DEFAULT_DIST_DIR)),
+            ogg_bitrate_kbps: DEFAULT_OGG_BITRATE_KBPS,
+            jobs: None,
+            include_preview: false,
+            audio_cache_dir: Some(PathBuf::from(DEFAULT_OGG_CACHE_DIR)),
+            skip_raw_awb: true,
+            transcode_ogg: true,
+            audio_decoder_config: None,
+            progress_json_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobileDeltaReport {
+    pub src_path: String,
+    pub scan_dir: Option<String>,
+    pub base_packs: Vec<BasePackSummary>,
+    pub base_pack_paths: Vec<String>,
+    pub out_archive_path: Option<String>,
+    pub skipped_empty: bool,
+    pub previous_version: Option<DataVersion>,
+    pub effective_version: DataVersion,
+    pub layer_range: Option<String>,
+    pub added_files: usize,
+    pub updated_files: usize,
+    pub unchanged_files: usize,
+    pub archived_files: usize,
+    pub archive_size_bytes: u64,
+    pub audio_skipped_covered_layer: usize,
+    pub audio_skipped_source_hash: usize,
+    pub audio_skipped_unchanged_ogg: usize,
+    pub dummy_stages_skipped: usize,
+    pub asset_counts: MobilePackAssetCounts,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AudioTranscodeSettings {
+    bitrate_kbps: u32,
+    include_preview: bool,
+    skip_raw_awb: bool,
+    transcode_ogg: bool,
+    /// When true (delta mode), transcoding failure is a hard error rather than falling back to raw `.awb`/`.acb`.
+    strict_no_raw_fallback: bool,
+}
+
+#[derive(Debug)]
+struct LoadedBasePack {
+    path: PathBuf,
+    file_name: String,
+    manifest: PackManifest,
+}
+
+#[derive(Debug, Default)]
+struct MergedBaseIndex {
+    files_by_lower: HashMap<String, PackFileEntry>,
+    covered_layers: HashSet<String>,
+    existing_cue_oggs: HashMap<String, PackFileEntry>,
+    audio_source_hashes: HashMap<String, String>,
+    base_music_ids: HashSet<i32>,
+    base_music_dirs: HashSet<String>,
+    effective_version: Option<DataVersion>,
+    base_summaries: Vec<BasePackSummary>,
+    base_paths: Vec<PathBuf>,
+}
+
 #[derive(Debug, Default)]
 struct CuratedSelection {
     music_ids: BTreeSet<i32>,
@@ -152,6 +278,10 @@ struct CueTranscodeJob {
     dir_canonical: String,
     audio_stem: String,
     source_files: Vec<ResolvedSourceFile>,
+    /// Pre-staged physical inputs when source files came from a zip archive (avoids reopening zip per worker).
+    prestaged_inputs: Option<Vec<PathBuf>>,
+    /// Original primary audio source (`.awb` preferred) SHA-256 for `audio_source_hashes` recording.
+    primary_source_sha256: Option<String>,
 }
 
 #[derive(Debug)]
@@ -160,9 +290,11 @@ struct CueTranscodeOutcome {
     ogg_entry: Option<PlannedArchiveFile>,
     preview_entry: Option<PlannedArchiveFile>,
     fallback_entries: Vec<PlannedArchiveFile>,
+    primary_source_sha256: Option<String>,
     cache_hit: bool,
     omitted_raw_count: usize,
     warnings: Vec<String>,
+    hard_error: Option<String>,
 }
 
 /// Build an authentic mobile `.chupack` zip archive (ZIP64) with pre-transcoded 192kbps `.ogg`
@@ -311,16 +443,7 @@ fn build_mobile_authentic_pack_inner(config: &MobilePackConfig) -> ChuniResult<M
     for song in &selected_songs {
         if let Some(dir_files) = files_by_dir.get(&song.dir_lower) {
             for f in dir_files {
-                let lower = f.rel_path.to_ascii_lowercase();
-                if lower.ends_with("/music.xml")
-                    || lower == "music.xml"
-                    || lower.ends_with(".c2s")
-                    || lower.ends_with(".dds")
-                    || lower.ends_with(".png")
-                    || lower.ends_with(".webp")
-                    || lower.ends_with(".jpg")
-                    || lower.ends_with(".jpeg")
-                {
+                if is_music_asset_path(&f.rel_path.to_ascii_lowercase()) {
                     insert_resolved(&mut planned, f);
                 }
             }
@@ -361,6 +484,8 @@ fn build_mobile_authentic_pack_inner(config: &MobilePackConfig) -> ChuniResult<M
             dir_canonical: cue.dir_canonical.clone(),
             audio_stem: cue.audio_stem.clone(),
             source_files,
+            prestaged_inputs: None,
+            primary_source_sha256: None,
         });
     }
 
@@ -376,66 +501,24 @@ fn build_mobile_authentic_pack_inner(config: &MobilePackConfig) -> ChuniResult<M
         None,
     )?;
 
-    let audio_pipeline = match &config.audio_decoder_config {
-        Some(p) => AudioPipeline::from_config_path(Some(p)),
-        None => AudioPipeline::default(),
+    let audio_settings = AudioTranscodeSettings {
+        bitrate_kbps,
+        include_preview: config.include_preview,
+        skip_raw_awb: config.skip_raw_awb,
+        transcode_ogg: config.transcode_ogg,
+        strict_no_raw_fallback: false,
     };
-    let cache_root = config
-        .audio_cache_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(DEFAULT_OGG_CACHE_DIR));
-    let ogg_cache_dir = cache_root.join("ogg");
-    let preview_cache_dir = cache_root.join("preview");
-    if config.transcode_ogg {
-        fs::create_dir_all(&ogg_cache_dir)?;
-        if config.include_preview {
-            fs::create_dir_all(&preview_cache_dir)?;
-        }
-    }
-
-    // Temporary staging dir if source files originate from a zip archive rather than disk.
-    let staging_dir = if src_tree
-        .files
-        .iter()
-        .any(|f| matches!(f.content, SourceContent::ZipEntry { .. }))
-    {
-        let dir = cache_root.join(format!(".zip_stage_{}", std::process::id()));
-        fs::create_dir_all(&dir)?;
-        Some(dir)
-    } else {
-        None
-    };
-
-    let run_transcode = || -> Vec<CueTranscodeOutcome> {
-        cue_jobs
-            .par_iter()
-            .map(|job| {
-                process_cue_job(
-                    job,
-                    config,
-                    bitrate_kbps,
-                    &audio_pipeline,
-                    &ogg_cache_dir,
-                    &preview_cache_dir,
-                    staging_dir.as_deref(),
-                )
-            })
-            .collect()
-    };
-
-    let mut outcomes = if let Some(jobs) = config.jobs.filter(|&n| n > 0) {
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(jobs)
-            .build()
-            .map_err(|e| ChuniError::Internal(format!("failed to build rayon thread pool: {e}")))?;
-        pool.install(run_transcode)
-    } else {
-        run_transcode()
-    };
-
-    if let Some(ref stage) = staging_dir {
-        let _ = fs::remove_dir_all(stage);
-    }
+    let mut outcomes = run_cue_transcode_jobs(
+        &cue_jobs,
+        audio_settings,
+        config.jobs,
+        config.audio_decoder_config.as_deref(),
+        config.audio_cache_dir.as_deref(),
+        src_tree
+            .files
+            .iter()
+            .any(|f| matches!(f.content, SourceContent::ZipEntry { .. })),
+    )?;
 
     outcomes.sort_by_key(|o| o.cue_id);
     for outcome in outcomes {
@@ -789,16 +872,29 @@ fn build_mobile_authentic_pack_inner(config: &MobilePackConfig) -> ChuniResult<M
             format_version: PACK_FORMAT_VERSION,
             pack_kind: "mobile_authentic".to_string(),
             mobile_authentic: true,
+            requires_base: Some(false),
             audio_codec,
             asset_counts: Some(counts.clone()),
             previous_version: None,
             effective_version: effective_version.clone(),
+            base_packs: None,
             layer_versions: src_tree.layer_versions.clone(),
             data_conf_snapshots: src_tree.data_conf_snapshots.clone(),
+            audio_source_hashes: None,
             generated_at_ms: now_unix_ms(),
             music_count: counts.songs,
             files: archived_entries.clone(),
         };
+        let header = PackHeader::from_manifest(&manifest);
+        let header_bytes = header.to_compact_json_bytes()?;
+        writer
+            .start_file(
+                PACK_HEADER_FILENAME,
+                zip_options_for_path(PACK_HEADER_FILENAME),
+            )
+            .map_err(|e| ChuniError::Io(format!("zip start_file pack_header: {e}")))?;
+        writer.write_all(&header_bytes)?;
+
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| ChuniError::Internal(format!("manifest serialize failed: {e}")))?;
         writer
@@ -859,10 +955,1445 @@ fn build_mobile_authentic_pack_inner(config: &MobilePackConfig) -> ChuniResult<M
     })
 }
 
+/// Build an incremental mobile `.chupack` delta archive against an auto-discovered
+/// (or explicit) sorted stack of existing `.chupack` base/delta packs.
+///
+/// - Auto-discovers `*.chupack` in `scan_dir` (fallback: `src parent -> tool dir -> src_parent/RELEASE/`),
+///   excluding `*.tmp`, `src_path`, and `out_archive`.
+/// - Smart subset filter: when a full/mobile_authentic pack (`music_count >= 500` or not
+///   starter/40songs) exists in `scan_dir`, excludes starter/40songs unless `include_all_packs`.
+/// - 3-tier audio incremental diff:
+///   (1) layer in `covered_layers` AND base has cue `.ogg` -> skip;
+///   (2) primary `.awb` SHA-256 matches base `audio_source_hashes` -> skip;
+///   (3) transcode 192kbps `.ogg` (cache-first via `vgmstream` + `ffmpeg` + `symphonia`),
+///       include only if missing or `.ogg` SHA-256 differs, recording `.awb` SHA-256 in
+///       `audio_source_hashes`.
+/// - Strict whitelist filter aligned with `ChuniMate-Authentic-FullLibrary.chupack`: keeps
+///   `music/` (including `disableFlag=true`), `cueFile/`, `ddsImage/`, `chara/`, `namePlate/`,
+///   `trophy/`, `avatarAccessory/`, `frame/`, `stage/` (excluding `.afb` and DUMMY stage MD5
+///   `898f43ead6229dd2aecd9637d9c94851`), `releaseTag/`, `chusan_trans.txt`; excludes `Movie/`,
+///   arcade event/map/reward tables, `.acb`/`.awb`, executables, `user_data/`, and static UI/audio
+///   kits unless `include_authentic_kit == true`.
+/// - Auto-names `ChuniMate-Delta-vX.XX.XX-Axxx-Ayyy.chupack` (single layer -> `-Axxx.chupack`).
+/// - Skips writing an empty archive cleanly (`skipped_empty = true`) when 0 files differ.
+pub fn build_mobile_delta_pack(config: &MobileDeltaConfig) -> ChuniResult<MobileDeltaReport> {
+    let progress = config.progress_json_path.as_deref();
+    let res = build_mobile_delta_pack_inner(config);
+    if let Err(ref err) = res {
+        let _ = write_progress(
+            progress,
+            "failed",
+            0,
+            0,
+            0,
+            0,
+            0,
+            None,
+            Some(err.to_string()),
+        );
+    }
+    res
+}
+
+fn build_mobile_delta_pack_inner(config: &MobileDeltaConfig) -> ChuniResult<MobileDeltaReport> {
+    if !config.src_path.exists() {
+        return Err(ChuniError::NotFound(format!(
+            "delta source path does not exist: {}",
+            config.src_path.display()
+        )));
+    }
+
+    let progress = config.progress_json_path.as_deref();
+    let bitrate_kbps = if config.ogg_bitrate_kbps == 0 {
+        DEFAULT_OGG_BITRATE_KBPS
+    } else {
+        config.ogg_bitrate_kbps
+    };
+
+    write_progress(progress, "scanning_bases", 0, 0, 0, 0, 0, None, None)?;
+
+    // 1. Discover, filter, sort, and merge existing `.chupack` base stack
+    let (resolved_scan_dir, base_index, mut warnings) = load_merged_base_index(config)?;
+
+    eprintln!(
+        "[auto-delta] Base stack ({} pack(s), effective v{}, {} indexed files, {} covered layers):",
+        base_index.base_summaries.len(),
+        base_index
+            .effective_version
+            .as_ref()
+            .map(|v| v.as_semver_string())
+            .unwrap_or_else(|| "0.0.00".to_string()),
+        base_index.files_by_lower.len(),
+        base_index.covered_layers.len()
+    );
+    for bp in &base_index.base_summaries {
+        eprintln!(
+            "  - {} [{} v{}, {} files]",
+            bp.file_name, bp.pack_kind, bp.effective_version, bp.file_count
+        );
+    }
+
+    // 2. Flatten source option zip / directory in CHUNITHM layer priority order
+    write_progress(progress, "scanning_source", 0, 0, 0, 0, 0, None, None)?;
+    let src_tree = resolve_source_tree(&config.src_path)?;
+    eprintln!(
+        "[auto-delta] Resolved source: {} folded files, {} layer data.conf(s)",
+        src_tree.files.len(),
+        src_tree.layer_versions.len()
+    );
+
+    // Index source files by parent dir & lower rel_path; open one shared ZipArchive if zip-backed.
+    let mut files_by_dir: HashMap<String, Vec<ResolvedSourceFile>> = HashMap::new();
+    let mut cue_xml_files: Vec<ResolvedSourceFile> = Vec::new();
+    let mut non_audio_candidates: Vec<ResolvedSourceFile> = Vec::new();
+
+    for item in &src_tree.files {
+        let lower = item.rel_path.to_ascii_lowercase();
+        if is_forbidden_binary_path(&lower) || is_reserved_pack_path(&lower) {
+            continue;
+        }
+        let dir_lower = parent_dir_lower(&lower);
+        files_by_dir.entry(dir_lower).or_default().push(item.clone());
+
+        if lower.starts_with("cuefile/") {
+            if lower.ends_with("/cuefile.xml") || lower == "cuefile.xml" {
+                cue_xml_files.push(item.clone());
+                non_audio_candidates.push(item.clone());
+            }
+            // Audio payloads (`.awb`/`.acb`/`.ogg`/etc.) are processed exclusively by 3-tier audio diff.
+            continue;
+        }
+
+        if is_delta_whitelisted_non_audio_path(&lower, config.include_authentic_kit) {
+            non_audio_candidates.push(item.clone());
+        }
+    }
+
+    let mut src_zip = if config.src_path.is_file() {
+        Some(
+            ZipArchive::new(File::open(&config.src_path)?)
+                .map_err(|e| ChuniError::Parse(format!("failed to open src zip: {e}")))?,
+        )
+    } else {
+        None
+    };
+
+    // 3. Non-audio semantic SHA-256 diff + DUMMY stage MD5 filter
+    write_progress(
+        progress,
+        "diffing_assets",
+        0,
+        non_audio_candidates.len(),
+        0,
+        0,
+        0,
+        None,
+        None,
+    )?;
+
+    let mut planned: BTreeMap<String, PlannedArchiveFile> = BTreeMap::new();
+    let mut added_files = 0usize;
+    let mut updated_files = 0usize;
+    let mut unchanged_files = 0usize;
+    let mut dummy_stages_skipped = 0usize;
+
+    let mut counts = MobilePackAssetCounts::default();
+    let mut added_music_dirs: HashSet<String> = HashSet::new();
+    let mut updated_music_dirs: HashSet<String> = HashSet::new();
+    let mut delta_cue_dirs: HashSet<String> = HashSet::new();
+    let mut delta_frame_dirs: HashSet<String> = HashSet::new();
+    let mut delta_nameplate_dirs: HashSet<String> = HashSet::new();
+    let mut delta_chara_dirs: HashSet<String> = HashSet::new();
+    let mut delta_dds_image_dirs: HashSet<String> = HashSet::new();
+    let mut delta_avatar_dirs: HashSet<String> = HashSet::new();
+    let mut delta_stage_dirs: HashSet<String> = HashSet::new();
+    let mut delta_release_tag_dirs: HashSet<String> = HashSet::new();
+    let mut cue_titles: HashMap<i32, String> = HashMap::new();
+
+    for item in &non_audio_candidates {
+        let lower = item.rel_path.to_ascii_lowercase();
+        let bytes = read_source_bytes_cached(item, src_zip.as_mut())?;
+
+        // Extract cue titles from Music.xml regardless of diff outcome (helpful for preview/logs)
+        if lower.starts_with("music/") && (lower.ends_with("/music.xml") || lower == "music.xml") {
+            let xml = String::from_utf8_lossy(&bytes);
+            if let Some(m) = parse_music_xml_for_pack(&xml, &item.rel_path) {
+                cue_titles.entry(m.cue_id).or_insert(m.title);
+            }
+        }
+
+        // Strict DUMMY stage MD5 filter
+        if lower.starts_with("stage/") && md5_bytes(&bytes) == DUMMY_STAGE_DDS_MD5 {
+            dummy_stages_skipped += 1;
+            continue;
+        }
+
+        let sha = sha256_bytes(&bytes);
+        let size = bytes.len() as u64;
+        if let Some(base_entry) = base_index.files_by_lower.get(&lower) {
+            if base_entry.sha256 == sha && base_entry.size == size {
+                unchanged_files += 1;
+                continue;
+            }
+            updated_files += 1;
+        } else {
+            added_files += 1;
+        }
+
+        let dir_lower = parent_dir_lower(&lower);
+        if lower.starts_with("music/") {
+            if let Some(music_dir) = top_two_segments(&lower) {
+                let id_opt = parse_trailing_digits(&music_dir);
+                let exists_in_base = base_index.base_music_dirs.contains(&music_dir)
+                    || id_opt.is_some_and(|id| base_index.base_music_ids.contains(&id));
+                if exists_in_base {
+                    updated_music_dirs.insert(music_dir);
+                } else {
+                    added_music_dirs.insert(music_dir);
+                }
+            }
+        } else if lower.starts_with("cuefile/") && lower.ends_with("/cuefile.xml") {
+            delta_cue_dirs.insert(dir_lower);
+        } else if lower.starts_with("frame/") && lower.ends_with("/frame.xml") {
+            delta_frame_dirs.insert(dir_lower);
+        } else if lower.starts_with("nameplate/") && lower.ends_with("/nameplate.xml") {
+            delta_nameplate_dirs.insert(dir_lower);
+        } else if lower.starts_with("chara/") && lower.ends_with("/chara.xml") {
+            delta_chara_dirs.insert(dir_lower);
+        } else if lower.starts_with("ddsimage/") && lower.ends_with("/ddsimage.xml") {
+            delta_dds_image_dirs.insert(dir_lower);
+        } else if lower.starts_with("avataraccessory/") && lower.ends_with("/avataraccessory.xml") {
+            delta_avatar_dirs.insert(dir_lower);
+        } else if lower.starts_with("stage/") && lower.ends_with("/stage.xml") {
+            delta_stage_dirs.insert(dir_lower);
+        } else if lower.starts_with("releasetag/") && lower.ends_with("/releasetag.xml") {
+            delta_release_tag_dirs.insert(dir_lower);
+        } else if lower.starts_with("surfboard/") {
+            if lower.ends_with(".dds") {
+                counts.surfboard_textures += 1;
+            } else if lower.ends_with(".srd") {
+                counts.surfboard_srd_files += 1;
+            }
+        } else if lower.starts_with("dds/") && lower.ends_with(".dds") {
+            counts.dds_files += 1;
+        } else if lower.starts_with("uvc/") && lower.ends_with(".uvc") {
+            counts.uvc_files += 1;
+        } else if lower.starts_with("extracted_ui_kit/") {
+            counts.ui_kit_files += 1;
+        } else if lower.starts_with("extracted_audio_kit/") {
+            counts.audio_kit_files += 1;
+        } else if lower.starts_with("data/acroarts/") && lower.ends_with(".afb") {
+            counts.acroarts_afb_files += 1;
+        } else if lower.starts_with("data/svo/") && lower.ends_with(".svo") {
+            counts.svo_files += 1;
+        }
+
+        insert_resolved(&mut planned, item);
+    }
+
+    // Optional authentic kit diff from `dist_dir` ONLY when explicitly requested via `--include-authentic-kit`
+    if config.include_authentic_kit {
+        let dist_dir = config
+            .dist_dir
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_DIST_DIR));
+        let mut kit_candidates: BTreeMap<String, PlannedArchiveFile> = BTreeMap::new();
+        let dist_ui_kit = dist_dir.join("extracted_ui_kit");
+        if dist_ui_kit.is_dir() {
+            for entry in WalkDir::new(&dist_ui_kit).follow_links(false) {
+                let entry = entry.map_err(|e| ChuniError::Io(e.to_string()))?;
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let rel = entry
+                    .path()
+                    .strip_prefix(&dist_ui_kit)
+                    .map_err(|e| ChuniError::Io(e.to_string()))?;
+                let safe = validate_safe_rel_path(&rel.to_string_lossy())?;
+                if is_forbidden_binary_path(&safe) || is_reserved_pack_path(&safe) {
+                    continue;
+                }
+                let archive_rel = format!("extracted_ui_kit/{safe}");
+                insert_planned(
+                    &mut kit_candidates,
+                    PlannedArchiveFile {
+                        rel_path: archive_rel,
+                        source_layer: "dist_ui_kit".to_string(),
+                        payload: ArchivePayload::DiskFile(entry.path().to_path_buf()),
+                    },
+                );
+            }
+        }
+        let _ = collect_extracted_audio_kit(&[], &dist_dir, &mut kit_candidates)?;
+        for (lower, kit_item) in kit_candidates {
+            if planned.contains_key(&lower) {
+                continue;
+            }
+            if let ArchivePayload::DiskFile(ref p) = kit_item.payload {
+                let (sha, size) = sha256_file(p)?;
+                if let Some(base_entry) = base_index.files_by_lower.get(&lower) {
+                    if base_entry.sha256 == sha && base_entry.size == size {
+                        unchanged_files += 1;
+                        continue;
+                    }
+                    updated_files += 1;
+                } else {
+                    added_files += 1;
+                }
+                if lower.starts_with("extracted_ui_kit/") {
+                    counts.ui_kit_files += 1;
+                } else if lower.starts_with("extracted_audio_kit/") {
+                    counts.audio_kit_files += 1;
+                }
+                planned.insert(lower, kit_item);
+            }
+        }
+    }
+
+    // 4. 3-tier audio incremental diff across all CueFile entries in `src_tree`
+    let mut parsed_cues: Vec<(ParsedCueRef, String)> = Vec::new();
+    for xml_item in &cue_xml_files {
+        let bytes = read_source_bytes_cached(xml_item, src_zip.as_mut())?;
+        let xml = String::from_utf8_lossy(&bytes);
+        if let Some(parsed) = parse_cue_file_xml_for_pack(&xml, &xml_item.rel_path) {
+            parsed_cues.push((parsed, xml_item.source_layer.clone()));
+        }
+    }
+    parsed_cues.sort_by_key(|(c, _)| c.cue_id);
+
+    let cache_root = config
+        .audio_cache_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_OGG_CACHE_DIR));
+    let mut audio_skipped_covered_layer = 0usize;
+    let mut audio_skipped_source_hash = 0usize;
+    let mut audio_skipped_unchanged_ogg = 0usize;
+    let mut delta_cue_jobs: Vec<CueTranscodeJob> = Vec::new();
+    let mut delta_staging_dir: Option<PathBuf> = None;
+
+    for (cue, xml_source_layer) in &parsed_cues {
+        let mut source_files: Vec<ResolvedSourceFile> = Vec::new();
+        if let Some(dir_files) = files_by_dir.get(&cue.dir_lower) {
+            for f in dir_files {
+                if is_cue_audio_source_path(&f.rel_path) {
+                    source_files.push(f.clone());
+                }
+            }
+        }
+        if source_files.is_empty() {
+            continue;
+        }
+
+        let target_ogg_rel = if cue.dir_canonical.is_empty() {
+            format!("{}.ogg", cue.audio_stem)
+        } else {
+            format!("{}/{}.ogg", cue.dir_canonical, cue.audio_stem)
+        };
+        let target_ogg_lower = target_ogg_rel.to_ascii_lowercase();
+        let base_has_ogg = base_index.files_by_lower.contains_key(&target_ogg_lower)
+            || base_index.existing_cue_oggs.contains_key(&cue.dir_lower);
+
+        let primary_audio = select_primary_audio_source(&source_files);
+        let cue_source_layer = primary_audio
+            .map(|f| f.source_layer.as_str())
+            .unwrap_or(xml_source_layer.as_str())
+            .to_ascii_uppercase();
+
+        // Tier 1: Layer already covered in base stack AND base already has this cue's `.ogg` -> skip!
+        if base_has_ogg && base_index.covered_layers.contains(&cue_source_layer) {
+            audio_skipped_covered_layer += 1;
+            unchanged_files += 1;
+            continue;
+        }
+
+        // Tier 2: Primary source (`.awb` preferred) SHA-256 already recorded in base `audio_source_hashes` -> skip!
+        let primary_sha = if let Some(primary) = primary_audio {
+            let bytes = read_source_bytes_cached(primary, src_zip.as_mut())?;
+            Some(sha256_bytes(&bytes))
+        } else {
+            None
+        };
+        if base_has_ogg {
+            if let Some(ref psha) = primary_sha {
+                let hash_matched = base_index
+                    .audio_source_hashes
+                    .get(&target_ogg_lower)
+                    .is_some_and(|h| h == psha);
+                if hash_matched {
+                    audio_skipped_source_hash += 1;
+                    unchanged_files += 1;
+                    continue;
+                }
+            }
+        }
+
+        // Tier 3: Queue for parallel 192kbps OGG transcode (pre-stage zip entries once sequentially!)
+        let mut prestaged: Vec<PathBuf> = Vec::with_capacity(source_files.len());
+        let needs_zip_stage = source_files
+            .iter()
+            .any(|f| matches!(f.content, SourceContent::ZipEntry { .. }));
+        if needs_zip_stage {
+            if delta_staging_dir.is_none() {
+                let sdir = cache_root.join(format!(
+                    ".delta_zip_stage_{}_{}",
+                    std::process::id(),
+                    now_unix_ms()
+                ));
+                fs::create_dir_all(&sdir)?;
+                delta_staging_dir = Some(sdir);
+            }
+            let cue_stage = delta_staging_dir
+                .as_ref()
+                .unwrap()
+                .join(format!("cue_{:06}", cue.cue_id));
+            fs::create_dir_all(&cue_stage)?;
+            for f in &source_files {
+                match &f.content {
+                    SourceContent::DiskPath(p) => prestaged.push(p.clone()),
+                    SourceContent::ZipEntry { .. } => {
+                        let fname = f.rel_path.rsplit('/').next().unwrap_or("audio.bin");
+                        let target = cue_stage.join(fname);
+                        let bytes = read_source_bytes_cached(f, src_zip.as_mut())?;
+                        fs::write(&target, bytes)?;
+                        prestaged.push(target);
+                    }
+                }
+            }
+        }
+
+        delta_cue_jobs.push(CueTranscodeJob {
+            cue_id: cue.cue_id,
+            title: cue_titles
+                .get(&cue.cue_id)
+                .cloned()
+                .unwrap_or_else(|| format!("cue_{:06}", cue.cue_id)),
+            dir_canonical: cue.dir_canonical.clone(),
+            audio_stem: cue.audio_stem.clone(),
+            source_files,
+            prestaged_inputs: if needs_zip_stage { Some(prestaged) } else { None },
+            primary_source_sha256: primary_sha,
+        });
+    }
+
+    // Drop shared zip reader before spawning parallel transcoding threads
+    drop(src_zip);
+
+    eprintln!(
+        "[auto-delta] Audio diff: {} cue(s) to transcode, {} skipped (covered layer), {} skipped (source hash)",
+        delta_cue_jobs.len(),
+        audio_skipped_covered_layer,
+        audio_skipped_source_hash
+    );
+
+    write_progress(
+        progress,
+        "transcoding_audio",
+        0,
+        delta_cue_jobs.len(),
+        added_files,
+        updated_files,
+        unchanged_files,
+        None,
+        None,
+    )?;
+
+    let audio_settings = AudioTranscodeSettings {
+        bitrate_kbps,
+        include_preview: config.include_preview,
+        skip_raw_awb: config.skip_raw_awb,
+        transcode_ogg: config.transcode_ogg,
+        strict_no_raw_fallback: config.transcode_ogg && config.skip_raw_awb,
+    };
+
+    let transcode_res = run_cue_transcode_jobs(
+        &delta_cue_jobs,
+        audio_settings,
+        config.jobs,
+        config.audio_decoder_config.as_deref(),
+        config.audio_cache_dir.as_deref(),
+        false,
+    );
+
+    if let Some(ref sdir) = delta_staging_dir {
+        let _ = fs::remove_dir_all(sdir);
+    }
+
+    let mut outcomes = transcode_res?;
+    outcomes.sort_by_key(|o| o.cue_id);
+
+    let mut audio_source_hashes: BTreeMap<String, String> = BTreeMap::new();
+    for outcome in outcomes {
+        warnings.extend(outcome.warnings);
+        if let Some(err_msg) = outcome.hard_error {
+            return Err(ChuniError::Media(err_msg));
+        }
+        if let Some(ogg) = outcome.ogg_entry {
+            let ogg_lower = ogg.rel_path.to_ascii_lowercase();
+            let ogg_unchanged = match (&ogg.payload, base_index.files_by_lower.get(&ogg_lower)) {
+                (ArchivePayload::DiskFile(path), Some(base_entry)) => {
+                    let (sha, size) = sha256_file(path)?;
+                    base_entry.sha256 == sha && base_entry.size == size
+                }
+                _ => false,
+            };
+
+            if ogg_unchanged {
+                audio_skipped_unchanged_ogg += 1;
+                unchanged_files += 1;
+                continue;
+            }
+
+            if base_index.files_by_lower.contains_key(&ogg_lower) {
+                updated_files += 1;
+            } else {
+                added_files += 1;
+            }
+            delta_cue_dirs.insert(parent_dir_lower(&ogg_lower));
+            counts.transcoded_ogg_count += 1;
+            if outcome.cache_hit {
+                counts.cached_ogg_hits += 1;
+            }
+            counts.raw_awb_omitted_count += outcome.omitted_raw_count;
+            if let Some(src_sha) = outcome.primary_source_sha256 {
+                audio_source_hashes.insert(ogg.rel_path.clone(), src_sha);
+            }
+            insert_planned(&mut planned, ogg);
+
+            if let Some(prev) = outcome.preview_entry {
+                let prev_lower = prev.rel_path.to_ascii_lowercase();
+                if base_index.files_by_lower.contains_key(&prev_lower) {
+                    updated_files += 1;
+                } else {
+                    added_files += 1;
+                }
+                counts.preview_ogg_count += 1;
+                insert_planned(&mut planned, prev);
+            }
+        }
+        for fb in outcome.fallback_entries {
+            if config.skip_raw_awb && is_raw_cri_audio_path(&fb.rel_path) {
+                counts.raw_awb_omitted_count += 1;
+                continue;
+            }
+            let fb_lower = fb.rel_path.to_ascii_lowercase();
+            if base_index.files_by_lower.contains_key(&fb_lower) {
+                updated_files += 1;
+            } else {
+                added_files += 1;
+            }
+            delta_cue_dirs.insert(parent_dir_lower(&fb_lower));
+            insert_planned(&mut planned, fb);
+        }
+    }
+
+    counts.added_songs = added_music_dirs.len();
+    counts.updated_songs = updated_music_dirs.len();
+    counts.songs = counts.added_songs + counts.updated_songs;
+    counts.cue_files = delta_cue_dirs.len();
+    counts.frames = delta_frame_dirs.len();
+    counts.nameplates = delta_nameplate_dirs.len();
+    counts.characters = delta_chara_dirs.len();
+    counts.dds_images = delta_dds_image_dirs.len();
+    counts.avatar_accessories = delta_avatar_dirs.len();
+    counts.stages = delta_stage_dirs.len();
+    counts.release_tags = delta_release_tag_dirs.len();
+
+    // 5. Effective version, empty-delta check, layer range & auto-naming
+    let mut ver_candidates: Vec<&DataVersion> = Vec::new();
+    if let Some(ref bv) = base_index.effective_version {
+        ver_candidates.push(bv);
+    }
+    if let Some(ref sv) = src_tree.effective_version {
+        ver_candidates.push(sv);
+    }
+    for lv in src_tree.layer_versions.values() {
+        ver_candidates.push(lv);
+    }
+    let effective_version = max_version(ver_candidates);
+
+    let data_conf_changed = if is_version_nonzero(&effective_version) {
+        let conf_text = format_data_conf(&effective_version);
+        let conf_bytes = conf_text.as_bytes();
+        let conf_sha = sha256_bytes(conf_bytes);
+        let conf_size = conf_bytes.len() as u64;
+        !base_index
+            .files_by_lower
+            .get("data.conf")
+            .is_some_and(|e| e.sha256 == conf_sha && e.size == conf_size)
+    } else {
+        false
+    };
+
+    if planned.is_empty() && !data_conf_changed {
+        eprintln!(
+            "[auto-delta] 0 changed files relative to base stack (v{}). Skipping empty pack.",
+            effective_version.as_semver_string()
+        );
+        write_progress(
+            progress,
+            "completed",
+            0,
+            0,
+            0,
+            0,
+            unchanged_files,
+            None,
+            None,
+        )?;
+        return Ok(MobileDeltaReport {
+            src_path: config.src_path.to_string_lossy().to_string(),
+            scan_dir: resolved_scan_dir.map(|p| p.to_string_lossy().to_string()),
+            base_packs: base_index.base_summaries,
+            base_pack_paths: base_index
+                .base_paths
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
+            out_archive_path: None,
+            skipped_empty: true,
+            previous_version: base_index.effective_version,
+            effective_version,
+            layer_range: None,
+            added_files: 0,
+            updated_files: 0,
+            unchanged_files,
+            archived_files: 0,
+            archive_size_bytes: 0,
+            audio_skipped_covered_layer,
+            audio_skipped_source_hash,
+            audio_skipped_unchanged_ogg,
+            dummy_stages_skipped,
+            asset_counts: counts,
+            warnings,
+        });
+    }
+
+    // Determine newly contributed layer IDs (uncovered Axxx layers from source; fallback to contributing Axxx layers)
+    let mut uncovered_layers: BTreeSet<String> = BTreeSet::new();
+    for lid in src_tree.layer_versions.keys() {
+        if is_layer_dir_name(lid) {
+            let norm = normalize_layer_id(lid);
+            if !base_index.covered_layers.contains(&norm) {
+                uncovered_layers.insert(norm);
+            }
+        }
+    }
+    for item in planned.values() {
+        if is_layer_dir_name(&item.source_layer) {
+            let norm = normalize_layer_id(&item.source_layer);
+            if !base_index.covered_layers.contains(&norm) {
+                uncovered_layers.insert(norm);
+            }
+        }
+    }
+    if uncovered_layers.is_empty() {
+        for item in planned.values() {
+            if is_layer_dir_name(&item.source_layer) {
+                uncovered_layers.insert(normalize_layer_id(&item.source_layer));
+            }
+        }
+    }
+
+    let mut sorted_layers: Vec<String> = uncovered_layers.into_iter().collect();
+    sorted_layers.sort_by_key(|id| layer_numeric_sort_key(id));
+    let layer_range = match sorted_layers.as_slice() {
+        [] => None,
+        [only] => Some(only.clone()),
+        [first, .., last] => Some(format!("{first}-{last}")),
+    };
+
+    let mut delta_layer_versions: BTreeMap<String, DataVersion> = BTreeMap::new();
+    let mut delta_data_conf_snapshots: BTreeMap<String, String> = BTreeMap::new();
+    for lid in &sorted_layers {
+        if let Some(v) = src_tree.layer_versions.get(lid) {
+            delta_layer_versions.insert(lid.clone(), v.clone());
+        } else if is_version_nonzero(&effective_version) {
+            delta_layer_versions.insert(lid.clone(), effective_version.clone());
+        }
+        if let Some(snap) = src_tree.data_conf_snapshots.get(lid) {
+            delta_data_conf_snapshots.insert(lid.clone(), snap.clone());
+        }
+    }
+
+    let out_archive = match &config.out_archive {
+        Some(p) if !p.as_os_str().is_empty() => p.clone(),
+        _ => {
+            let ver_str = effective_version.as_semver_string();
+            let auto_name = match &layer_range {
+                Some(lr) => format!("ChuniMate-Delta-v{ver_str}-{lr}.chupack"),
+                None => format!("ChuniMate-Delta-v{ver_str}.chupack"),
+            };
+            let out_dir = config
+                .out_dir
+                .clone()
+                .or_else(|| resolved_scan_dir.clone())
+                .or_else(|| {
+                    config
+                        .src_path
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                })
+                .unwrap_or_else(|| PathBuf::from("."));
+            out_dir.join(auto_name)
+        }
+    };
+
+    // 6. Stream ZIP64 Archive Atomically (sorted by rel_path; data.conf + pack_header.json + pack_manifest.json last)
+    let mut ordered_files: Vec<PlannedArchiveFile> = planned.into_values().collect();
+    ordered_files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    let total_files = ordered_files.len();
+
+    eprintln!(
+        "[auto-delta] Writing {} file(s) -> {}",
+        total_files,
+        out_archive.display()
+    );
+    write_progress(
+        progress,
+        "packing",
+        0,
+        total_files,
+        added_files,
+        updated_files,
+        unchanged_files,
+        None,
+        None,
+    )?;
+
+    let tmp_out = make_archive_temp_path(&out_archive)?;
+    let mut archived_entries: BTreeMap<String, PackFileEntry> = BTreeMap::new();
+    let mut zip_cache: HashMap<PathBuf, ZipArchive<File>> = HashMap::new();
+
+    let zip_result = (|| -> ChuniResult<()> {
+        let out_file = File::create(&tmp_out)?;
+        let mut writer = ZipWriter::new(out_file);
+        let stride = if total_files <= 64 { 1 } else { 32 };
+
+        for (idx, item) in ordered_files.iter().enumerate() {
+            if is_forbidden_binary_path(&item.rel_path) || is_reserved_pack_path(&item.rel_path) {
+                continue;
+            }
+            let opts = zip_options_for_path(&item.rel_path);
+            writer
+                .start_file(&item.rel_path, opts)
+                .map_err(|e| ChuniError::Io(format!("zip start_file {}: {e}", item.rel_path)))?;
+
+            let (sha, size) = write_payload_streaming(&mut writer, &item.payload, &mut zip_cache)?;
+            archived_entries.insert(
+                item.rel_path.clone(),
+                PackFileEntry {
+                    rel_path: item.rel_path.clone(),
+                    sha256: sha,
+                    size,
+                    source_layer: item.source_layer.clone(),
+                },
+            );
+
+            let processed = idx + 1;
+            if processed % stride == 0 || processed == total_files {
+                write_progress(
+                    progress,
+                    "packing",
+                    processed,
+                    total_files,
+                    added_files,
+                    updated_files,
+                    unchanged_files,
+                    Some(item.rel_path.clone()),
+                    None,
+                )?;
+            }
+        }
+
+        // Always include canonical `data.conf` with highest effective version
+        if is_version_nonzero(&effective_version) {
+            let conf_text = format_data_conf(&effective_version);
+            let conf_bytes = conf_text.as_bytes();
+            let conf_sha = sha256_bytes(conf_bytes);
+            let conf_size = conf_bytes.len() as u64;
+            if data_conf_changed {
+                if base_index.files_by_lower.contains_key("data.conf") {
+                    updated_files += 1;
+                } else {
+                    added_files += 1;
+                }
+            }
+            writer
+                .start_file("data.conf", zip_options_for_path("data.conf"))
+                .map_err(|e| ChuniError::Io(format!("zip start_file data.conf: {e}")))?;
+            writer.write_all(conf_bytes)?;
+            archived_entries.insert(
+                "data.conf".to_string(),
+                PackFileEntry {
+                    rel_path: "data.conf".to_string(),
+                    sha256: conf_sha,
+                    size: conf_size,
+                    source_layer: "root".to_string(),
+                },
+            );
+        }
+
+        let audio_codec = if config.transcode_ogg {
+            Some(format!("vorbis_ogg_{bitrate_kbps}kbps"))
+        } else {
+            None
+        };
+
+        let manifest = PackManifest {
+            format_version: PACK_FORMAT_VERSION,
+            pack_kind: "mobile_delta".to_string(),
+            mobile_authentic: true,
+            requires_base: Some(true),
+            audio_codec,
+            asset_counts: Some(counts.clone()),
+            previous_version: base_index.effective_version.clone(),
+            effective_version: effective_version.clone(),
+            base_packs: Some(base_index.base_summaries.clone()),
+            layer_versions: delta_layer_versions,
+            data_conf_snapshots: delta_data_conf_snapshots,
+            audio_source_hashes: if audio_source_hashes.is_empty() {
+                None
+            } else {
+                Some(audio_source_hashes)
+            },
+            generated_at_ms: now_unix_ms(),
+            music_count: counts.songs,
+            files: archived_entries.clone(),
+        };
+
+        // Write lightweight `pack_header.json` (<2KB) before `pack_manifest.json`
+        let header = PackHeader::from_manifest(&manifest);
+        let header_bytes = header.to_compact_json_bytes()?;
+        writer
+            .start_file(
+                PACK_HEADER_FILENAME,
+                zip_options_for_path(PACK_HEADER_FILENAME),
+            )
+            .map_err(|e| ChuniError::Io(format!("zip start_file pack_header: {e}")))?;
+        writer.write_all(&header_bytes)?;
+
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
+            .map_err(|e| ChuniError::Internal(format!("manifest serialize failed: {e}")))?;
+        writer
+            .start_file(
+                PACK_MANIFEST_FILENAME,
+                zip_options_for_path(PACK_MANIFEST_FILENAME),
+            )
+            .map_err(|e| ChuniError::Io(format!("zip start_file manifest: {e}")))?;
+        writer.write_all(&manifest_bytes)?;
+
+        let mut f = writer
+            .finish()
+            .map_err(|e| ChuniError::Io(format!("zip finish failed: {e}")))?;
+        f.flush()?;
+        Ok(())
+    })();
+
+    if let Err(e) = zip_result {
+        let _ = fs::remove_file(&tmp_out);
+        return Err(e);
+    }
+    if let Err(e) = rename_replace_archive(&tmp_out, &out_archive) {
+        let _ = fs::remove_file(&tmp_out);
+        return Err(ChuniError::Io(e.to_string()));
+    }
+
+    let archive_size_bytes = fs::metadata(&out_archive).map(|m| m.len()).unwrap_or(0);
+    write_progress(
+        progress,
+        "completed",
+        total_files,
+        total_files,
+        added_files,
+        updated_files,
+        unchanged_files,
+        None,
+        None,
+    )?;
+
+    Ok(MobileDeltaReport {
+        src_path: config.src_path.to_string_lossy().to_string(),
+        scan_dir: resolved_scan_dir.map(|p| p.to_string_lossy().to_string()),
+        base_packs: base_index.base_summaries,
+        base_pack_paths: base_index
+            .base_paths
+            .iter()
+            .map(|p| p.to_string_lossy().to_string())
+            .collect(),
+        out_archive_path: Some(out_archive.to_string_lossy().to_string()),
+        skipped_empty: false,
+        previous_version: base_index.effective_version,
+        effective_version,
+        layer_range,
+        added_files,
+        updated_files,
+        unchanged_files,
+        archived_files: archived_entries.len(),
+        archive_size_bytes,
+        audio_skipped_covered_layer,
+        audio_skipped_source_hash,
+        audio_skipped_unchanged_ogg,
+        dummy_stages_skipped,
+        asset_counts: counts,
+        warnings,
+    })
+}
+
+fn run_cue_transcode_jobs(
+    cue_jobs: &[CueTranscodeJob],
+    settings: AudioTranscodeSettings,
+    jobs: Option<usize>,
+    audio_decoder_config: Option<&Path>,
+    audio_cache_dir: Option<&Path>,
+    needs_worker_zip_staging: bool,
+) -> ChuniResult<Vec<CueTranscodeOutcome>> {
+    if cue_jobs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let audio_pipeline = match audio_decoder_config {
+        Some(p) => AudioPipeline::from_config_path(Some(p)),
+        None => AudioPipeline::default(),
+    };
+    let cache_root = audio_cache_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from(DEFAULT_OGG_CACHE_DIR));
+    let ogg_cache_dir = cache_root.join("ogg");
+    let preview_cache_dir = cache_root.join("preview");
+    if settings.transcode_ogg {
+        fs::create_dir_all(&ogg_cache_dir)?;
+        if settings.include_preview {
+            fs::create_dir_all(&preview_cache_dir)?;
+        }
+    }
+
+    let staging_dir = if needs_worker_zip_staging {
+        let dir = cache_root.join(format!(".zip_stage_{}_{}", std::process::id(), now_unix_ms()));
+        fs::create_dir_all(&dir)?;
+        Some(dir)
+    } else {
+        None
+    };
+
+    let run_transcode = || -> Vec<CueTranscodeOutcome> {
+        cue_jobs
+            .par_iter()
+            .map(|job| {
+                process_cue_job(
+                    job,
+                    settings,
+                    &audio_pipeline,
+                    &ogg_cache_dir,
+                    &preview_cache_dir,
+                    staging_dir.as_deref(),
+                )
+            })
+            .collect()
+    };
+
+    let outcomes = if let Some(n) = jobs.filter(|&n| n > 0) {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n)
+            .build()
+            .map_err(|e| ChuniError::Internal(format!("failed to build rayon thread pool: {e}")))?;
+        pool.install(run_transcode)
+    } else {
+        run_transcode()
+    };
+
+    if let Some(ref stage) = staging_dir {
+        let _ = fs::remove_dir_all(stage);
+    }
+
+    Ok(outcomes)
+}
+
+/// Discover `*.chupack` files in `scan_dir` (or auto-fallback directories), apply smart subset
+/// filtering, sort deterministically (Tier 1 full/mobile_authentic -> Tier 2 delta/mobile_delta),
+/// and fold into a `MergedBaseIndex`.
+pub fn discover_base_chupacks(
+    src_path: &Path,
+    scan_dir: Option<&Path>,
+    out_archive: Option<&Path>,
+) -> ChuniResult<(PathBuf, Vec<PathBuf>)> {
+    let exclude_paths: Vec<PathBuf> = [Some(src_path), out_archive]
+        .into_iter()
+        .flatten()
+        .map(|p| canonical_or_normalized(p))
+        .collect();
+
+    if let Some(explicit_dir) = scan_dir {
+        if !explicit_dir.is_dir() {
+            return Err(ChuniError::NotFound(format!(
+                "scan directory does not exist: {}",
+                explicit_dir.display()
+            )));
+        }
+        let found = enumerate_chupacks_in_dir(explicit_dir, &exclude_paths)?;
+        return Ok((explicit_dir.to_path_buf(), found));
+    }
+
+    let abs_src = canonical_or_normalized(src_path);
+    let src_parent = abs_src
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(ref sp) = src_parent {
+        search_dirs.push(sp.clone());
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(tool_dir) = exe.parent() {
+            let td = tool_dir.to_path_buf();
+            if !search_dirs.iter().any(|d| same_path_ci(d, &td)) {
+                search_dirs.push(td);
+            }
+        }
+    }
+    if let Some(ref sp) = src_parent {
+        let rel = sp.join("RELEASE");
+        if !search_dirs.iter().any(|d| same_path_ci(d, &rel)) {
+            search_dirs.push(rel);
+        }
+    }
+
+    for dir in &search_dirs {
+        if dir.is_dir() {
+            let found = enumerate_chupacks_in_dir(dir, &exclude_paths)?;
+            if !found.is_empty() {
+                return Ok((dir.clone(), found));
+            }
+        }
+    }
+
+    let searched_str: Vec<String> = search_dirs
+        .iter()
+        .map(|d| d.to_string_lossy().to_string())
+        .collect();
+    Err(ChuniError::NotFound(format!(
+        "no base .chupack files found in any candidate directory: [{}]",
+        searched_str.join(", ")
+    )))
+}
+
+fn enumerate_chupacks_in_dir(dir: &Path, exclude_paths: &[PathBuf]) -> ChuniResult<Vec<PathBuf>> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(fname) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let lower = fname.to_ascii_lowercase();
+        if !lower.ends_with(".chupack") || lower.ends_with(".tmp") || fname.starts_with('.') {
+            continue;
+        }
+        let norm = canonical_or_normalized(&path);
+        if exclude_paths.iter().any(|ex| same_path_ci(ex, &norm)) {
+            continue;
+        }
+        out.push(path);
+    }
+    out.sort();
+    Ok(out)
+}
+
+fn load_merged_base_index(
+    config: &MobileDeltaConfig,
+) -> ChuniResult<(Option<PathBuf>, MergedBaseIndex, Vec<String>)> {
+    let mut warnings = Vec::new();
+    let mut loaded: Vec<LoadedBasePack> = Vec::new();
+    let mut seen_paths: Vec<PathBuf> = Vec::new();
+    let mut resolved_scan_dir: Option<PathBuf> = None;
+
+    // Explicit `--base` paths (if provided)
+    for bp in &config.base_packs {
+        let norm = canonical_or_normalized(bp);
+        if seen_paths.iter().any(|p| same_path_ci(p, &norm)) {
+            continue;
+        }
+        let manifest = load_pack_manifest_from_any(bp)?;
+        let file_name = bp
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("base.chupack")
+            .to_string();
+        loaded.push(LoadedBasePack {
+            path: bp.clone(),
+            file_name,
+            manifest,
+        });
+        seen_paths.push(norm);
+    }
+
+    // Auto-scan when no explicit `--base` was provided OR when `--scan-dir` was explicitly provided
+    let should_scan = config.base_packs.is_empty() || config.scan_dir.is_some();
+    if should_scan {
+        let (scan_dir, discovered) = discover_base_chupacks(
+            &config.src_path,
+            config.scan_dir.as_deref(),
+            config.out_archive.as_deref(),
+        )?;
+        resolved_scan_dir = Some(scan_dir);
+
+        let mut scanned: Vec<LoadedBasePack> = Vec::new();
+        for p in discovered {
+            let norm = canonical_or_normalized(&p);
+            if seen_paths.iter().any(|s| same_path_ci(s, &norm)) {
+                continue;
+            }
+            match load_pack_manifest_from_any(&p) {
+                Ok(manifest) => {
+                    let file_name = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("pack.chupack")
+                        .to_string();
+                    scanned.push(LoadedBasePack {
+                        path: p,
+                        file_name,
+                        manifest,
+                    });
+                    seen_paths.push(norm);
+                }
+                Err(e) => {
+                    warnings.push(format!(
+                        "skipping unreadable base candidate {}: {e}",
+                        p.display()
+                    ));
+                }
+            }
+        }
+
+        // Smart subset filter on auto-scanned packs:
+        // If a full/mobile_authentic base pack exists (music_count >= 500 or not starter/40songs),
+        // exclude starter/40songs subset packs unless `--include-all-packs`.
+        if !config.include_all_packs {
+            let has_full_base = scanned
+                .iter()
+                .chain(loaded.iter())
+                .any(|c| is_full_base_pack(&c.file_name, &c.manifest));
+            if has_full_base {
+                scanned.retain(|c| {
+                    let keep = is_delta_pack_kind(&c.manifest.pack_kind)
+                        || is_full_base_pack(&c.file_name, &c.manifest);
+                    if !keep {
+                        eprintln!(
+                            "[auto-delta] Excluding subset pack {} ({} songs) because full base exists",
+                            c.file_name, c.manifest.music_count
+                        );
+                    }
+                    keep
+                });
+            }
+        }
+
+        loaded.extend(scanned);
+    }
+
+    if loaded.is_empty() {
+        return Err(ChuniError::NotFound(
+            "no valid base .chupack manifests found for incremental diff".to_string(),
+        ));
+    }
+
+    // Deterministic base stack sort:
+    // Tier 0: starter/subset -> Tier 1: full/mobile_authentic -> Tier 2: delta/mobile_delta
+    loaded.sort_by(|a, b| base_pack_sort_key(a).cmp(&base_pack_sort_key(b)));
+
+    let mut index = MergedBaseIndex::default();
+    let mut version_candidates: Vec<DataVersion> = Vec::new();
+
+    for bp in loaded {
+        if is_version_nonzero(&bp.manifest.effective_version) {
+            version_candidates.push(bp.manifest.effective_version.clone());
+        }
+        for lid in bp.manifest.layer_versions.keys() {
+            index.covered_layers.insert(lid.to_ascii_uppercase());
+        }
+        if !is_delta_pack_kind(&bp.manifest.pack_kind)
+            && bp
+                .manifest
+                .files
+                .values()
+                .any(|e| e.source_layer.eq_ignore_ascii_case("A000"))
+        {
+            index.covered_layers.insert("A000".to_string());
+        }
+        for (rel, entry) in &bp.manifest.files {
+            let lower = normalize_rel_path(rel).to_ascii_lowercase();
+            if lower.starts_with("cuefile/")
+                && lower.ends_with(".ogg")
+                && !lower.ends_with("_preview.ogg")
+            {
+                index
+                    .existing_cue_oggs
+                    .insert(parent_dir_lower(&lower), entry.clone());
+            }
+            if lower.starts_with("music/") && lower.ends_with("/music.xml") {
+                if let Some(mdir) = top_two_segments(&lower) {
+                    if let Some(id) = parse_trailing_digits(&mdir) {
+                        index.base_music_ids.insert(id);
+                    }
+                    index.base_music_dirs.insert(mdir);
+                }
+            }
+            index.files_by_lower.insert(lower, entry.clone());
+        }
+        if let Some(ref src_hashes) = bp.manifest.audio_source_hashes {
+            for (rel, sha) in src_hashes {
+                let lower = normalize_rel_path(rel).to_ascii_lowercase();
+                index.audio_source_hashes.insert(lower, sha.clone());
+            }
+        }
+        index.base_summaries.push(BasePackSummary {
+            file_name: bp.file_name,
+            pack_kind: bp.manifest.pack_kind,
+            effective_version: bp.manifest.effective_version.as_semver_string(),
+            file_count: bp.manifest.files.len(),
+        });
+        index.base_paths.push(bp.path);
+    }
+
+    if !version_candidates.is_empty() {
+        index.effective_version = Some(max_version(version_candidates.iter()));
+    }
+
+    Ok((resolved_scan_dir, index, warnings))
+}
+
+fn load_pack_manifest_from_any(path: &Path) -> ChuniResult<PackManifest> {
+    if !path.exists() {
+        return Err(ChuniError::NotFound(format!(
+            "base pack path does not exist: {}",
+            path.display()
+        )));
+    }
+    if path.is_dir() {
+        let mp = path.join(PACK_MANIFEST_FILENAME);
+        let raw = fs::read_to_string(&mp).map_err(|e| {
+            ChuniError::NotFound(format!("failed to read {}: {e}", mp.display()))
+        })?;
+        return serde_json::from_str(&raw).map_err(|e| {
+            ChuniError::Parse(format!("failed to parse {}: {e}", mp.display()))
+        });
+    }
+    let lower = path.to_string_lossy().to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        let raw = fs::read_to_string(path)?;
+        return serde_json::from_str(&raw).map_err(|e| {
+            ChuniError::Parse(format!("failed to parse {}: {e}", path.display()))
+        });
+    }
+    let mut archive = ZipArchive::new(File::open(path)?)
+        .map_err(|e| ChuniError::Parse(format!("failed to open {}: {e}", path.display())))?;
+    let mut entry = archive.by_name(PACK_MANIFEST_FILENAME).map_err(|e| {
+        ChuniError::NotFound(format!(
+            "{} missing {} ({e})",
+            path.display(),
+            PACK_MANIFEST_FILENAME
+        ))
+    })?;
+    let mut buf = Vec::with_capacity(entry.size() as usize);
+    entry.read_to_end(&mut buf)?;
+    serde_json::from_slice(&buf).map_err(|e| {
+        ChuniError::Parse(format!(
+            "failed to parse {} in {}: {e}",
+            PACK_MANIFEST_FILENAME,
+            path.display()
+        ))
+    })
+}
+
+fn is_delta_pack_kind(kind: &str) -> bool {
+    let k = kind.to_ascii_lowercase();
+    k == "delta" || k == "mobile_delta"
+}
+
+fn is_subset_pack_name(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    lower.contains("starter") || lower.contains("40songs") || lower.contains("6songs")
+}
+
+fn is_full_base_pack(file_name: &str, manifest: &PackManifest) -> bool {
+    let kind = manifest.pack_kind.to_ascii_lowercase();
+    let is_base_kind = kind == "full" || kind == "mobile_authentic";
+    is_base_kind && (manifest.music_count >= 500 || !is_subset_pack_name(file_name))
+}
+
+fn base_pack_sort_key(
+    bp: &LoadedBasePack,
+) -> (u8, (u32, u32, u32), (u32, u32, u32), usize, u64, String) {
+    let kind = bp.manifest.pack_kind.to_ascii_lowercase();
+    let tier = if is_delta_pack_kind(&kind) {
+        2u8
+    } else if kind == "starter" || (bp.manifest.music_count < 500 && is_subset_pack_name(&bp.file_name))
+    {
+        0u8
+    } else {
+        1u8
+    };
+    let eff = version_tuple(&bp.manifest.effective_version);
+    let prev = bp
+        .manifest
+        .previous_version
+        .as_ref()
+        .map(version_tuple)
+        .unwrap_or((0, 0, 0));
+    (
+        tier,
+        eff,
+        prev,
+        bp.manifest.music_count,
+        bp.manifest.generated_at_ms,
+        bp.file_name.to_ascii_lowercase(),
+    )
+}
+
+fn is_music_asset_path(lower: &str) -> bool {
+    lower.ends_with("/music.xml")
+        || lower == "music.xml"
+        || lower.ends_with(".c2s")
+        || lower.ends_with(".dds")
+        || lower.ends_with(".png")
+        || lower.ends_with(".webp")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+}
+
+fn is_authentic_kit_path(lower: &str) -> bool {
+    lower.starts_with("extracted_ui_kit/")
+        || lower.starts_with("extracted_audio_kit/")
+        || lower.starts_with("surfboard/")
+        || lower == "ui_atlas_manifest.json"
+        || lower.starts_with("dds/")
+        || lower.starts_with("uvc/")
+        || lower.starts_with("data/")
+        || lower.starts_with("ddsfieldwall/")
+}
+
+fn is_delta_whitelisted_non_audio_path(lower: &str, include_authentic_kit: bool) -> bool {
+    if lower == "chusan_trans.txt" {
+        return true;
+    }
+    if lower.starts_with("music/") {
+        return is_music_asset_path(lower);
+    }
+    if lower.starts_with("stage/") {
+        return !lower.ends_with(".afb");
+    }
+    if lower.starts_with("ddsimage/")
+        || lower.starts_with("chara/")
+        || lower.starts_with("nameplate/")
+        || lower.starts_with("trophy/")
+        || lower.starts_with("avataraccessory/")
+        || lower.starts_with("frame/")
+        || lower.starts_with("releasetag/")
+    {
+        return !is_raw_cri_audio_path(lower);
+    }
+    if include_authentic_kit && is_authentic_kit_path(lower) {
+        return true;
+    }
+    false
+}
+
+fn select_primary_audio_source(files: &[ResolvedSourceFile]) -> Option<&ResolvedSourceFile> {
+    files
+        .iter()
+        .find(|f| f.rel_path.to_ascii_lowercase().ends_with(".awb"))
+        .or_else(|| {
+            files
+                .iter()
+                .find(|f| f.rel_path.to_ascii_lowercase().ends_with(".ogg"))
+        })
+        .or_else(|| {
+            files
+                .iter()
+                .find(|f| f.rel_path.to_ascii_lowercase().ends_with(".wav"))
+        })
+        .or_else(|| {
+            files
+                .iter()
+                .find(|f| f.rel_path.to_ascii_lowercase().ends_with(".flac"))
+        })
+        .or_else(|| {
+            files
+                .iter()
+                .find(|f| f.rel_path.to_ascii_lowercase().ends_with(".mp3"))
+        })
+        .or_else(|| files.first())
+}
+
+fn read_source_bytes_cached(
+    item: &ResolvedSourceFile,
+    src_zip: Option<&mut ZipArchive<File>>,
+) -> ChuniResult<Vec<u8>> {
+    match &item.content {
+        SourceContent::DiskPath(p) => Ok(fs::read(p)?),
+        SourceContent::ZipEntry { entry_name, .. } => {
+            if let Some(archive) = src_zip {
+                let mut entry = archive
+                    .by_name(entry_name)
+                    .map_err(|e| ChuniError::NotFound(format!("zip entry {entry_name}: {e}")))?;
+                let mut buf = Vec::with_capacity(entry.size() as usize);
+                entry.read_to_end(&mut buf)?;
+                Ok(buf)
+            } else {
+                item.read_bytes()
+            }
+        }
+    }
+}
+
+fn top_two_segments(lower: &str) -> Option<String> {
+    let mut it = lower.split('/');
+    let a = it.next()?;
+    let b = it.next()?;
+    if a.is_empty() || b.is_empty() {
+        return None;
+    }
+    Some(format!("{a}/{b}"))
+}
+
+fn parse_trailing_digits(s: &str) -> Option<i32> {
+    let seg = s.rsplit('/').next().unwrap_or(s);
+    let digits: String = seg.chars().filter(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<i32>().ok()
+}
+
+fn layer_numeric_sort_key(id: &str) -> (u32, String) {
+    let num = id
+        .strip_prefix('A')
+        .or_else(|| id.strip_prefix('a'))
+        .and_then(|s| s.parse::<u32>().ok())
+        .unwrap_or(u32::MAX);
+    (num, id.to_ascii_uppercase())
+}
+
+fn canonical_or_normalized(p: &Path) -> PathBuf {
+    fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+}
+
+fn same_path_ci(a: &Path, b: &Path) -> bool {
+    let sa = a.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let sb = b.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let sa = sa.strip_prefix("//?/").unwrap_or(&sa);
+    let sb = sb.strip_prefix("//?/").unwrap_or(&sb);
+    sa.trim_end_matches('/') == sb.trim_end_matches('/')
+}
+
 fn process_cue_job(
     job: &CueTranscodeJob,
-    config: &MobilePackConfig,
-    bitrate_kbps: u32,
+    settings: AudioTranscodeSettings,
     audio_pipeline: &AudioPipeline,
     ogg_cache_dir: &Path,
     preview_cache_dir: &Path,
@@ -873,9 +2404,11 @@ fn process_cue_job(
         ogg_entry: None,
         preview_entry: None,
         fallback_entries: Vec::new(),
+        primary_source_sha256: job.primary_source_sha256.clone(),
         cache_hit: false,
         omitted_raw_count: 0,
         warnings: Vec::new(),
+        hard_error: None,
     };
 
     if job.source_files.is_empty() {
@@ -886,13 +2419,13 @@ fn process_cue_job(
         return outcome;
     }
 
-    if !config.transcode_ogg {
+    if !settings.transcode_ogg {
         let has_existing_ogg = job
             .source_files
             .iter()
             .any(|f| f.rel_path.to_ascii_lowercase().ends_with(".ogg"));
         for f in &job.source_files {
-            if config.skip_raw_awb && has_existing_ogg && is_raw_cri_audio_path(&f.rel_path) {
+            if settings.skip_raw_awb && has_existing_ogg && is_raw_cri_audio_path(&f.rel_path) {
                 outcome.omitted_raw_count += 1;
                 continue;
             }
@@ -901,38 +2434,52 @@ fn process_cue_job(
         return outcome;
     }
 
-    // Resolve physical paths on disk (staging zip entries only if source came from an archive).
-    let mut physical_inputs: Vec<PathBuf> = Vec::with_capacity(job.source_files.len());
-    for f in &job.source_files {
-        match &f.content {
-            SourceContent::DiskPath(p) => physical_inputs.push(p.clone()),
-            SourceContent::ZipEntry { .. } => {
-                if let Some(stage_root) = zip_staging_dir {
-                    let cue_stage = stage_root.join(format!("cue_{:06}", job.cue_id));
-                    let fname = f.rel_path.rsplit('/').next().unwrap_or("audio.bin");
-                    let target = cue_stage.join(fname);
-                    if let Ok(bytes) = f.read_bytes() {
-                        if fs::create_dir_all(&cue_stage).is_ok() && fs::write(&target, bytes).is_ok()
-                        {
-                            physical_inputs.push(target);
+    // Resolve physical paths on disk (prefer pre-staged paths, else stage zip entries on demand).
+    let mut physical_inputs: Vec<PathBuf> = if let Some(ref pre) = job.prestaged_inputs {
+        pre.clone()
+    } else {
+        let mut inputs = Vec::with_capacity(job.source_files.len());
+        for f in &job.source_files {
+            match &f.content {
+                SourceContent::DiskPath(p) => inputs.push(p.clone()),
+                SourceContent::ZipEntry { .. } => {
+                    if let Some(stage_root) = zip_staging_dir {
+                        let cue_stage = stage_root.join(format!("cue_{:06}", job.cue_id));
+                        let fname = f.rel_path.rsplit('/').next().unwrap_or("audio.bin");
+                        let target = cue_stage.join(fname);
+                        if let Ok(bytes) = f.read_bytes() {
+                            if fs::create_dir_all(&cue_stage).is_ok()
+                                && fs::write(&target, bytes).is_ok()
+                            {
+                                inputs.push(target);
+                            }
                         }
                     }
                 }
             }
         }
-    }
+        inputs
+    };
 
     if physical_inputs.is_empty() {
-        outcome.warnings.push(format!(
+        let msg = format!(
             "cue_id={} failed to resolve audio input paths on disk",
             job.cue_id
-        ));
-        for f in &job.source_files {
-            outcome.fallback_entries.push(resolved_to_planned(f));
+        );
+        if settings.strict_no_raw_fallback {
+            outcome.hard_error = Some(msg);
+        } else {
+            outcome.warnings.push(msg);
+            for f in &job.source_files {
+                outcome.fallback_entries.push(resolved_to_planned(f));
+            }
         }
         return outcome;
     }
 
+    // Sort physical inputs deterministically so cache_key is stable across runs
+    physical_inputs.sort();
+    let bitrate_kbps = settings.bitrate_kbps;
     let cache_key = compute_cache_key(job.cue_id, &physical_inputs);
     let cached_ogg = ogg_cache_dir.join(format!("{cache_key}_{bitrate_kbps}k.ogg"));
     let target_ogg_rel = if job.dir_canonical.is_empty() {
@@ -941,6 +2488,7 @@ fn process_cue_job(
         format!("{}/{}.ogg", job.dir_canonical, job.audio_stem)
     };
 
+    let mut transcode_err: Option<String> = None;
     let ogg_ok = if validate_ogg_file(&cached_ogg).is_some() {
         outcome.cache_hit = true;
         true
@@ -950,7 +2498,7 @@ fn process_cue_job(
                 if validate_ogg_file(&cached_ogg).is_some() {
                     true
                 } else {
-                    outcome.warnings.push(format!(
+                    transcode_err = Some(format!(
                         "cue_id={} transcoded ogg failed symphonia validation",
                         job.cue_id
                     ));
@@ -958,10 +2506,7 @@ fn process_cue_job(
                 }
             }
             Err(e) => {
-                outcome.warnings.push(format!(
-                    "cue_id={} ogg transcode failed ({e}); keeping original cue audio",
-                    job.cue_id
-                ));
+                transcode_err = Some(format!("cue_id={} ogg transcode failed ({e})", job.cue_id));
                 false
             }
         }
@@ -975,7 +2520,7 @@ fn process_cue_job(
         });
 
         // Optional chorus preview clip (`<cue_dir>/<stem>_preview.ogg`)
-        if config.include_preview {
+        if settings.include_preview {
             let cached_preview =
                 preview_cache_dir.join(format!("{cache_key}_{bitrate_kbps}k_preview.ogg"));
             let preview_rel = if job.dir_canonical.is_empty() {
@@ -1026,14 +2571,23 @@ fn process_cue_job(
         // Skip bulky raw `.awb`/`.acb` when `skip_raw_awb` is enabled.
         for f in &job.source_files {
             if is_raw_cri_audio_path(&f.rel_path) {
-                if config.skip_raw_awb {
+                if settings.skip_raw_awb {
                     outcome.omitted_raw_count += 1;
                 } else {
                     outcome.fallback_entries.push(resolved_to_planned(f));
                 }
             }
         }
+    } else if settings.strict_no_raw_fallback {
+        outcome.hard_error = Some(transcode_err.unwrap_or_else(|| {
+            format!("cue_id={} failed 192kbps OGG transcode", job.cue_id)
+        }));
     } else {
+        if let Some(msg) = transcode_err {
+            outcome
+                .warnings
+                .push(format!("{msg}; keeping original cue audio"));
+        }
         // Fallback: preserve original audio files so the cue remains playable.
         for f in &job.source_files {
             outcome.fallback_entries.push(resolved_to_planned(f));
@@ -2067,5 +3621,638 @@ mod tests {
         assert_eq!(cos.dds_image_dirs.len(), 30);
         assert_eq!(cos.avatar_dirs.len(), 30);
         assert_eq!(cos.stage_dirs.len(), 15);
+    }
+
+    #[test]
+    fn test_md5_rfc1321_vectors_and_pack_header_compact_limit() {
+        assert_eq!(md5_bytes(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(md5_bytes(b"a"), "0cc175b9c0f1b6a831c399e269772661");
+        assert_eq!(md5_bytes(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            md5_bytes(b"message digest"),
+            "f96b697d7cb7938d525a2f31aaf161d0"
+        );
+        assert_eq!(
+            md5_bytes(b"abcdefghijklmnopqrstuvwxyz"),
+            "c3fcd3d76192e4007dfb496cca67e13b"
+        );
+
+        // Build a synthetic manifest with 60 layers -> PackHeader must stay strictly < 2KB!
+        let mut layer_versions = BTreeMap::new();
+        for i in 1..=60u32 {
+            layer_versions.insert(
+                format!("A{i:03}"),
+                DataVersion {
+                    name: "CHUNITHM".to_string(),
+                    major: 2,
+                    minor: 50,
+                    release: i,
+                },
+            );
+        }
+        let manifest = PackManifest {
+            format_version: PACK_FORMAT_VERSION,
+            pack_kind: "mobile_delta".to_string(),
+            mobile_authentic: true,
+            requires_base: Some(true),
+            audio_codec: Some("vorbis_ogg_192kbps".to_string()),
+            asset_counts: Some(MobilePackAssetCounts::default()),
+            previous_version: Some(DataVersion {
+                name: "CHUNITHM".to_string(),
+                major: 2,
+                minor: 50,
+                release: 1,
+            }),
+            effective_version: DataVersion {
+                name: "CHUNITHM".to_string(),
+                major: 2,
+                minor: 50,
+                release: 60,
+            },
+            base_packs: Some(vec![BasePackSummary {
+                file_name: "ChuniMate-Authentic-FullLibrary.chupack".to_string(),
+                pack_kind: "mobile_authentic".to_string(),
+                effective_version: "2.50.01".to_string(),
+                file_count: 45909,
+            }]),
+            layer_versions,
+            data_conf_snapshots: BTreeMap::new(),
+            audio_source_hashes: None,
+            generated_at_ms: 1_797_776_400_000,
+            music_count: 63,
+            files: BTreeMap::new(),
+        };
+        let hdr = PackHeader::from_manifest(&manifest);
+        let bytes = hdr.to_compact_json_bytes().unwrap();
+        assert!(
+            bytes.len() < crate::manifest::PACK_HEADER_MAX_BYTES,
+            "pack_header.json must be < 2KB, got {} bytes",
+            bytes.len()
+        );
+        // Must also round-trip as both PackHeader and PackManifest (backward compatible)!
+        let parsed_hdr: PackHeader = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed_hdr.pack_kind, "mobile_delta");
+        assert_eq!(parsed_hdr.requires_base, Some(true));
+        let parsed_manifest: PackManifest = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed_manifest.effective_version.release, 60);
+    }
+
+    fn make_music_xml_with_ultima(id: i32, title: &str, disabled: bool, with_ultima: bool) -> String {
+        let ultima_block = if with_ultima {
+            format!(
+                r#"    <MusicFumenData>
+      <type><id>4</id><str>Ultima</str><data>ULTIMA</data></type>
+      <enable>true</enable>
+      <file><path>{id:04}_04.c2s</path></file>
+      <level>15</level><levelDecimal>10</levelDecimal>
+      <notesDesigner>UltTester</notesDesigner>
+    </MusicFumenData>"#
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?>
+<MusicData>
+  <dataName>music{id:04}</dataName>
+  <releaseTagName><id>1</id><str>v2 2.50.00</str><data /></releaseTagName>
+  <disableFlag>{disabled}</disableFlag>
+  <name><id>{id}</id><str>{title}</str><data /></name>
+  <sortName>{title}</sortName>
+  <artistName><id>{id}</id><str>TestArtist</str><data /></artistName>
+  <genreNames><list><StringID><id>5</id><str>ORIGINAL</str><data /></StringID></list></genreNames>
+  <jaketFile><path>CHU_UI_Jacket_{id:04}.dds</path></jaketFile>
+  <cueFileName><id>{id}</id><str>music{id:04}</str><data /></cueFileName>
+  <stageName><id>0</id><str>WORLD'S END</str><data /></stageName>
+  <fumens>
+    <MusicFumenData>
+      <type><id>3</id><str>Master</str><data>MASTER</data></type>
+      <enable>true</enable>
+      <file><path>{id:04}_03.c2s</path></file>
+      <level>14</level><levelDecimal>80</levelDecimal>
+      <notesDesigner>Tester</notesDesigner>
+    </MusicFumenData>
+{ultima_block}
+  </fumens>
+</MusicData>"#
+        )
+    }
+
+    fn zip_directory(src_dir: &Path, out_zip: &Path) {
+        let f = File::create(out_zip).unwrap();
+        let mut zw = ZipWriter::new(f);
+        let opts = zip::write::SimpleFileOptions::default();
+        for entry in WalkDir::new(src_dir).into_iter().filter_map(Result::ok) {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            let rel = entry
+                .path()
+                .strip_prefix(src_dir)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            zw.start_file(rel, opts).unwrap();
+            zw.write_all(&fs::read(entry.path()).unwrap()).unwrap();
+        }
+        zw.finish().unwrap();
+    }
+
+    /// Integration tests covering:
+    /// - Smart subset filter (Starter + 40Songs excluded when full base pack exists)
+    /// - Strict whitelist (Movie/, event/, stage/*.afb, extracted_ui_kit/ excluded; disableFlag=true kept)
+    /// - 3-tier audio incremental diff (Tier 1 covered layer, Tier 2 audio_source_hashes, Tier 3 transcode)
+    /// - Auto-naming (`ChuniMate-Delta-v2.50.14-A070-A112.chupack` & single-layer `...-A113.chupack`)
+    /// - T2: Idempotent re-pack against `[Base, Delta1]` -> 0 diff, cleanly skips writing empty pack!
+    /// - T3: Chained A113 delta against `[Base, Delta1]` -> contains ONLY A113 diff, no A070..A112 repeats!
+    /// - Joint `verify_pack_with_bases` across `[Base, Delta1]` and `[Base, Delta1, Delta2]`!
+    #[test]
+    fn test_mobile_delta_t2_idempotent_and_t3_chained_a113_with_verify() {
+        let tmp = tempdir().unwrap();
+        let game_root = tmp.path().join("base_game");
+        let dist_dir = tmp.path().join("dist");
+        let cache_dir = tmp.path().join("ogg_cache");
+        let scan_dir = tmp.path().join("release_dir");
+        fs::create_dir_all(&scan_dir).unwrap();
+
+        let pipeline = AudioPipeline::default();
+        let has_ffmpeg = pipeline.config().resolved_ffmpeg_path().is_some();
+
+        // --- 1. Build Base FullLibrary (A000 v2.50.00 + A001 v2.50.01) + Starter subset pack ---
+        write_file(
+            &game_root,
+            "data/A000/data.conf",
+            b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 0\n",
+        );
+        write_file(
+            &game_root,
+            "bin/option/A001/data.conf",
+            b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 1\n",
+        );
+        write_file(&game_root, "bin/chusan_trans.txt", "Song24\t旧翻译\n".as_bytes());
+        write_file(
+            &dist_dir,
+            "extracted_ui_kit/arcade_gfx_manifest.json",
+            br#"{"sprites":[]}"#,
+        );
+        write_file(
+            &dist_dir,
+            "extracted_audio_kit/audio_kit_manifest.json",
+            br#"{"slots":[]}"#,
+        );
+        write_file(
+            &dist_dir,
+            "ui_atlas_manifest.json",
+            br#"{"scenes":[]}"#,
+        );
+
+        // Base songs: 24 (A000), 100 (A001), 500 (A000, will be disabled in A113!)
+        for (layer, id, title) in [
+            ("data/A000", 24, "Donut Hole"),
+            ("bin/option/A001", 100, "A001 Repeated Track"),
+            ("data/A000", 500, "Soon Disabled Track"),
+        ] {
+            write_file(
+                &game_root,
+                &format!("{layer}/music/music{id:04}/Music.xml"),
+                make_music_xml_with_ultima(id, title, false, false).as_bytes(),
+            );
+            write_file(
+                &game_root,
+                &format!("{layer}/music/music{id:04}/{id:04}_03.c2s"),
+                b"VERSION\t1.15.00\nBPM_DEF\t0\t180.000\t180.000\t180.000\n",
+            );
+            write_file(
+                &game_root,
+                &format!("{layer}/music/music{id:04}/CHU_UI_Jacket_{id:04}.dds"),
+                format!("DDS JACKET {id}").as_bytes(),
+            );
+            write_file(
+                &game_root,
+                &format!("{layer}/cueFile/cueFile{id:06}/CueFile.xml"),
+                make_cue_xml(id).as_bytes(),
+            );
+            write_test_wav(
+                &game_root.join(format!("{layer}/cueFile/cueFile{id:06}/music{id:04}.wav")),
+                0.6,
+            );
+        }
+
+        let base_pack_path = scan_dir.join("ChuniMate-Authentic-FullLibrary.chupack");
+        let base_cfg = MobilePackConfig {
+            game_root: game_root.clone(),
+            out_archive: base_pack_path.clone(),
+            song_list_path: None,
+            dist_dir: Some(dist_dir.clone()),
+            ogg_bitrate_kbps: 192,
+            jobs: Some(2),
+            include_preview: false,
+            audio_cache_dir: Some(cache_dir.clone()),
+            skip_raw_awb: true,
+            include_authentic_kit: true,
+            transcode_ogg: has_ffmpeg,
+            audio_decoder_config: None,
+            progress_json_path: None,
+        };
+        let base_rep = build_mobile_authentic_pack(&base_cfg).unwrap();
+        assert_eq!(base_rep.asset_counts.songs, 3);
+
+        // Also place Starter & 40Songs subset packs in scan_dir to test smart subset filter!
+        let starter_path = scan_dir.join("ChuniMate-Starter-6Songs.chupack");
+        let curated40_path = scan_dir.join("ChuniMate-Authentic-40Songs.chupack");
+        fs::copy(&base_pack_path, &starter_path).unwrap();
+        fs::copy(&base_pack_path, &curated40_path).unwrap();
+        // Also place a stray .tmp file that must be ignored
+        fs::write(scan_dir.join("stray.chupack.tmp"), b"TEMP").unwrap();
+
+        // --- 2. Build option(A001 + A070..A112) zip with junk, repeated A001, updated song 24 ULTIMA, and new song 2601 ---
+        let opt1_dir = tmp.path().join("opt1_tree");
+        // Repeated A001 (should be skipped completely!)
+        write_file(
+            &opt1_dir,
+            "option/A001/data.conf",
+            b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 1\n",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A001/music/music0100/Music.xml",
+            make_music_xml_with_ultima(100, "A001 Repeated Track", false, false).as_bytes(),
+        );
+        write_file(
+            &opt1_dir,
+            "option/A001/music/music0100/0100_03.c2s",
+            b"VERSION\t1.15.00\nBPM_DEF\t0\t180.000\t180.000\t180.000\n",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A001/music/music0100/CHU_UI_Jacket_0100.dds",
+            b"DDS JACKET 100",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A001/cueFile/cueFile000100/CueFile.xml",
+            make_cue_xml(100).as_bytes(),
+        );
+        write_test_wav(
+            &opt1_dir.join("option/A001/cueFile/cueFile000100/music0100.wav"),
+            0.6,
+        );
+
+        // A070: Movie junk (must be excluded, yet A070 is an uncovered version layer!)
+        write_file(
+            &opt1_dir,
+            "option/A070/data.conf",
+            b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 1\n",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A070/Movie/movie005011/5011.enc",
+            b"HUGE_VIDEO_EXCLUDED",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A070/event/event001/Event.xml",
+            b"<EventData/>",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A070/extracted_ui_kit/should_not_appear.png",
+            b"\x89PNG",
+        );
+
+        // A074: Updated existing song 24 adding ULTIMA chart (keeping unchanged 0024_03.c2s + jacket -> must skip unchanged files!)
+        write_file(
+            &opt1_dir,
+            "option/A074/data.conf",
+            b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 4\n",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A074/music/music0024/Music.xml",
+            make_music_xml_with_ultima(24, "Donut Hole", false, true).as_bytes(),
+        );
+        write_file(
+            &opt1_dir,
+            "option/A074/music/music0024/0024_03.c2s",
+            b"VERSION\t1.15.00\nBPM_DEF\t0\t180.000\t180.000\t180.000\n",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A074/music/music0024/0024_04.c2s",
+            b"VERSION\t1.15.00\nBPM_DEF\t0\t252.000\t252.000\t252.000\n# ULTIMA\n",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A074/music/music0024/CHU_UI_Jacket_0024.dds",
+            b"DDS JACKET 24",
+        );
+        // Stage with .afb (must exclude .afb, keep Stage.xml + .dds)
+        write_file(
+            &opt1_dir,
+            "option/A074/stage/stage028201/Stage.xml",
+            br#"<StageData><dataName>stage028201</dataName><name><id>28201</id><str>NewStage</str></name><image><path>CHU_UI_Stage_28201.dds</path></image></StageData>"#,
+        );
+        write_file(
+            &opt1_dir,
+            "option/A074/stage/stage028201/CHU_UI_Stage_28201.dds",
+            b"DDS REAL STAGE",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A074/stage/stage028201/st_28201.afb",
+            b"AFB_EXCLUDED",
+        );
+
+        // A112: Brand new song 2601 + audio cue + version bump to 2.50.14
+        write_file(
+            &opt1_dir,
+            "option/A112/data.conf",
+            b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 14\n",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A112/music/music2601/Music.xml",
+            make_music_xml_with_ultima(2601, "Delta New Song", false, false).as_bytes(),
+        );
+        write_file(
+            &opt1_dir,
+            "option/A112/music/music2601/2601_03.c2s",
+            b"VERSION\t1.15.00\nBPM_DEF\t0\t190.000\t190.000\t190.000\n",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A112/music/music2601/CHU_UI_Jacket_2601.dds",
+            b"DDS JACKET 2601",
+        );
+        write_file(
+            &opt1_dir,
+            "option/A112/cueFile/cueFile002601/CueFile.xml",
+            make_cue_xml(2601).as_bytes(),
+        );
+        write_test_wav(
+            &opt1_dir.join("option/A112/cueFile/cueFile002601/music2601.wav"),
+            0.7,
+        );
+        write_file(&opt1_dir, "option/A112/evil.exe", b"MZ_FORBIDDEN");
+        write_file(&opt1_dir, "option/A112/user_data/scores.json", b"{}");
+
+        let opt1_zip = tmp.path().join("option(A001-A112_sim).zip");
+        zip_directory(&opt1_dir, &opt1_zip);
+
+        // --- 3. Run Delta #1 (auto-discover scan_dir -> smart subset filter picks ONLY FullLibrary!) ---
+        let delta1_cfg = MobileDeltaConfig {
+            src_path: opt1_zip.clone(),
+            scan_dir: Some(scan_dir.clone()),
+            base_packs: Vec::new(),
+            out_archive: None, // auto-name!
+            out_dir: None,
+            include_all_packs: false,
+            include_authentic_kit: false,
+            dist_dir: Some(dist_dir.clone()),
+            ogg_bitrate_kbps: 192,
+            jobs: Some(2),
+            include_preview: false,
+            audio_cache_dir: Some(cache_dir.clone()),
+            skip_raw_awb: true,
+            transcode_ogg: has_ffmpeg,
+            audio_decoder_config: None,
+            progress_json_path: None,
+        };
+        let d1_rep = build_mobile_delta_pack(&delta1_cfg).expect("delta1 should succeed");
+        assert!(!d1_rep.skipped_empty);
+        assert_eq!(d1_rep.base_packs.len(), 1, "Starter & 40Songs must be excluded by smart subset filter");
+        assert_eq!(d1_rep.base_packs[0].file_name, "ChuniMate-Authentic-FullLibrary.chupack");
+        assert_eq!(d1_rep.effective_version.as_semver_string(), "2.50.14");
+        assert_eq!(d1_rep.layer_range.as_deref(), Some("A070-A112"));
+        assert_eq!(d1_rep.asset_counts.added_songs, 1);
+        assert_eq!(d1_rep.asset_counts.updated_songs, 1);
+        assert_eq!(d1_rep.asset_counts.songs, 2);
+        assert_eq!(d1_rep.asset_counts.stages, 1);
+        if has_ffmpeg {
+            assert_eq!(d1_rep.audio_skipped_covered_layer, 1, "A001 cue 100 skipped via Tier 1");
+            assert_eq!(d1_rep.asset_counts.transcoded_ogg_count, 1);
+        }
+
+        let delta1_path = PathBuf::from(d1_rep.out_archive_path.as_ref().unwrap());
+        assert_eq!(
+            delta1_path.file_name().unwrap().to_str().unwrap(),
+            "ChuniMate-Delta-v2.50.14-A070-A112.chupack"
+        );
+        assert!(delta1_path.is_file());
+
+        // Inspect Delta1 ZIP layout & compression methods
+        {
+            let mut z = ZipArchive::new(File::open(&delta1_path).unwrap()).unwrap();
+            let hdr_entry = z.by_name(PACK_HEADER_FILENAME).unwrap();
+            assert!((hdr_entry.size() as usize) < crate::manifest::PACK_HEADER_MAX_BYTES);
+            drop(hdr_entry);
+            assert!(z.by_name(PACK_MANIFEST_FILENAME).is_ok());
+            assert!(z.by_name("data.conf").is_ok());
+            // Unchanged Base files of updated song 24 MUST be skipped!
+            assert!(z.by_name("music/music0024/0024_03.c2s").is_err());
+            assert!(z.by_name("music/music0024/CHU_UI_Jacket_0024.dds").is_err());
+            assert!(z.by_name("music/music0024/0024_04.c2s").is_ok());
+            // Repeated A001 song MUST be absent!
+            assert!(z.by_name("music/music0100/Music.xml").is_err());
+            // Excluded junk MUST be absent!
+            assert!(z.by_name("Movie/movie005011/5011.enc").is_err());
+            assert!(z.by_name("event/event001/Event.xml").is_err());
+            assert!(z.by_name("stage/stage028201/st_28201.afb").is_err());
+            assert!(z.by_name("extracted_ui_kit/should_not_appear.png").is_err());
+            assert!(z.by_name("evil.exe").is_err());
+            assert!(z.by_name("user_data/scores.json").is_err());
+            if has_ffmpeg {
+                let ogg_e = z.by_name("cueFile/cueFile002601/music2601.ogg").unwrap();
+                assert_eq!(ogg_e.compression(), CompressionMethod::Stored);
+                drop(ogg_e);
+            }
+            let xml_e = z.by_name("music/music2601/Music.xml").unwrap();
+            assert_eq!(xml_e.compression(), CompressionMethod::Deflated);
+            drop(xml_e);
+        }
+
+        // Joint verification of `[Base, Delta1]`
+        let v1 = crate::verify_pack_with_bases(&delta1_path, &[base_pack_path.clone()]).unwrap();
+        assert!(v1.ok, "delta1 joint verify errors: {:?}", v1.errors);
+        assert_eq!(v1.effective_version.as_semver_string(), "2.50.14");
+        assert_eq!(v1.music_count, 4); // 3 base + 1 new (2601)
+        assert_eq!(v1.verified_delta_songs, Some(2));
+        assert_eq!(v1.verified_delta_charts, Some(3)); // song 24 (Master from Base + Ultima from Delta) + song 2601 (Master)
+        if has_ffmpeg {
+            assert_eq!(v1.verified_delta_audio, Some(1));
+        }
+
+        // --- 4. T2: Idempotent re-pack of identical opt1_zip against `[Base, Delta1]` -> 0 diff! ---
+        let t2_rep = build_mobile_delta_pack(&delta1_cfg).expect("T2 idempotent repack should succeed");
+        assert!(t2_rep.skipped_empty, "T2 must detect 0 diff and skip empty pack");
+        assert!(t2_rep.out_archive_path.is_none());
+        assert_eq!(t2_rep.archived_files, 0);
+        assert_eq!(t2_rep.base_packs.len(), 2, "Base stack now includes FullLibrary + Delta1");
+
+        // --- 5. T3: Chained A113 delta (includes old A112 + new A113 song 2701 + disableFlag=true on song 500) ---
+        let opt2_dir = tmp.path().join("opt2_tree");
+        // Include A112 again (must be 100% skipped because Delta1 already covers A112!)
+        write_file(
+            &opt2_dir,
+            "option/A112/data.conf",
+            b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 14\n",
+        );
+        write_file(
+            &opt2_dir,
+            "option/A112/music/music2601/Music.xml",
+            make_music_xml_with_ultima(2601, "Delta New Song", false, false).as_bytes(),
+        );
+        write_file(
+            &opt2_dir,
+            "option/A112/music/music2601/2601_03.c2s",
+            b"VERSION\t1.15.00\nBPM_DEF\t0\t190.000\t190.000\t190.000\n",
+        );
+        write_file(
+            &opt2_dir,
+            "option/A112/music/music2601/CHU_UI_Jacket_2601.dds",
+            b"DDS JACKET 2601",
+        );
+        write_file(
+            &opt2_dir,
+            "option/A112/cueFile/cueFile002601/CueFile.xml",
+            make_cue_xml(2601).as_bytes(),
+        );
+        write_test_wav(
+            &opt2_dir.join("option/A112/cueFile/cueFile002601/music2601.wav"),
+            0.7,
+        );
+
+        // New layer A113 (v2.50.15): new song 2701 + disable existing song 500!
+        write_file(
+            &opt2_dir,
+            "option/A113/data.conf",
+            b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 15\n",
+        );
+        write_file(
+            &opt2_dir,
+            "option/A113/music/music2701/Music.xml",
+            make_music_xml_with_ultima(2701, "Chained A113 Anthem", false, false).as_bytes(),
+        );
+        write_file(
+            &opt2_dir,
+            "option/A113/music/music2701/2701_03.c2s",
+            b"VERSION\t1.15.00\nBPM_DEF\t0\t200.000\t200.000\t200.000\n",
+        );
+        write_file(
+            &opt2_dir,
+            "option/A113/music/music2701/CHU_UI_Jacket_2701.dds",
+            b"DDS JACKET 2701",
+        );
+        write_file(
+            &opt2_dir,
+            "option/A113/cueFile/cueFile002701/CueFile.xml",
+            make_cue_xml(2701).as_bytes(),
+        );
+        write_test_wav(
+            &opt2_dir.join("option/A113/cueFile/cueFile002701/music2701.wav"),
+            0.8,
+        );
+        // Disable song 500 via disableFlag=true
+        write_file(
+            &opt2_dir,
+            "option/A113/music/music0500/Music.xml",
+            make_music_xml_with_ultima(500, "Soon Disabled Track", true, false).as_bytes(),
+        );
+
+        let delta2_cfg = MobileDeltaConfig {
+            src_path: opt2_dir.clone(),
+            scan_dir: Some(scan_dir.clone()),
+            ..delta1_cfg.clone()
+        };
+        let d2_rep = build_mobile_delta_pack(&delta2_cfg).expect("T3 chained A113 delta should succeed");
+        assert!(!d2_rep.skipped_empty);
+        assert_eq!(d2_rep.base_packs.len(), 2);
+        assert_eq!(d2_rep.effective_version.as_semver_string(), "2.50.15");
+        assert_eq!(d2_rep.layer_range.as_deref(), Some("A113"));
+        assert_eq!(d2_rep.asset_counts.added_songs, 1);
+        assert_eq!(d2_rep.asset_counts.updated_songs, 1); // song 500 disabled update
+
+        let delta2_path = PathBuf::from(d2_rep.out_archive_path.as_ref().unwrap());
+        assert_eq!(
+            delta2_path.file_name().unwrap().to_str().unwrap(),
+            "ChuniMate-Delta-v2.50.15-A113.chupack"
+        );
+        {
+            let mut z = ZipArchive::new(File::open(&delta2_path).unwrap()).unwrap();
+            // A112 song 2601 MUST NOT be duplicated in Delta2!
+            assert!(z.by_name("music/music2601/Music.xml").is_err());
+            assert!(z.by_name("cueFile/cueFile002601/music2601.ogg").is_err());
+            // A113 song 2701 & disabled song 500 MUST be present!
+            assert!(z.by_name("music/music2701/Music.xml").is_ok());
+            assert!(z.by_name("music/music0500/Music.xml").is_ok());
+        }
+
+        // Joint verification across full 3-layer stack `[Base, Delta1, Delta2]`!
+        let v2 = crate::verify_pack_with_bases(
+            &delta2_path,
+            &[base_pack_path.clone(), delta1_path.clone()],
+        )
+        .unwrap();
+        assert!(v2.ok, "delta2 joint verify errors: {:?}", v2.errors);
+        assert_eq!(v2.effective_version.as_semver_string(), "2.50.15");
+        // 3 base + 1 (2601 in Delta1) + 1 (2701 in Delta2) - 1 (500 disabled in Delta2) = 4 active songs!
+        assert_eq!(v2.music_count, 4);
+
+        // --- 6. Tier 2 audio_source_hashes skip test + src_parent/RELEASE/ fallback test ---
+        // Re-submit cue 2601's exact same audio under a brand new uncovered layer A114!
+        // Tier 1 cannot skip (A114 not in covered_layers), so Tier 2 MUST skip via audio_source_hashes!
+        if has_ffmpeg {
+            let fallback_root = tmp.path().join("fallback_case");
+            let fallback_release = fallback_root.join("RELEASE");
+            fs::create_dir_all(&fallback_release).unwrap();
+            fs::copy(
+                &base_pack_path,
+                fallback_release.join("ChuniMate-Authentic-FullLibrary.chupack"),
+            )
+            .unwrap();
+            fs::copy(
+                &delta1_path,
+                fallback_release.join("ChuniMate-Delta-v2.50.14-A070-A112.chupack"),
+            )
+            .unwrap();
+
+            let opt3_dir = fallback_root.join("opt_a114");
+            write_file(
+                &opt3_dir,
+                "option/A114/data.conf",
+                b"[Version]\nName = CHUNITHM\nVerMajor = 2\nVerMinor = 50\nVerRelease = 16\n",
+            );
+            write_file(
+                &opt3_dir,
+                "option/A114/cueFile/cueFile002601/CueFile.xml",
+                make_cue_xml(2601).as_bytes(),
+            );
+            write_test_wav(
+                &opt3_dir.join("option/A114/cueFile/cueFile002601/music2601.wav"),
+                0.7,
+            );
+            let opt3_zip = fallback_root.join("option_a114.zip");
+            zip_directory(&opt3_dir, &opt3_zip);
+
+            let (discovered_dir, discovered_packs) =
+                discover_base_chupacks(&opt3_zip, None, None).unwrap();
+            assert_eq!(
+                canonical_or_normalized(&discovered_dir),
+                canonical_or_normalized(&fallback_release)
+            );
+            assert_eq!(discovered_packs.len(), 2);
+
+            let tier2_cfg = MobileDeltaConfig {
+                src_path: opt3_zip,
+                scan_dir: None, // exercise automatic fallback to src_parent/RELEASE/!
+                ..delta1_cfg
+            };
+            let t_tier2 = build_mobile_delta_pack(&tier2_cfg).unwrap();
+            assert_eq!(
+                t_tier2.audio_skipped_source_hash, 1,
+                "Tier 2 audio_source_hashes must skip identical audio under new layer A114"
+            );
+            assert_eq!(t_tier2.asset_counts.transcoded_ogg_count, 0);
+        }
     }
 }

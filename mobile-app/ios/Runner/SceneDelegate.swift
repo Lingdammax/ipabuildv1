@@ -7,13 +7,14 @@ class SceneDelegate: FlutterSceneDelegate {
     UIApplication.shared.isIdleTimerDisabled = true
     window?.rootViewController?.setNeedsUpdateOfScreenEdgesDeferringSystemGestures()
     if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
+      // Only resumes the ProMotion CADisplayLink when `isInActiveGameplay == true`.
       appDelegate.handleSceneDidBecomeActive()
     }
   }
 
   override func sceneWillResignActive(_ scene: UIScene) {
     if let appDelegate = UIApplication.shared.delegate as? AppDelegate {
-      appDelegate.stopProMotionHint()
+      appDelegate.handleSceneWillResignActive()
     }
     super.sceneWillResignActive(scene)
   }

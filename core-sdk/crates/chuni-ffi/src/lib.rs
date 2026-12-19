@@ -5,6 +5,18 @@ mod bridge;
 mod error;
 mod handles;
 mod memory;
+pub mod step_bin;
+
+pub use crate::step_bin::{
+    ChuniBinJudgeEvent, ChuniStepBinBuffer, CHUNI_BIN_ABI_VERSION, CHUNI_BIN_MAX_ACTIVE,
+    CHUNI_BIN_MAX_COMPLETED, CHUNI_BIN_MAX_EVENTS, CHUNI_BIN_MAX_LIT_SUSTAIN,
+    CHUNI_BIN_OVERFLOW_ACTIVE, CHUNI_BIN_OVERFLOW_COMPLETED, CHUNI_BIN_OVERFLOW_EVENTS,
+    CHUNI_BIN_OVERFLOW_LIT_SUSTAIN, CHUNI_EV_FLAG_IS_AIR, CHUNI_EV_FLAG_IS_FAST,
+    CHUNI_EV_FLAG_IS_HEAVEN, CHUNI_EV_FLAG_IS_LATE, CHUNI_GRADE_ATTACK, CHUNI_GRADE_JUSTICE,
+    CHUNI_GRADE_JUSTICE_CRITICAL, CHUNI_GRADE_MISS, CHUNI_STEP_FLAG_ALL_JUSTICE,
+    CHUNI_STEP_FLAG_ALL_JUSTICE_CRITICAL, CHUNI_STEP_FLAG_CLEARED, CHUNI_STEP_FLAG_FINISHED,
+    CHUNI_STEP_FLAG_FULL_COMBO, CHUNI_STEP_FLAG_OVERFLOW,
+};
 
 use crate::bridge::{ChartLoadOpts, SessionHandle, VfsHandle};
 use crate::error::{
@@ -300,6 +312,73 @@ pub extern "C" fn chuni_session_destroy(sess: i64) {
     guard_void(|| {
         let _ = SESSION_REGISTRY.remove(sess);
     });
+}
+
+/// Optional incremental binary step fast-path (ABI v1) writing directly into a caller-owned
+/// `ChuniStepBinBuffer` (zero JSON serialization / heap allocation on the hot path).
+///
+/// Returns `0` on success (`out_buf` populated), or a negative error code (`< 0`) on invalid
+/// session handle, null/misaligned `out_buf`, or caught panic (session state is NOT stepped).
+///
+/// When `out_buf->overflow_flag != 0` (also mirrored in `out_buf->flags & CHUNI_STEP_FLAG_OVERFLOW`),
+/// the step ALREADY succeeded; callers MUST retrieve the complete lossless `SessionStepOutput` JSON
+/// via `chuni_session_take_overflow_json(sess)` rather than re-calling `chuni_session_step`.
+///
+/// # Safety
+/// `out_buf` must be a valid, non-null, 8-byte-aligned writable pointer to `ChuniStepBinBuffer`.
+#[no_mangle]
+pub unsafe extern "C" fn chuni_session_step_bin(
+    sess: i64,
+    now_ms: f64,
+    slider_mask32: u32,
+    air_mask6: u8,
+    air_motion: i8,
+    out_buf: *mut ChuniStepBinBuffer,
+) -> i32 {
+    guard_status(|| {
+        if out_buf.is_null() {
+            return Err(ChuniError::InvalidArg(
+                "out_buf must be non-null".to_string(),
+            ));
+        }
+        if (out_buf as usize) % std::mem::align_of::<ChuniStepBinBuffer>() != 0 {
+            return Err(ChuniError::InvalidArg(
+                "out_buf must be 8-byte aligned".to_string(),
+            ));
+        }
+        let entry = SESSION_REGISTRY
+            .get(sess)
+            .ok_or_else(|| ChuniError::InvalidArg(format!("invalid session handle: {sess}")))?;
+        let mut guard = entry.lock();
+        let output = guard.step(now_ms, slider_mask32, air_mask6, air_motion);
+        let snap = guard.score_snapshot();
+        let overflow = step_bin::write_step_bin_buffer(&output, &snap, out_buf);
+        if overflow != 0 {
+            guard.set_last_overflow_step(output);
+        }
+        Ok(())
+    })
+}
+
+/// Lossless overflow fallback companion to `chuni_session_step_bin`.
+///
+/// Consumes and serializes the cached `SessionStepOutput` from the immediately preceding
+/// `chuni_session_step_bin` call that reported `overflow_flag != 0`.
+/// Returned UTF-8 JSON string MUST be freed with `chuni_string_free`.
+/// Returns NULL (with `chuni_last_error()` populated) if the session handle is invalid or
+/// no overflow snapshot is pending.
+#[no_mangle]
+pub extern "C" fn chuni_session_take_overflow_json(sess: i64) -> *mut c_char {
+    guard_ptr(|| {
+        let entry = SESSION_REGISTRY
+            .get(sess)
+            .ok_or_else(|| ChuniError::InvalidArg(format!("invalid session handle: {sess}")))?;
+        let output = entry
+            .lock()
+            .take_last_overflow_step()
+            .ok_or_else(|| ChuniError::NotFound("no pending overflow step snapshot".to_string()))?;
+        json_to_raw(&output)
+    })
 }
 
 // ============================================================================
@@ -1470,5 +1549,669 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&work_dir);
+    }
+
+    #[test]
+    fn ffi_step_bin_repr_c_abi_layout_is_exact() {
+        use std::mem::{align_of, offset_of, size_of};
+
+        // ChuniBinJudgeEvent: 32 bytes, align 8, zero hidden padding
+        assert_eq!(size_of::<ChuniBinJudgeEvent>(), 32);
+        assert_eq!(align_of::<ChuniBinJudgeEvent>(), 8);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, delta_ms), 0);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, note_id), 8);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, lane), 12);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, width), 16);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, tick_seq), 20);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, note_kind), 24);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, grade), 25);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, score_category), 26);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, sfx_stage), 27);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, event_flags), 28);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, pad0), 29);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, pad1), 30);
+        assert_eq!(offset_of!(ChuniBinJudgeEvent, pad2), 31);
+
+        // ChuniStepBinBuffer: 1680 bytes, align 8, zero hidden padding
+        assert_eq!(size_of::<ChuniStepBinBuffer>(), 1680);
+        assert_eq!(align_of::<ChuniStepBinBuffer>(), 8);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, now_ms), 0);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, gauge_value), 8);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, gauge_ratio), 16);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, abi_version), 24);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, flags), 28);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, overflow_flag), 32);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, score), 36);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, max_possible_score), 40);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, combo), 44);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, max_combo), 48);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, jc), 52);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, jhv), 56);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, j), 60);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, a), 64);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, m), 68);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, heaven_combo), 72);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, max_heaven_combo), 76);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, fast_count), 80);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, late_count), 84);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, total_notes), 88);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, judged_count), 92);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, cat0_judge_detail), 96);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, event_count), 124);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, completed_delta_count), 128);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, lit_sustain_count), 132);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, active_count), 136);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, total_events_emitted), 140);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, events), 144);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, completed_delta_ids), 1168);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, lit_sustain_ids), 1424);
+        assert_eq!(offset_of!(ChuniStepBinBuffer, active_ids), 1552);
+    }
+
+    #[test]
+    fn ffi_step_bin_error_guards_and_stale_buffer_clearing() {
+        let chart = CompiledChart::default();
+        let chart_cstr = CString::new(serde_json::to_string(&chart).unwrap()).unwrap();
+        unsafe {
+            let mut buf = ChuniStepBinBuffer::default();
+            // Invalid session handle
+            let rc_bad_sess = chuni_session_step_bin(-42, 0.0, 0, 0, 0, &mut buf);
+            assert!(rc_bad_sess < 0);
+            assert!(last_err().contains("invalid session handle"));
+
+            let sess = chuni_session_create(chart_cstr.as_ptr(), ptr::null());
+            assert!(sess > 0);
+
+            // Null out_buf
+            let rc_null = chuni_session_step_bin(sess, 0.0, 0, 0, 0, ptr::null_mut());
+            assert!(rc_null < 0);
+            assert!(last_err().contains("out_buf"));
+
+            // No pending overflow JSON
+            let ov_ptr = chuni_session_take_overflow_json(sess);
+            assert!(ov_ptr.is_null());
+            assert!(last_err().contains("no pending overflow"));
+
+            // Dirty buffer must be cleared completely on step
+            buf.completed_delta_ids[0] = 0xDEADBEEF;
+            buf.lit_sustain_ids[0] = 0xCAFEBABE;
+            buf.active_ids[0] = 0x12345678;
+            buf.overflow_flag = 99;
+            let rc_ok = chuni_session_step_bin(sess, 50.0, 0, 0, 0, &mut buf);
+            assert_eq!(rc_ok, 0);
+            assert_eq!(buf.abi_version, CHUNI_BIN_ABI_VERSION);
+            assert_eq!(buf.now_ms.to_bits(), 50.0f64.to_bits());
+            assert_eq!(buf.overflow_flag, 0);
+            assert_eq!(buf.completed_delta_ids[0], 0);
+            assert_eq!(buf.lit_sustain_ids[0], 0);
+            assert_eq!(buf.active_ids[0], 0);
+
+            chuni_session_destroy(sess);
+        }
+    }
+
+    #[test]
+    fn ffi_step_bin_bit_exact_equivalence_all_note_types() {
+        use chuni_session::lane_mask32;
+        use chuni_types::{ChartMeta, NoteEvent, NoteKind, PathControlPoint, ProgJudgeTick};
+
+        let mut notes = Vec::new();
+        // 1. Tap JHV (hit at 100ms)
+        notes.push(NoteEvent {
+            id: 1,
+            kind: NoteKind::Tap,
+            time_ms: 100.0,
+            end_time_ms: 100.0,
+            lane: 0,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        // 2. Tap outer-JCR FAST (hit at 200ms - 25ms = 175ms)
+        notes.push(NoteEvent {
+            id: 2,
+            kind: NoteKind::Tap,
+            time_ms: 200.0,
+            end_time_ms: 200.0,
+            lane: 4,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        // 3. Tap Justice LATE (hit at 300ms + 45ms = 345ms)
+        notes.push(NoteEvent {
+            id: 3,
+            kind: NoteKind::Tap,
+            time_ms: 300.0,
+            end_time_ms: 300.0,
+            lane: 8,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        // 4. Tap Attack FAST (hit at 450ms - 75ms = 375ms)
+        notes.push(NoteEvent {
+            id: 4,
+            kind: NoteKind::Tap,
+            time_ms: 450.0,
+            end_time_ms: 450.0,
+            lane: 12,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        // 5. ExTap (hit at 550ms)
+        notes.push(NoteEvent {
+            id: 5,
+            kind: NoteKind::ExTap,
+            time_ms: 550.0,
+            end_time_ms: 550.0,
+            lane: 0,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        // 6. Tap left untouched -> timeout MISS after 650 + 100ms
+        notes.push(NoteEvent {
+            id: 6,
+            kind: NoteKind::Tap,
+            time_ms: 650.0,
+            end_time_ms: 650.0,
+            lane: 12,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        // 7. Hold (head at 800ms, body ticks at 950ms & 1100ms) -> tests lit_sustain_ids & active_ids
+        notes.push(NoteEvent {
+            id: 7,
+            kind: NoteKind::Hold,
+            time_ms: 800.0,
+            end_time_ms: 1100.0,
+            lane: 0,
+            width: 4,
+            judge_ticks_ms: vec![950.0, 1100.0],
+            prog_judge_ticks: vec![
+                ProgJudgeTick {
+                    abs_tick: 950,
+                    time_ms: 950.0,
+                    kind: 0,
+                    is_judge: true,
+                },
+                ProgJudgeTick {
+                    abs_tick: 1100,
+                    time_ms: 1100.0,
+                    kind: 1,
+                    is_judge: true,
+                },
+            ],
+            ..NoteEvent::default()
+        });
+        // 8. Slide moving lane 4 -> lane 8 (head at 1200ms, ticks 1350ms, 1500ms)
+        notes.push(NoteEvent {
+            id: 8,
+            kind: NoteKind::Slide,
+            time_ms: 1200.0,
+            end_time_ms: 1500.0,
+            lane: 4,
+            width: 4,
+            judge_ticks_ms: vec![1350.0, 1500.0],
+            prog_judge_ticks: vec![
+                ProgJudgeTick {
+                    abs_tick: 1350,
+                    time_ms: 1350.0,
+                    kind: 2,
+                    is_judge: true,
+                },
+                ProgJudgeTick {
+                    abs_tick: 1500,
+                    time_ms: 1500.0,
+                    kind: 4,
+                    is_judge: true,
+                },
+            ],
+            path: vec![
+                PathControlPoint {
+                    abs_tick: 1200,
+                    time_ms: 1200.0,
+                    lane: 4.0,
+                    width: 4.0,
+                    is_curve: false,
+                    height: 0.0,
+                    hi_speed_group: 0,
+                    scroll_speed: 1.0,
+                },
+                PathControlPoint {
+                    abs_tick: 1500,
+                    time_ms: 1500.0,
+                    lane: 8.0,
+                    width: 4.0,
+                    is_curve: true,
+                    height: 0.0,
+                    hi_speed_group: 0,
+                    scroll_speed: 1.0,
+                },
+            ],
+            ..NoteEvent::default()
+        });
+        // 9. Flick at 1700ms (lane 4..8) -> Stage 1 (sfx_stage=1) then Stage 2 (sfx_stage=2)
+        notes.push(NoteEvent {
+            id: 9,
+            kind: NoteKind::Flick,
+            time_ms: 1700.0,
+            end_time_ms: 1700.0,
+            lane: 4,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        // 10. Mine untouched at 1900ms (lane 0..4) -> JHV
+        notes.push(NoteEvent {
+            id: 10,
+            kind: NoteKind::Mine,
+            time_ms: 1900.0,
+            end_time_ms: 1900.0,
+            lane: 0,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        // 11. AirUp at 2100ms (parent Tap at 2100ms) -> tests air_mask6/air_motion & is_air flag
+        notes.push(NoteEvent {
+            id: 11,
+            kind: NoteKind::Tap,
+            time_ms: 2100.0,
+            end_time_ms: 2100.0,
+            lane: 6,
+            width: 4,
+            ..NoteEvent::default()
+        });
+        notes.push(NoteEvent {
+            id: 12,
+            kind: NoteKind::AirUp,
+            time_ms: 2100.0,
+            end_time_ms: 2100.0,
+            lane: 6,
+            width: 4,
+            parent_id: Some(11),
+            air_parent_kind: Some(NoteKind::Tap),
+            ..NoteEvent::default()
+        });
+        // 13. AirHold (2300ms..2600ms)
+        notes.push(NoteEvent {
+            id: 13,
+            kind: NoteKind::AirHold,
+            time_ms: 2300.0,
+            end_time_ms: 2600.0,
+            lane: 6,
+            width: 4,
+            judge_ticks_ms: vec![2450.0, 2600.0],
+            prog_judge_ticks: vec![
+                ProgJudgeTick {
+                    abs_tick: 2450,
+                    time_ms: 2450.0,
+                    kind: 5,
+                    is_judge: true,
+                },
+                ProgJudgeTick {
+                    abs_tick: 2600,
+                    time_ms: 2600.0,
+                    kind: 7,
+                    is_judge: true,
+                },
+            ],
+            ..NoteEvent::default()
+        });
+
+        let chart = CompiledChart {
+            meta: ChartMeta {
+                music_id: 777,
+                diff_idx: 0, // EASY ±6F
+                constant: 13.5,
+                duration_ms: 2900.0,
+                ..ChartMeta::default()
+            },
+            notes,
+            ..CompiledChart::default()
+        };
+        let chart_cstr = CString::new(serde_json::to_string(&chart).unwrap()).unwrap();
+
+        let l0 = lane_mask32(0.0, 4.0, 0);
+        let l4 = lane_mask32(4.0, 4.0, 0);
+        let l6 = lane_mask32(6.0, 4.0, 0);
+        let l8 = lane_mask32(8.0, 4.0, 0);
+        let l12 = lane_mask32(12.0, 4.0, 0);
+
+        // Multi-step deterministic input stream covering every note type and judgement outcome
+        let steps: Vec<(f64, u32, u8, i8)> = vec![
+            (0.0, 0, 0, 0),
+            (100.0, l0, 0, 0),                     // Tap 1 JHV
+            (150.0, 0, 0, 0),                      // release
+            (175.0, l4, 0, 0),                     // Tap 2 outer-JCR FAST (-25ms)
+            (250.0, 0, 0, 0),                      // release
+            (345.0, l8, 0, 0),                     // Tap 3 Justice LATE (+45ms)
+            (360.0, 0, 0, 0),                      // release
+            (375.0, l12, 0, 0),                    // Tap 4 Attack FAST (-75ms)
+            (500.0, 0, 0, 0),                      // release
+            (550.0, l0, 0, 0),                     // ExTap 5 JHV
+            (600.0, 0, 0, 0),                      // release (Tap 6 untouched -> MISS later)
+            (760.0, 0, 0, 0),                      // Tap 6 MISS timeout
+            (800.0, l0, 0, 0),                     // Hold 7 head
+            (880.0, l0, 0, 0),                     // Hold 7 lit mid-body
+            (950.0, l0, 0, 0),                     // Hold 7 tick 1
+            (1050.0, l0, 0, 0),                    // Hold 7 lit
+            (1100.0, l0, 0, 0),                    // Hold 7 end tick + complete
+            (1150.0, 0, 0, 0),                     // release
+            (1200.0, l4, 0, 0),                    // Slide 8 head
+            (1350.0, l6, 0, 0),                    // Slide 8 mid tick + lit
+            (1420.0, l8, 0, 0),                    // Slide 8 moving
+            (1500.0, l8, 0, 0),                    // Slide 8 end + complete
+            (1600.0, 0, 0, 0),                     // release
+            (1700.0, 1u32 << (4 * 2), 0, 0),       // Flick 9 Stage 1 (sfx_stage = 1)
+            (1716.0, 1u32 << (6 * 2), 0, 0),       // Flick 9 Stage 2 slash commit (sfx_stage = 2)
+            (1800.0, 0, 0, 0),                     // release
+            (1950.0, 0, 0, 0),                     // Mine 10 untouched -> JHV
+            (2050.0, 0, 0x03, 0),                  // Air hand low
+            (2100.0, l6, 0x3C, 1),                 // Tap 11 + AirUp 12 wave up
+            (2200.0, 0, 0x18, 0),                  // Air hold height ready
+            (2350.0, 0, 0x18, 0),                  // AirHold 13 lit
+            (2450.0, 0, 0x18, 0),                  // AirHold 13 tick 1
+            (2600.0, 0, 0x18, 0),                  // AirHold 13 end + complete
+            (2950.0, 0, 0, 0),                     // Finished
+        ];
+
+        unsafe {
+            let mut ref_sess =
+                chuni_session::JudgeSession::new(chart.clone(), JudgeConfig::default()).unwrap();
+            let sess_json = chuni_session_create(chart_cstr.as_ptr(), ptr::null());
+            let sess_bin = chuni_session_create(chart_cstr.as_ptr(), ptr::null());
+            assert!(sess_json > 0 && sess_bin > 0);
+
+            let mut seen_flick_stage1 = false;
+            let mut seen_flick_stage2 = false;
+            let mut seen_lit_sustain = false;
+            let mut seen_air_event = false;
+            let mut seen_miss = false;
+
+            let mut buf = ChuniStepBinBuffer::default();
+            for &(now_ms, mask32, air6, air_motion) in &steps {
+                let ref_out = ref_sess.step(now_ms, mask32, air6, air_motion);
+                let ref_snap = ref_sess.score_snapshot();
+                let raw_json = take_string(chuni_session_step(
+                    sess_json, now_ms, mask32, air6, air_motion,
+                ));
+                let json_out: chuni_types::SessionStepOutput =
+                    serde_json::from_str(&raw_json).unwrap();
+                let res_json_now: chuni_types::SessionResult =
+                    serde_json::from_str(&take_string(chuni_session_result(sess_json))).unwrap();
+
+                let rc = chuni_session_step_bin(
+                    sess_bin, now_ms, mask32, air6, air_motion, &mut buf,
+                );
+                assert_eq!(rc, 0, "step_bin failed at t={now_ms}: {}", last_err());
+                assert_eq!(buf.abi_version, CHUNI_BIN_ABI_VERSION);
+                assert_eq!(buf.overflow_flag, 0, "unexpected overflow at t={now_ms}");
+                assert_eq!(buf.flags & CHUNI_STEP_FLAG_OVERFLOW, 0);
+
+                // 0-ULP bit-exact IEEE-754 comparisons against unserialized JudgeSession output
+                assert_eq!(buf.now_ms.to_bits(), ref_out.now_ms.to_bits());
+                assert_eq!(buf.gauge_value.to_bits(), ref_out.gauge_value.to_bits());
+                let expected_ratio = (ref_out.gauge_value / 100.0).clamp(0.0, 1.0);
+                assert_eq!(buf.gauge_ratio.to_bits(), expected_ratio.to_bits());
+                // Also verify agreement with JSON-deserialized floats (<= 1 ULP for serde_json default parser)
+                assert_eq!(buf.now_ms.to_bits(), json_out.now_ms.to_bits());
+                assert!(buf.gauge_value.to_bits().abs_diff(json_out.gauge_value.to_bits()) <= 1);
+
+                // Exact integer & flag comparisons against both JSON step and authoritative SessionResult
+                assert_eq!(buf.score, json_out.score);
+                assert_eq!(buf.score, ref_snap.score);
+                assert_eq!(buf.max_possible_score, ref_snap.max_possible_score);
+                assert_eq!(buf.combo, json_out.combo);
+                assert_eq!(buf.max_combo, json_out.max_combo);
+                assert_eq!(buf.heaven_combo, json_out.heaven_combo);
+                assert_eq!(buf.max_heaven_combo, res_json_now.heaven_combo);
+                assert_eq!(buf.jc, res_json_now.justice_critical);
+                assert_eq!(buf.jhv, res_json_now.justice_heaven);
+                assert_eq!(buf.j, res_json_now.justice);
+                assert_eq!(buf.a, res_json_now.attack);
+                assert_eq!(buf.m, res_json_now.miss);
+                assert_eq!(buf.fast_count, res_json_now.fast_count);
+                assert_eq!(buf.late_count, res_json_now.late_count);
+                assert_eq!(buf.total_notes, res_json_now.total_notes);
+                assert_eq!(
+                    buf.judged_count,
+                    res_json_now.justice_critical
+                        + res_json_now.justice
+                        + res_json_now.attack
+                        + res_json_now.miss
+                );
+                assert_eq!(buf.cat0_judge_detail, res_json_now.cat0_judge_detail);
+
+                assert_eq!((buf.flags & CHUNI_STEP_FLAG_CLEARED) != 0, json_out.is_cleared);
+                assert_eq!(
+                    (buf.flags & CHUNI_STEP_FLAG_FULL_COMBO) != 0,
+                    res_json_now.is_full_combo
+                );
+                assert_eq!(
+                    (buf.flags & CHUNI_STEP_FLAG_ALL_JUSTICE) != 0,
+                    res_json_now.is_all_justice
+                );
+                assert_eq!(
+                    (buf.flags & CHUNI_STEP_FLAG_ALL_JUSTICE_CRITICAL) != 0,
+                    res_json_now.is_all_justice_critical
+                );
+                assert_eq!(
+                    (buf.flags & CHUNI_STEP_FLAG_FINISHED) != 0,
+                    json_out.is_finished
+                );
+
+                // Exact event-by-event comparison (0-ULP against ref_out, <=1 ULP vs JSON parser)
+                assert_eq!(buf.event_count as usize, json_out.events.len());
+                assert_eq!(buf.event_count as usize, ref_out.events.len());
+                assert_eq!(buf.total_events_emitted as usize, json_out.events.len());
+                for (i, (ref_ev, ev_json)) in
+                    ref_out.events.iter().zip(&json_out.events).enumerate()
+                {
+                    let ev_bin = &buf.events[i];
+                    let expected_bin = step_bin::encode_judge_event(ref_ev);
+                    assert_eq!(ev_bin.delta_ms.to_bits(), ref_ev.delta_ms.to_bits());
+                    assert!(ev_bin.delta_ms.to_bits().abs_diff(ev_json.delta_ms.to_bits()) <= 1);
+                    assert_eq!(*ev_bin, expected_bin);
+                    assert_eq!(ev_bin.note_id, ev_json.note_id);
+                    assert_eq!(ev_bin.grade, step_bin::encode_judge_grade(ev_json.grade));
+                    assert_eq!(ev_bin.score_category, ev_json.score_category);
+                    assert_eq!(ev_bin.sfx_stage, ev_json.sfx_stage);
+                    assert_eq!(ev_bin.tick_seq, ev_json.tick_seq);
+                    if ev_bin.sfx_stage == 1 {
+                        seen_flick_stage1 = true;
+                    }
+                    if ev_bin.sfx_stage == 2 {
+                        seen_flick_stage2 = true;
+                    }
+                    if (ev_bin.event_flags & CHUNI_EV_FLAG_IS_AIR) != 0 {
+                        seen_air_event = true;
+                    }
+                    if ev_bin.grade == CHUNI_GRADE_MISS {
+                        seen_miss = true;
+                    }
+                }
+
+                // Exact ID arrays comparison
+                assert_eq!(
+                    &buf.completed_delta_ids[..buf.completed_delta_count as usize],
+                    json_out.completed_note_ids.as_slice()
+                );
+                assert_eq!(
+                    &buf.lit_sustain_ids[..buf.lit_sustain_count as usize],
+                    json_out.lit_sustain_note_ids.as_slice()
+                );
+                assert_eq!(
+                    &buf.active_ids[..buf.active_count as usize],
+                    json_out.lit_sustain_note_ids.as_slice()
+                );
+                if buf.lit_sustain_count > 0 {
+                    seen_lit_sustain = true;
+                }
+            }
+
+            assert!(seen_flick_stage1, "test must exercise Flick stage 1");
+            assert!(seen_flick_stage2, "test must exercise Flick stage 2");
+            assert!(seen_lit_sustain, "test must exercise lit_sustain_ids");
+            assert!(seen_air_event, "test must exercise Air notes");
+            assert!(seen_miss, "test must exercise Miss");
+
+            // Final SessionResult from both sessions must be 100% identical
+            let final_json = take_string(chuni_session_result(sess_json));
+            let final_bin = take_string(chuni_session_result(sess_bin));
+            assert_eq!(final_json, final_bin);
+
+            chuni_session_destroy(sess_json);
+            chuni_session_destroy(sess_bin);
+        }
+    }
+
+    #[test]
+    fn ffi_step_bin_overflow_triggers_lossless_json_fallback() {
+        use chuni_types::{ChartMeta, NoteEvent, NoteKind, ProgJudgeTick};
+
+        // Part A: >64 notes judged & completed in one catch-up jump -> events (>32) & completed (>64) overflow
+        let mut notes = Vec::new();
+        for i in 0..70u32 {
+            notes.push(NoteEvent {
+                id: i + 1,
+                kind: NoteKind::Tap,
+                time_ms: 100.0 + (i as f64) * 10.0,
+                end_time_ms: 100.0 + (i as f64) * 10.0,
+                lane: (i % 16) as i32,
+                width: 1,
+                ..NoteEvent::default()
+            });
+        }
+        // Plus 1 tail note after the overflow jump to verify post-overflow binary steps stay synced
+        notes.push(NoteEvent {
+            id: 999,
+            kind: NoteKind::Tap,
+            time_ms: 2500.0,
+            end_time_ms: 2500.0,
+            lane: 0,
+            width: 4,
+            ..NoteEvent::default()
+        });
+
+        let chart = CompiledChart {
+            meta: ChartMeta {
+                music_id: 888,
+                diff_idx: 3,
+                constant: 14.5,
+                duration_ms: 3000.0,
+                ..ChartMeta::default()
+            },
+            notes,
+            ..CompiledChart::default()
+        };
+        let mut cfg = JudgeConfig::default();
+        cfg.auto_play = true;
+        let chart_cstr = CString::new(serde_json::to_string(&chart).unwrap()).unwrap();
+        let cfg_cstr = CString::new(serde_json::to_string(&cfg).unwrap()).unwrap();
+
+        unsafe {
+            let sess_json = chuni_session_create(chart_cstr.as_ptr(), cfg_cstr.as_ptr());
+            let sess_bin = chuni_session_create(chart_cstr.as_ptr(), cfg_cstr.as_ptr());
+            assert!(sess_json > 0 && sess_bin > 0);
+
+            let mut buf = ChuniStepBinBuffer::default();
+            // Step 0 at t=0
+            let _ = take_string(chuni_session_step(sess_json, 0.0, 0, 0, 0));
+            assert_eq!(chuni_session_step_bin(sess_bin, 0.0, 0, 0, 0, &mut buf), 0);
+            assert_eq!(buf.overflow_flag, 0);
+
+            // Huge jump t=0 -> t=1500ms: all 70 notes judged & completed in one step!
+            let raw_json_jump = take_string(chuni_session_step(sess_json, 1500.0, 0, 0, 0));
+            let json_jump: chuni_types::SessionStepOutput =
+                serde_json::from_str(&raw_json_jump).unwrap();
+            assert_eq!(json_jump.events.len(), 70);
+            assert_eq!(json_jump.completed_note_ids.len(), 70);
+
+            let rc = chuni_session_step_bin(sess_bin, 1500.0, 0, 0, 0, &mut buf);
+            assert_eq!(rc, 0);
+            assert_ne!(buf.overflow_flag & CHUNI_BIN_OVERFLOW_EVENTS, 0);
+            assert_ne!(buf.overflow_flag & CHUNI_BIN_OVERFLOW_COMPLETED, 0);
+            assert_ne!(buf.flags & CHUNI_STEP_FLAG_OVERFLOW, 0);
+            assert_eq!(buf.event_count as usize, CHUNI_BIN_MAX_EVENTS);
+            assert_eq!(buf.total_events_emitted, 70);
+            assert_eq!(buf.completed_delta_count as usize, CHUNI_BIN_MAX_COMPLETED);
+            assert_eq!(buf.score, json_jump.score);
+            assert_eq!(buf.combo, json_jump.combo);
+            assert_eq!(buf.jhv, 70);
+
+            // Lossless overflow fallback MUST match chuni_session_step byte-for-byte!
+            let fallback_raw = take_string(chuni_session_take_overflow_json(sess_bin));
+            assert_eq!(fallback_raw, raw_json_jump);
+            // Second call returns NULL (already consumed)
+            assert!(chuni_session_take_overflow_json(sess_bin).is_null());
+
+            // Subsequent normal step at t=2600ms resumes lossless binary mode!
+            let raw_json_post = take_string(chuni_session_step(sess_json, 2600.0, 0, 0, 0));
+            let json_post: chuni_types::SessionStepOutput =
+                serde_json::from_str(&raw_json_post).unwrap();
+            assert_eq!(chuni_session_step_bin(sess_bin, 2600.0, 0, 0, 0, &mut buf), 0);
+            assert_eq!(buf.overflow_flag, 0);
+            assert_eq!(buf.event_count, 1);
+            assert_eq!(buf.events[0].note_id, 999);
+            assert_eq!(buf.completed_delta_count, 1);
+            assert_eq!(buf.completed_delta_ids[0], 999);
+            assert_eq!(buf.score, json_post.score);
+            assert_eq!(buf.score, 1_010_000);
+            assert_ne!(buf.flags & CHUNI_STEP_FLAG_ALL_JUSTICE_CRITICAL, 0);
+
+            assert_eq!(
+                take_string(chuni_session_result(sess_json)),
+                take_string(chuni_session_result(sess_bin))
+            );
+
+            chuni_session_destroy(sess_json);
+            chuni_session_destroy(sess_bin);
+        }
+
+        // Part B: >32 concurrent lit sustains -> lit_sustain & active overflow bits set
+        let mut hold_notes = Vec::new();
+        for i in 0..36u32 {
+            hold_notes.push(NoteEvent {
+                id: 1000 + i,
+                kind: NoteKind::Hold,
+                time_ms: 100.0,
+                end_time_ms: 1000.0,
+                lane: (i % 16) as i32,
+                width: 1,
+                judge_ticks_ms: vec![1000.0],
+                prog_judge_ticks: vec![ProgJudgeTick {
+                    abs_tick: 1000,
+                    time_ms: 1000.0,
+                    kind: 1,
+                    is_judge: true,
+                }],
+                ..NoteEvent::default()
+            });
+        }
+        let hold_chart = CompiledChart {
+            meta: ChartMeta {
+                music_id: 889,
+                diff_idx: 3,
+                constant: 14.0,
+                duration_ms: 1500.0,
+                ..ChartMeta::default()
+            },
+            notes: hold_notes,
+            ..CompiledChart::default()
+        };
+        let hold_chart_cstr = CString::new(serde_json::to_string(&hold_chart).unwrap()).unwrap();
+        unsafe {
+            let sess = chuni_session_create(hold_chart_cstr.as_ptr(), cfg_cstr.as_ptr());
+            assert!(sess > 0);
+            let mut buf = ChuniStepBinBuffer::default();
+            assert_eq!(chuni_session_step_bin(sess, 500.0, 0xFFFF_FFFF, 0, 0, &mut buf), 0);
+            assert_ne!(buf.overflow_flag & CHUNI_BIN_OVERFLOW_LIT_SUSTAIN, 0);
+            assert_ne!(buf.overflow_flag & CHUNI_BIN_OVERFLOW_ACTIVE, 0);
+            assert_ne!(buf.flags & CHUNI_STEP_FLAG_OVERFLOW, 0);
+            assert_eq!(buf.lit_sustain_count as usize, CHUNI_BIN_MAX_LIT_SUSTAIN);
+            assert_eq!(buf.active_count as usize, CHUNI_BIN_MAX_ACTIVE);
+
+            let ov_json = take_string(chuni_session_take_overflow_json(sess));
+            let ov_out: chuni_types::SessionStepOutput = serde_json::from_str(&ov_json).unwrap();
+            assert_eq!(ov_out.lit_sustain_note_ids.len(), 36);
+            chuni_session_destroy(sess);
+        }
     }
 }

@@ -7,6 +7,926 @@ import 'package:path/path.dart' as p;
 
 import 'local_storage_service.dart';
 
+/// Semantic overlay role & priority tier for a `.chupack` archive.
+///
+/// Ascending [tier] means lower priority -> higher priority (later layers
+/// override earlier ones):
+/// - Tier 0: [starter] (`starter` trial packs)
+/// - Tier 1: [base] (`full` / `mobile_authentic` base libraries)
+/// - Tier 2: [delta] (`delta` / `mobile_delta` incremental update packs)
+/// - Tier 3: [custom] (user-pinned custom override packs)
+enum ChupackRole {
+  starter(0, 'STARTER'),
+  base(1, 'BASE'),
+  delta(2, 'DELTA'),
+  custom(3, 'CUSTOM');
+
+  const ChupackRole(this.tier, this.badgeLabel);
+
+  final int tier;
+  final String badgeLabel;
+
+  static ChupackRole? tryParse(String? raw) {
+    if (raw == null) return null;
+    switch (raw.trim().toLowerCase()) {
+      case 'starter':
+        return ChupackRole.starter;
+      case 'base':
+        return ChupackRole.base;
+      case 'delta':
+        return ChupackRole.delta;
+      case 'custom':
+        return ChupackRole.custom;
+      default:
+        return null;
+    }
+  }
+}
+
+/// Parsed CHUNITHM semantic version tuple (`major.minor.release`).
+class ChupackVersion implements Comparable<ChupackVersion> {
+  const ChupackVersion({
+    this.name = 'CHUNITHM',
+    required this.major,
+    required this.minor,
+    required this.release,
+  });
+
+  final String name;
+  final int major;
+  final int minor;
+  final int release;
+
+  static const ChupackVersion zero = ChupackVersion(
+    name: 'CHUNITHM',
+    major: 0,
+    minor: 0,
+    release: 0,
+  );
+
+  bool get isNonZero => major > 0 || minor > 0 || release > 0;
+
+  String get versionString =>
+      '$major.${minor.toString().padLeft(2, '0')}.$release';
+
+  String get displayTitle => '$name v$versionString';
+
+  List<int> toTupleList() => <int>[major, minor, release];
+
+  /// Formats as canonical CHUNITHM `data.conf` text.
+  String toDataConfString() {
+    final safeName = name.trim().isEmpty ? 'CHUNITHM' : name.trim();
+    return '[Version]\n'
+        'Name = $safeName\n'
+        'VerMajor = $major\n'
+        'VerMinor = $minor\n'
+        'VerRelease = $release\n';
+  }
+
+  @override
+  int compareTo(ChupackVersion other) {
+    if (major != other.major) return major.compareTo(other.major);
+    if (minor != other.minor) return minor.compareTo(other.minor);
+    return release.compareTo(other.release);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ChupackVersion &&
+          major == other.major &&
+          minor == other.minor &&
+          release == other.release;
+
+  @override
+  int get hashCode => Object.hash(major, minor, release);
+
+  @override
+  String toString() => versionString;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'name': name,
+        'major': major,
+        'minor': minor,
+        'release': release,
+      };
+
+  static ChupackVersion? tryParse(Object? raw) {
+    if (raw == null) return null;
+    if (raw is ChupackVersion) return raw;
+    if (raw is Map) {
+      final maj = (raw['major'] ?? raw['verMajor'] ?? raw['ver_major']) as num?;
+      final min = (raw['minor'] ?? raw['verMinor'] ?? raw['ver_minor']) as num?;
+      final rel =
+          (raw['release'] ?? raw['verRelease'] ?? raw['ver_release']) as num?;
+      if (maj == null && min == null && rel == null) return null;
+      final nameStr = (raw['name'] ?? 'CHUNITHM').toString().trim();
+      return ChupackVersion(
+        name: nameStr.isEmpty ? 'CHUNITHM' : nameStr,
+        major: maj?.toInt() ?? 0,
+        minor: min?.toInt() ?? 0,
+        release: rel?.toInt() ?? 0,
+      );
+    }
+    if (raw is List && raw.length >= 3) {
+      final maj = raw[0] is num ? (raw[0] as num).toInt() : int.tryParse('${raw[0]}');
+      final min = raw[1] is num ? (raw[1] as num).toInt() : int.tryParse('${raw[1]}');
+      final rel = raw[2] is num ? (raw[2] as num).toInt() : int.tryParse('${raw[2]}');
+      if (maj != null && min != null && rel != null) {
+        return ChupackVersion(major: maj, minor: min, release: rel);
+      }
+    }
+    if (raw is String) {
+      final s = raw.trim();
+      if (s.isEmpty) return null;
+      final match = RegExp(r'(\d+)\.(\d+)\.(\d+)').firstMatch(s);
+      if (match != null) {
+        final prefix = s.substring(0, match.start).replaceFirst(RegExp(r'[vV]\s*$'), '').trim();
+        return ChupackVersion(
+          name: prefix.isEmpty ? 'CHUNITHM' : prefix,
+          major: int.parse(match.group(1)!),
+          minor: int.parse(match.group(2)!),
+          release: int.parse(match.group(3)!),
+        );
+      }
+    }
+    return null;
+  }
+
+  /// Parses plaintext `data.conf` (`[Version]` section).
+  static ChupackVersion? parseDataConf(String content) {
+    final trimmedBom = content.startsWith('\uFEFF') ? content.substring(1) : content;
+    String name = 'CHUNITHM';
+    int? major;
+    int? minor;
+    int? release;
+    bool inVersion = false;
+    bool seenAnySection = false;
+
+    for (final rawLine in trimmedBom.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty || line.startsWith('#') || line.startsWith(';')) continue;
+      if (line.startsWith('[') && line.endsWith(']')) {
+        seenAnySection = true;
+        final sec = line.substring(1, line.length - 1).trim().toLowerCase();
+        inVersion = sec == 'version';
+        continue;
+      }
+      if (seenAnySection && !inVersion) continue;
+      final eq = line.indexOf('=');
+      if (eq <= 0) continue;
+      final key = line.substring(0, eq).trim().toLowerCase();
+      final valRaw = line.substring(eq + 1).split('#').first.split(';').first.trim();
+      final val = valRaw.replaceAll(RegExp(r'''^["']|["']$'''), '').trim();
+      switch (key) {
+        case 'name':
+          if (val.isNotEmpty) name = val;
+          break;
+        case 'vermajor':
+          major = int.tryParse(val) ?? major;
+          break;
+        case 'verminor':
+          minor = int.tryParse(val) ?? minor;
+          break;
+        case 'verrelease':
+          release = int.tryParse(val) ?? release;
+          break;
+      }
+    }
+    if (major == null && minor == null && release == null) return null;
+    return ChupackVersion(
+      name: name,
+      major: major ?? 0,
+      minor: minor ?? 0,
+      release: release ?? 0,
+    );
+  }
+}
+
+/// Lightweight probed metadata for a `.chupack` archive used for deterministic
+/// multi-pack sorting, missing-base detection, and pack-manager UI badges.
+class ChupackPackMeta {
+  const ChupackPackMeta({
+    required this.archivePath,
+    required this.fileName,
+    required this.packKind,
+    required this.effectiveVersion,
+    this.previousVersion,
+    required this.requiresBase,
+    required this.generatedAtMs,
+    required this.musicCount,
+    this.addedSongs,
+    this.updatedSongs,
+    required this.fileSize,
+    required this.mtimeMs,
+    required this.role,
+    this.customOrder,
+  });
+
+  final String archivePath;
+  final String fileName;
+  final String packKind;
+  final ChupackVersion effectiveVersion;
+  final ChupackVersion? previousVersion;
+  final bool requiresBase;
+  final int generatedAtMs;
+  final int musicCount;
+  final int? addedSongs;
+  final int? updatedSongs;
+  final int fileSize;
+  final int mtimeMs;
+  final ChupackRole role;
+  final int? customOrder;
+
+  int get tier => role.tier;
+  bool get isStarter => role == ChupackRole.starter;
+  bool get isBase => role == ChupackRole.base;
+  bool get isDelta => role == ChupackRole.delta;
+  bool get isCustom => role == ChupackRole.custom;
+
+  /// True when filename indicates a curated trial subset (e.g. `40Songs`).
+  bool get isTrialSubset {
+    final lower = fileName.toLowerCase();
+    return lower.contains('40songs') ||
+        lower.contains('40_songs') ||
+        lower.contains('40-songs');
+  }
+
+  /// True when this pack represents a full-library base pack (not starter or 40Songs subset).
+  bool get isFullLibraryBase {
+    if (role != ChupackRole.base || isTrialSubset) return false;
+    final lower = fileName.toLowerCase();
+    final kindLower = packKind.toLowerCase();
+    return musicCount >= 500 ||
+        lower.contains('fulllibrary') ||
+        lower.contains('full_library') ||
+        lower.contains('full-library') ||
+        kindLower == 'mobile_authentic' ||
+        kindLower == 'full';
+  }
+
+  /// True when this pack is verified (via manifest or large song count) to be
+  /// a substantial full base library capable of replacing an already-mounted starter.
+  bool get isVerifiedSubstantialBase {
+    if (role != ChupackRole.base || isTrialSubset) return false;
+    final kindLower = packKind.toLowerCase();
+    return musicCount >= 500 ||
+        kindLower == 'mobile_authentic' ||
+        kindLower == 'full';
+  }
+
+  ChupackPackMeta copyWith({
+    String? archivePath,
+    ChupackRole? role,
+    int? customOrder,
+  }) {
+    return ChupackPackMeta(
+      archivePath: archivePath ?? this.archivePath,
+      fileName: fileName,
+      packKind: packKind,
+      effectiveVersion: effectiveVersion,
+      previousVersion: previousVersion,
+      requiresBase: requiresBase,
+      generatedAtMs: generatedAtMs,
+      musicCount: musicCount,
+      addedSongs: addedSongs,
+      updatedSongs: updatedSongs,
+      fileSize: fileSize,
+      mtimeMs: mtimeMs,
+      role: role ?? this.role,
+      customOrder: customOrder ?? this.customOrder,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'archivePath': archivePath,
+        'fileName': fileName,
+        'packKind': packKind,
+        'effectiveVersion': effectiveVersion.toJson(),
+        if (previousVersion != null)
+          'previousVersion': previousVersion!.toJson(),
+        'requiresBase': requiresBase,
+        'generatedAtMs': generatedAtMs,
+        'musicCount': musicCount,
+        if (addedSongs != null) 'addedSongs': addedSongs,
+        if (updatedSongs != null) 'updatedSongs': updatedSongs,
+        'fileSize': fileSize,
+        'mtimeMs': mtimeMs,
+        'role': role.name,
+        if (customOrder != null) 'customOrder': customOrder,
+      };
+
+  factory ChupackPackMeta.fromJson(
+    Map<String, dynamic> json, {
+    String? archivePath,
+  }) {
+    final resolvedPath = archivePath ?? (json['archivePath'] ?? '').toString();
+    final fileName = (json['fileName'] ?? p.basename(resolvedPath)).toString();
+    final packKind = (json['packKind'] ?? 'unknown').toString();
+    final effVer =
+        ChupackVersion.tryParse(json['effectiveVersion']) ?? ChupackVersion.zero;
+    final prevVer = ChupackVersion.tryParse(json['previousVersion']);
+    final requiresBase = json['requiresBase'] == true;
+    final role = ChupackRole.tryParse(json['role']?.toString()) ??
+        inferChupackRole(
+          packKind: packKind,
+          fileName: fileName,
+          requiresBase: requiresBase,
+        );
+    return ChupackPackMeta(
+      archivePath: resolvedPath,
+      fileName: fileName,
+      packKind: packKind,
+      effectiveVersion: effVer,
+      previousVersion: prevVer,
+      requiresBase: requiresBase,
+      generatedAtMs: (json['generatedAtMs'] as num?)?.toInt() ?? 0,
+      musicCount: (json['musicCount'] as num?)?.toInt() ?? 0,
+      addedSongs: (json['addedSongs'] as num?)?.toInt(),
+      updatedSongs: (json['updatedSongs'] as num?)?.toInt(),
+      fileSize: (json['fileSize'] as num?)?.toInt() ?? 0,
+      mtimeMs: (json['mtimeMs'] as num?)?.toInt() ?? 0,
+      role: role,
+      customOrder: (json['customOrder'] as num?)?.toInt(),
+    );
+  }
+}
+
+/// Infers semantic [ChupackRole] from `pack_kind`, `requires_base`, and filename.
+ChupackRole inferChupackRole({
+  required String packKind,
+  required String fileName,
+  bool requiresBase = false,
+}) {
+  final kind = packKind.trim().toLowerCase();
+  final lowerName = fileName.trim().toLowerCase();
+
+  if (kind == 'custom' || kind == 'override' || kind == 'user_custom') {
+    return ChupackRole.custom;
+  }
+  if (kind == 'delta' || kind == 'mobile_delta' || kind == 'incremental') {
+    return ChupackRole.delta;
+  }
+  if (kind == 'starter' || kind == 'mobile_starter') {
+    return ChupackRole.starter;
+  }
+  if (requiresBase) {
+    return ChupackRole.delta;
+  }
+  if (lowerName.contains('starter')) {
+    return ChupackRole.starter;
+  }
+  if (kind == 'full' || kind == 'mobile_authentic' || kind == 'base') {
+    return ChupackRole.base;
+  }
+  if (lowerName.contains('custom') || lowerName.contains('override')) {
+    return ChupackRole.custom;
+  }
+  if (lowerName.contains('delta')) {
+    return ChupackRole.delta;
+  }
+  return ChupackRole.base;
+}
+
+const String _packMetaCacheFileName = '.pack_meta_cache.json';
+const int _packMetaCacheSchemaVersion = 1;
+const int _maxPackMetaCacheEntries = 256;
+
+final Map<String, ChupackPackMeta> _memPackMetaCache =
+    <String, ChupackPackMeta>{};
+
+/// Clears the in-process memory cache used by [readPackMeta] (mainly for tests).
+void clearPackMetaMemoryCache() {
+  _memPackMetaCache.clear();
+}
+
+String _packMetaCacheKey(String fileName, int fileSize, int mtimeMs) =>
+    '${fileName.toLowerCase()}|$fileSize|$mtimeMs';
+
+Map<String, dynamic> _readDiskPackMetaCacheEntries(File cacheFile) {
+  if (!cacheFile.existsSync()) return <String, dynamic>{};
+  try {
+    final decoded = jsonDecode(cacheFile.readAsStringSync());
+    if (decoded is Map) {
+      final entries = decoded['entries'];
+      if (entries is Map) {
+        return entries.cast<String, dynamic>();
+      }
+    }
+  } catch (_) {}
+  return <String, dynamic>{};
+}
+
+Future<void> _writeDiskPackMetaCacheEntry(
+  File cacheFile,
+  String cacheKey,
+  ChupackPackMeta meta,
+) async {
+  try {
+    assertSafeWritablePath(cacheFile.path);
+    if (!cacheFile.parent.existsSync()) {
+      await cacheFile.parent.create(recursive: true);
+    }
+    final entries = _readDiskPackMetaCacheEntries(cacheFile);
+    entries[cacheKey] = meta.toJson();
+    if (entries.length > _maxPackMetaCacheEntries) {
+      final keysToRemove =
+          entries.keys.take(entries.length - _maxPackMetaCacheEntries).toList();
+      for (final k in keysToRemove) {
+        entries.remove(k);
+      }
+    }
+    final payload = <String, dynamic>{
+      'schemaVersion': _packMetaCacheSchemaVersion,
+      'entries': entries,
+    };
+    await cacheFile.writeAsString(jsonEncode(payload), flush: true);
+  } catch (_) {
+    // Non-fatal: cache write failure must never break probing/mounting.
+  }
+}
+
+/// Fast metadata probe for a `.chupack` archive.
+///
+/// 1. Checks in-memory cache and `<cacheDir>/.pack_meta_cache.json` keyed by
+///    `(fileName, size, mtimeMs)` (surviving iOS container UUID path rotation!).
+/// 2. On cache miss, opens the ZIP Central Directory and reads `<1 KB`
+///    `pack_header.json` first.
+/// 3. Falls back to `data.conf` + lightweight header extraction from
+///    `pack_manifest.json` (stopping before the large `"files"` map so an
+///    11.5 MB manifest never triggers full decompression or 45k-entry parsing).
+Future<ChupackPackMeta> readPackMeta(
+  File file, {
+  Directory? cacheDir,
+}) async {
+  final archivePath = file.path;
+  final fileName = p.basename(archivePath);
+  int fileSize = 0;
+  int mtimeMs = 0;
+  try {
+    final stat = await file.stat();
+    fileSize = stat.size;
+    mtimeMs = stat.modified.millisecondsSinceEpoch;
+  } catch (_) {}
+
+  final cacheKey = _packMetaCacheKey(fileName, fileSize, mtimeMs);
+
+  // 1a. In-memory cache hit.
+  final memHit = _memPackMetaCache[cacheKey];
+  if (memHit != null) {
+    return memHit.archivePath == archivePath
+        ? memHit
+        : memHit.copyWith(archivePath: archivePath);
+  }
+
+  // 1b. Disk cache hit (`packs/.pack_meta_cache.json`).
+  final File? diskCacheFile = cacheDir != null
+      ? File(p.join(cacheDir.path, _packMetaCacheFileName))
+      : null;
+  if (diskCacheFile != null && diskCacheFile.existsSync()) {
+    final entries = _readDiskPackMetaCacheEntries(diskCacheFile);
+    final rawEntry = entries[cacheKey];
+    if (rawEntry is Map) {
+      try {
+        final cached = ChupackPackMeta.fromJson(
+          rawEntry.cast<String, dynamic>(),
+          archivePath: archivePath,
+        );
+        _memPackMetaCache[cacheKey] = cached;
+        return cached;
+      } catch (_) {}
+    }
+  }
+
+  // 2. Cold probe via ChupackZipReader (Central Directory + lightweight header).
+  String packKind = 'unknown';
+  ChupackVersion? effectiveVersion;
+  ChupackVersion? previousVersion;
+  bool? explicitRequiresBase;
+  int generatedAtMs = 0;
+  int musicCount = 0;
+  int? addedSongs;
+  int? updatedSongs;
+
+  ChupackZipReader? reader;
+  try {
+    reader = await ChupackZipReader.open(archivePath);
+    await reader.withOpenSession(() async {
+      Map<String, dynamic>? headerJson;
+
+      // Fast path A: `<1-2 KB` `pack_header.json`.
+      final headerEntry = reader!.lookupEntry('pack_header.json');
+      if (headerEntry != null && headerEntry.uncompressedSize <= 256 * 1024) {
+        try {
+          final text = await reader.readEntryText('pack_header.json');
+          if (text != null && text.trim().isNotEmpty) {
+            final decoded = jsonDecode(text);
+            if (decoded is Map) {
+              headerJson = decoded.cast<String, dynamic>();
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Fallback path B: `data.conf` + lightweight header slice of `pack_manifest.json`.
+      if (headerJson == null) {
+        final manifestEntry = reader.lookupEntry('pack_manifest.json');
+        if (manifestEntry != null) {
+          try {
+            if (manifestEntry.uncompressedSize <= 256 * 1024) {
+              final text = await reader.readEntryText('pack_manifest.json');
+              if (text != null && text.trim().isNotEmpty) {
+                final decoded = jsonDecode(text);
+                if (decoded is Map) {
+                  headerJson = decoded.cast<String, dynamic>();
+                }
+              }
+            } else {
+              // Huge manifest (e.g. 11.5 MB FullLibrary): inflate only prefix
+              // up to top-level `"files"` key and decode header object only.
+              final prefixBytes = await reader.readEntryPrefixBytes(
+                manifestEntry,
+                maxUncompressedBytes: 196 * 1024,
+                stopBeforeKey: '"files"',
+              );
+              if (prefixBytes != null && prefixBytes.isNotEmpty) {
+                final prefixText = utf8.decode(prefixBytes, allowMalformed: true);
+                headerJson = _decodeManifestHeaderPrefix(prefixText);
+              }
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (headerJson != null) {
+        final header = headerJson;
+        final rawKind =
+            (header['pack_kind'] ?? header['packKind'])?.toString().trim();
+        if (rawKind != null && rawKind.isNotEmpty) {
+          packKind = rawKind;
+        }
+        effectiveVersion = ChupackVersion.tryParse(
+          header['effective_version'] ?? header['effectiveVersion'],
+        );
+        previousVersion = ChupackVersion.tryParse(
+          header['previous_version'] ?? header['previousVersion'],
+        );
+        final rawReqBase = header['requires_base'] ?? header['requiresBase'];
+        if (rawReqBase is bool) {
+          explicitRequiresBase = rawReqBase;
+        }
+        generatedAtMs = ((header['generated_at_ms'] ??
+                    header['generatedAtMs'] ??
+                    0) as num)
+            .toInt();
+        musicCount = ((header['music_count'] ??
+                    header['musicCount'] ??
+                    0) as num)
+            .toInt();
+        final counts = header['asset_counts'] ?? header['assetCounts'];
+        if (counts is Map) {
+          final added = counts['added_songs'] ?? counts['addedSongs'];
+          final updated = counts['updated_songs'] ?? counts['updatedSongs'];
+          if (added is num) addedSongs = added.toInt();
+          if (updated is num) updatedSongs = updated.toInt();
+          if (musicCount <= 0 && counts['songs'] is num) {
+            musicCount = (counts['songs'] as num).toInt();
+          }
+        }
+      }
+
+      // Always fall back to `data.conf` when effectiveVersion is missing or zero.
+      if (effectiveVersion == null || !effectiveVersion!.isNonZero) {
+        final confText = await reader.readEntryText('data.conf');
+        if (confText != null) {
+          effectiveVersion = ChupackVersion.parseDataConf(confText);
+        }
+      }
+
+      // Fall back to Central Directory Music.xml count (0 extra disk I/O).
+      if (musicCount <= 0) {
+        musicCount = reader
+            .listEntriesWithPrefix('music', suffix: '/music.xml')
+            .length;
+      }
+    });
+  } catch (_) {
+    // Gracefully infer from filename if file is unreadable or a test stub.
+  } finally {
+    await reader?.close();
+  }
+
+  final role = inferChupackRole(
+    packKind: packKind,
+    fileName: fileName,
+    requiresBase: explicitRequiresBase ?? false,
+  );
+  final requiresBase = explicitRequiresBase ?? (role == ChupackRole.delta);
+
+  final meta = ChupackPackMeta(
+    archivePath: archivePath,
+    fileName: fileName,
+    packKind: packKind,
+    effectiveVersion: effectiveVersion ?? ChupackVersion.zero,
+    previousVersion: previousVersion,
+    requiresBase: requiresBase,
+    generatedAtMs: generatedAtMs,
+    musicCount: musicCount,
+    addedSongs: addedSongs,
+    updatedSongs: updatedSongs,
+    fileSize: fileSize,
+    mtimeMs: mtimeMs,
+    role: role,
+  );
+
+  _memPackMetaCache[cacheKey] = meta;
+  if (diskCacheFile != null && fileSize > 0) {
+    await _writeDiskPackMetaCacheEntry(diskCacheFile, cacheKey, meta);
+  }
+  return meta;
+}
+
+/// Extracts top-level JSON header fields from a truncated `pack_manifest.json`
+/// prefix by slicing immediately before the depth-1 `"files"` key and closing
+/// the JSON object cleanly without parsing tens of thousands of file entries.
+Map<String, dynamic>? _decodeManifestHeaderPrefix(String prefixText) {
+  final trimmed = prefixText.trimLeft();
+  if (!trimmed.startsWith('{')) return null;
+
+  int depth = 0;
+  bool inString = false;
+  bool escaped = false;
+  int? filesKeyIndex;
+
+  for (int i = 0; i < trimmed.length; i++) {
+    final code = trimmed.codeUnitAt(i);
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (code == 0x5C) {
+        // '\'
+        escaped = true;
+      } else if (code == 0x22) {
+        // '"'
+        inString = false;
+      }
+      continue;
+    }
+
+    if (code == 0x22) {
+      // Check if we are at root object depth (1) and starting `"files"` key.
+      if (depth == 1 &&
+          i + 7 <= trimmed.length &&
+          trimmed.startsWith('"files"', i)) {
+        // Verify next non-whitespace char is ':'.
+        int j = i + 7;
+        while (j < trimmed.length &&
+            (trimmed.codeUnitAt(j) == 0x20 ||
+                trimmed.codeUnitAt(j) == 0x09 ||
+                trimmed.codeUnitAt(j) == 0x0A ||
+                trimmed.codeUnitAt(j) == 0x0D)) {
+          j++;
+        }
+        if (j < trimmed.length && trimmed.codeUnitAt(j) == 0x3A) {
+          filesKeyIndex = i;
+          break;
+        }
+      }
+      inString = true;
+    } else if (code == 0x7B) {
+      // '{'
+      depth++;
+    } else if (code == 0x7D) {
+      // '}'
+      depth--;
+      if (depth == 0) {
+        // Entire JSON object already fit in prefix!
+        try {
+          final decoded = jsonDecode(trimmed.substring(0, i + 1));
+          if (decoded is Map) return decoded.cast<String, dynamic>();
+        } catch (_) {}
+        return null;
+      }
+    }
+  }
+
+  if (filesKeyIndex != null) {
+    var head = trimmed.substring(0, filesKeyIndex).trimRight();
+    if (head.endsWith(',')) {
+      head = head.substring(0, head.length - 1).trimRight();
+    }
+    try {
+      final decoded = jsonDecode('$head}');
+      if (decoded is Map) return decoded.cast<String, dynamic>();
+    } catch (_) {}
+  }
+
+  // Secondary regex fallback if `"files"` was not reached inside the prefix.
+  final fallback = <String, dynamic>{};
+  final kindMatch =
+      RegExp(r'"pack_kind"\s*:\s*"([^"]+)"').firstMatch(trimmed);
+  if (kindMatch != null) fallback['pack_kind'] = kindMatch.group(1);
+  final reqBaseMatch =
+      RegExp(r'"requires_base"\s*:\s*(true|false)').firstMatch(trimmed);
+  if (reqBaseMatch != null) {
+    fallback['requires_base'] = reqBaseMatch.group(1) == 'true';
+  }
+  final genMatch =
+      RegExp(r'"generated_at_ms"\s*:\s*(\d+)').firstMatch(trimmed);
+  if (genMatch != null) {
+    fallback['generated_at_ms'] = int.tryParse(genMatch.group(1)!) ?? 0;
+  }
+  final musicMatch =
+      RegExp(r'"music_count"\s*:\s*(\d+)').firstMatch(trimmed);
+  if (musicMatch != null) {
+    fallback['music_count'] = int.tryParse(musicMatch.group(1)!) ?? 0;
+  }
+  final effMatch = RegExp(
+    r'"effective_version"\s*:\s*\{([^}]*)\}',
+    dotAll: true,
+  ).firstMatch(trimmed);
+  if (effMatch != null) {
+    try {
+      fallback['effective_version'] = jsonDecode('{${effMatch.group(1)}}');
+    } catch (_) {}
+  }
+  final prevMatch = RegExp(
+    r'"previous_version"\s*:\s*\{([^}]*)\}',
+    dotAll: true,
+  ).firstMatch(trimmed);
+  if (prevMatch != null) {
+    try {
+      fallback['previous_version'] = jsonDecode('{${prevMatch.group(1)}}');
+    } catch (_) {}
+  }
+  return fallback.isEmpty ? null : fallback;
+}
+
+/// Case-insensitive natural filename comparator (numeric runs compared as integers,
+/// so `A70` < `A112` and `delta-2` < `delta-10`).
+int compareNaturalFileName(String a, String b) {
+  final la = a.toLowerCase();
+  final lb = b.toLowerCase();
+  int ia = 0;
+  int ib = 0;
+
+  bool isDigit(int code) => code >= 0x30 && code <= 0x39;
+
+  while (ia < la.length && ib < lb.length) {
+    final ca = la.codeUnitAt(ia);
+    final cb = lb.codeUnitAt(ib);
+    if (isDigit(ca) && isDigit(cb)) {
+      int ja = ia;
+      while (ja < la.length && isDigit(la.codeUnitAt(ja))) {
+        ja++;
+      }
+      int jb = ib;
+      while (jb < lb.length && isDigit(lb.codeUnitAt(jb))) {
+        jb++;
+      }
+      final numA = BigInt.parse(la.substring(ia, ja));
+      final numB = BigInt.parse(lb.substring(ib, jb));
+      final numCmp = numA.compareTo(numB);
+      if (numCmp != 0) return numCmp;
+      // Tie-break different zero-padding deterministically (`01` vs `1`).
+      final lenCmp = (ja - ia).compareTo(jb - ib);
+      if (lenCmp != 0) return lenCmp;
+      ia = ja;
+      ib = jb;
+    } else {
+      if (ca != cb) return ca.compareTo(cb);
+      ia++;
+      ib++;
+    }
+  }
+  return la.length.compareTo(lb.length);
+}
+
+/// Global deterministic multi-pack comparator (ascending = lowest priority ->
+/// highest priority; later layers override earlier ones):
+/// - Tier 0: `starter`
+/// - Tier 1: `base` (`full` / `mobile_authentic`) — `effectiveVersion` asc,
+///   `musicCount` asc, `fileSize` asc, `generatedAtMs` asc, natural `fileName` asc
+/// - Tier 2: `delta` (`delta` / `mobile_delta`) — `effectiveVersion` asc,
+///   `previousVersion` asc, `generatedAtMs` asc, natural `fileName` asc
+/// - Tier 3: `custom` — preserves manual `customOrder` when provided, else
+///   natural `fileName` asc
+int compareChupackMeta(ChupackPackMeta a, ChupackPackMeta b) {
+  final tierCmp = a.tier.compareTo(b.tier);
+  if (tierCmp != 0) return tierCmp;
+
+  switch (a.role) {
+    case ChupackRole.starter:
+      final verCmp = a.effectiveVersion.compareTo(b.effectiveVersion);
+      if (verCmp != 0) return verCmp;
+      final cntCmp = a.musicCount.compareTo(b.musicCount);
+      if (cntCmp != 0) return cntCmp;
+      final sizeCmp = a.fileSize.compareTo(b.fileSize);
+      if (sizeCmp != 0) return sizeCmp;
+      return compareNaturalFileName(a.fileName, b.fileName);
+
+    case ChupackRole.base:
+      final verCmp = a.effectiveVersion.compareTo(b.effectiveVersion);
+      if (verCmp != 0) return verCmp;
+      final cntCmp = a.musicCount.compareTo(b.musicCount);
+      if (cntCmp != 0) return cntCmp;
+      final sizeCmp = a.fileSize.compareTo(b.fileSize);
+      if (sizeCmp != 0) return sizeCmp;
+      final genCmp = a.generatedAtMs.compareTo(b.generatedAtMs);
+      if (genCmp != 0) return genCmp;
+      return compareNaturalFileName(a.fileName, b.fileName);
+
+    case ChupackRole.delta:
+      final verCmp = a.effectiveVersion.compareTo(b.effectiveVersion);
+      if (verCmp != 0) return verCmp;
+      final prevA = a.previousVersion ?? ChupackVersion.zero;
+      final prevB = b.previousVersion ?? ChupackVersion.zero;
+      final prevCmp = prevA.compareTo(prevB);
+      if (prevCmp != 0) return prevCmp;
+      final genCmp = a.generatedAtMs.compareTo(b.generatedAtMs);
+      if (genCmp != 0) return genCmp;
+      return compareNaturalFileName(a.fileName, b.fileName);
+
+    case ChupackRole.custom:
+      if (a.customOrder != null && b.customOrder != null) {
+        final ordCmp = a.customOrder!.compareTo(b.customOrder!);
+        if (ordCmp != 0) return ordCmp;
+      }
+      return compareNaturalFileName(a.fileName, b.fileName);
+  }
+}
+
+/// Probes and sorts [files] into ascending deterministic overlay priority
+/// (`Starter < Base < Delta1 < Delta2 < Custom`), returning their [ChupackPackMeta].
+Future<List<ChupackPackMeta>> probeAndSortChupacks(
+  List<File> files, {
+  Directory? cacheDir,
+}) async {
+  if (files.isEmpty) return const <ChupackPackMeta>[];
+  final probed = <ChupackPackMeta>[];
+  for (int i = 0; i < files.length; i++) {
+    final meta = await readPackMeta(files[i], cacheDir: cacheDir);
+    probed.add(
+      meta.role == ChupackRole.custom ? meta.copyWith(customOrder: i) : meta,
+    );
+  }
+  probed.sort(compareChupackMeta);
+  return probed;
+}
+
+/// Probes and returns [files] sorted in ascending deterministic overlay priority
+/// (`Starter < Base < Delta1 < Delta2 < Custom`).
+Future<List<File>> sortChupackFiles(
+  List<File> files, {
+  Directory? cacheDir,
+}) async {
+  if (files.length <= 1) return List<File>.from(files);
+  final sortedMeta = await probeAndSortChupacks(files, cacheDir: cacheDir);
+  return sortedMeta.map((m) => File(m.archivePath)).toList();
+}
+
+/// Deduplicates (by normalized lowercased path) and sorts `.chupack` file paths
+/// in ascending deterministic overlay priority (`Base < Delta1 < Delta2`).
+Future<List<String>> sortChupackPaths(
+  List<String> paths, {
+  Directory? cacheDir,
+}) async {
+  final uniqueFiles = <File>[];
+  final seen = <String>{};
+  for (final raw in paths) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) continue;
+    final norm = p.normalize(trimmed).toLowerCase();
+    if (seen.add(norm)) {
+      uniqueFiles.add(File(trimmed));
+    }
+  }
+  if (uniqueFiles.length <= 1) {
+    return uniqueFiles.map((f) => f.path).toList();
+  }
+  final sortedMeta = await probeAndSortChupacks(uniqueFiles, cacheDir: cacheDir);
+  return sortedMeta.map((m) => m.archivePath).toList();
+}
+
+/// Reads lowercased `.chupack` basenames marked uninstalled (without deleting
+/// the archive file) in `<packDir>/.light_mount_state.json` so directory scans
+/// do not silently re-mount an explicitly uninstalled delta pack.
+Set<String> readDisabledPackFileNames(String? packDir) {
+  if (packDir == null || packDir.trim().isEmpty) return const <String>{};
+  final stateFile = File(p.join(packDir.trim(), '.light_mount_state.json'));
+  if (!stateFile.existsSync()) return const <String>{};
+  try {
+    final decoded = jsonDecode(stateFile.readAsStringSync());
+    if (decoded is Map && decoded['disabledPacks'] is List) {
+      return (decoded['disabledPacks'] as List)
+          .map((e) => e.toString().trim().toLowerCase())
+          .where((e) => e.isNotEmpty)
+          .toSet();
+    }
+  } catch (_) {}
+  return const <String>{};
+}
+
 /// Metadata for a single file inside a `.chupack` (ZIP / ZIP64) archive.
 class ChupackZipEntry {
   const ChupackZipEntry({
@@ -386,6 +1306,7 @@ class ChupackZipReader {
   static bool _isLayerRootMarker(String rel) {
     final lower = rel.toLowerCase();
     return lower == 'data.conf' ||
+        lower == 'pack_header.json' ||
         lower == 'pack_manifest.json' ||
         lower == 'ui_atlas_manifest.json' ||
         lower.startsWith('music/') ||
@@ -588,12 +1509,167 @@ class ChupackZipReader {
     return utf8.decode(bytes, allowMalformed: true);
   }
 
+  /// Streams only the leading uncompressed bytes (up to [maxUncompressedBytes],
+  /// optionally stopping early once UTF-8 [stopBeforeKey] is seen) of [entry]
+  /// so giant `pack_manifest.json` files (11.5 MB+) never require full decode.
+  Future<Uint8List?> readEntryPrefixBytes(
+    ChupackZipEntry entry, {
+    int maxUncompressedBytes = 196 * 1024,
+    String? stopBeforeKey,
+  }) async {
+    if (_closed) return null;
+    if (entry.uncompressedSize <= maxUncompressedBytes) {
+      return readZipEntryBytes(entry);
+    }
+
+    if (entry.compressionMethod == _methodStore) {
+      final toRead = entry.compressedSize < maxUncompressedBytes
+          ? entry.compressedSize
+          : maxUncompressedBytes;
+      return _synchronizedIo<Uint8List?>(() async {
+        if (_closed) return null;
+        RandomAccessFile? localRaf;
+        final RandomAccessFile raf;
+        if (_sessionDepth > 0) {
+          _sessionRaf ??= await File(archivePath).open(mode: FileMode.read);
+          raf = _sessionRaf!;
+        } else {
+          localRaf = await File(archivePath).open(mode: FileMode.read);
+          raf = localRaf;
+        }
+        try {
+          await raf.setPosition(entry.localHeaderOffset);
+          final lfh = await _readFully(raf, 30);
+          final lfhData = ByteData.sublistView(lfh);
+          if (lfhData.getUint32(0, Endian.little) != _sigLocalHeader) {
+            throw FormatException(
+              'Invalid ZIP local file header for ${entry.rawName} at offset ${entry.localHeaderOffset}',
+            );
+          }
+          final nameLen = lfhData.getUint16(26, Endian.little);
+          final extraLen = lfhData.getUint16(28, Endian.little);
+          final dataOffset = entry.localHeaderOffset + 30 + nameLen + extraLen;
+          await raf.setPosition(dataOffset);
+          return _readFully(raf, toRead);
+        } finally {
+          if (localRaf != null) {
+            try {
+              await localRaf.close();
+            } catch (_) {}
+          }
+        }
+      });
+    }
+
+    if (entry.compressionMethod != _methodDeflate) {
+      return readZipEntryBytes(entry);
+    }
+
+    return _synchronizedIo<Uint8List?>(() async {
+      if (_closed) return null;
+      RandomAccessFile? localRaf;
+      final RandomAccessFile raf;
+      if (_sessionDepth > 0) {
+        _sessionRaf ??= await File(archivePath).open(mode: FileMode.read);
+        raf = _sessionRaf!;
+      } else {
+        localRaf = await File(archivePath).open(mode: FileMode.read);
+        raf = localRaf;
+      }
+      try {
+        await raf.setPosition(entry.localHeaderOffset);
+        final lfh = await _readFully(raf, 30);
+        final lfhData = ByteData.sublistView(lfh);
+        if (lfhData.getUint32(0, Endian.little) != _sigLocalHeader) {
+          throw FormatException(
+            'Invalid ZIP local file header for ${entry.rawName} at offset ${entry.localHeaderOffset}',
+          );
+        }
+        final nameLen = lfhData.getUint16(26, Endian.little);
+        final extraLen = lfhData.getUint16(28, Endian.little);
+        final dataOffset = entry.localHeaderOffset + 30 + nameLen + extraLen;
+        await raf.setPosition(dataOffset);
+
+        final builder = BytesBuilder(copy: false);
+        final chunkSink = _BoundedBytesSink(
+          builder: builder,
+          maxBytes: maxUncompressedBytes,
+        );
+        final inflateSink =
+            ZLibDecoder(raw: true).startChunkedConversion(chunkSink);
+
+        int remaining = entry.compressedSize;
+        const int chunkSize = 32 * 1024;
+        final keyBytes =
+            stopBeforeKey != null ? utf8.encode(stopBeforeKey) : null;
+        bool reachedLimit = false;
+
+        try {
+          while (remaining > 0 && !reachedLimit) {
+            final n = remaining < chunkSize ? remaining : chunkSize;
+            final compressedChunk = await _readFully(raf, n);
+            remaining -= n;
+            inflateSink.add(compressedChunk);
+            if (builder.length >= maxUncompressedBytes) {
+              reachedLimit = true;
+              break;
+            }
+            if (keyBytes != null && builder.length >= keyBytes.length) {
+              final current = builder.toBytes();
+              if (_containsSubsequence(current, keyBytes)) {
+                return current;
+              }
+            }
+          }
+          if (!reachedLimit) {
+            try {
+              inflateSink.close();
+            } catch (_) {}
+          }
+        } catch (_) {
+          // Return whatever decoded prefix was already produced before any
+          // early termination error.
+        }
+        return builder.takeBytes();
+      } finally {
+        if (localRaf != null) {
+          try {
+            await localRaf.close();
+          } catch (_) {}
+        }
+      }
+    });
+  }
+
+  static bool _containsSubsequence(Uint8List haystack, List<int> needle) {
+    if (needle.isEmpty || haystack.length < needle.length) return false;
+    final limit = haystack.length - needle.length;
+    final first = needle[0];
+    for (int i = 0; i <= limit; i++) {
+      if (haystack[i] != first) continue;
+      bool match = true;
+      for (int j = 1; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          match = false;
+          break;
+        }
+      }
+      if (match) return true;
+    }
+    return false;
+  }
+
   /// Streams ONLY the light core assets (~45–55 MB, ~700 files) from this
   /// `.chupack` into [dstPackDir], sorting by archive offset for sequential I/O
   /// and skipping files already extracted with matching byte length.
+  ///
+  /// When [excludeDataConf] is `true`, `data.conf` is skipped so callers
+  /// mounting a multi-pack stack can synthesize `packs/data.conf` once from
+  /// the highest effective version across all mounted packs.
   Future<LightAssetExtractReport> extractLightAssetsTo(
     String dstPackDir, {
     bool overwriteExisting = false,
+    bool excludeDataConf = false,
     void Function(int done, int total, String currentPath)? onProgress,
   }) async {
     final sw = Stopwatch()..start();
@@ -604,7 +1680,11 @@ class ChupackZipReader {
     }
 
     final targets = _entries
-        .where((e) => isLightAssetRelPath(e.relPath))
+        .where(
+          (e) =>
+              isLightAssetRelPath(e.relPath) &&
+              (!excludeDataConf || e.relPath.toLowerCase() != 'data.conf'),
+        )
         .toList()
       ..sort((a, b) => a.localHeaderOffset.compareTo(b.localHeaderOffset));
 
@@ -708,4 +1788,28 @@ class ChupackZipReader {
       'Unsupported ZIP compression method $method for $rawName',
     );
   }
+}
+
+class _BoundedBytesSink implements Sink<List<int>> {
+  _BoundedBytesSink({
+    required this.builder,
+    required this.maxBytes,
+  });
+
+  final BytesBuilder builder;
+  final int maxBytes;
+
+  @override
+  void add(List<int> data) {
+    final remaining = maxBytes - builder.length;
+    if (remaining <= 0 || data.isEmpty) return;
+    if (data.length <= remaining) {
+      builder.add(data);
+    } else {
+      builder.add(data.sublist(0, remaining));
+    }
+  }
+
+  @override
+  void close() {}
 }

@@ -1002,6 +1002,7 @@ class ArcadeTextureAtlas extends ChangeNotifier {
       <String, Future<List<EmbeddedDdsEntry>>>{};
   final Map<String, Map<String, SrdTextureCrops>> _srdCache =
       <String, Map<String, SrdTextureCrops>>{};
+  final Set<String> _yellowDummyKeys = <String>{};
 
   bool _isPreloading = false;
   bool _hasPreloadedCore = false;
@@ -1071,12 +1072,85 @@ class ArcadeTextureAtlas extends ChangeNotifier {
   /// an embedded key (`data/acroarts/chu_count_combo.afb#0` or
   /// `data/acroarts/chu_count_combo.afb#chu_count_number_combo_v110.dds`), or a
   /// manifest/basename key.
-  ui.Image? getCached(String key) {
+  ui.Image? getCached(String key, {int? maxDimension}) {
     final norm = normalizeKey(key);
-    final exact = _cache[norm] ?? _cache[norm.toLowerCase()];
-    if (exact != null) return exact;
-    final base = norm.split('/').last.toLowerCase();
-    return _cache[base];
+    final lower = norm.toLowerCase();
+    if (maxDimension != null) {
+      final sized = _cache['$lower@max$maxDimension'];
+      if (sized != null) return sized;
+    }
+    final exact = _cache[norm] ?? _cache[lower];
+    if (exact != null &&
+        (maxDimension == null ||
+            (exact.width <= maxDimension && exact.height <= maxDimension))) {
+      return exact;
+    }
+    final base = lower.split('/').last;
+    final byBase = _cache[base];
+    if (byBase != null &&
+        (maxDimension == null ||
+            (byBase.width <= maxDimension && byBase.height <= maxDimension))) {
+      return byBase;
+    }
+    return null;
+  }
+
+  /// Returns `true` when [key] already has a cache record (either a decoded
+  /// [ui.Image] or a cached negative lookup confirming the asset is absent).
+  bool hasCachedTextureEntry(String key, {int? maxDimension}) {
+    final lower = normalizeKey(key).toLowerCase();
+    if (lower.isEmpty) return false;
+    if (maxDimension != null && _cache.containsKey('$lower@max$maxDimension')) {
+      return true;
+    }
+    if (_cache.containsKey(lower)) {
+      final img = _cache[lower];
+      if (img == null ||
+          maxDimension == null ||
+          (img.width <= maxDimension && img.height <= maxDimension)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Returns `true` when [key] was previously identified on CPU pixels as
+  /// Sega's bright-yellow `DUMMY / 960x450` stage placeholder (O(1), zero GPU
+  /// `toByteData()` readback).
+  bool isCachedYellowDummyStage(String key) {
+    final lower = normalizeKey(key).toLowerCase();
+    if (lower.isEmpty) return false;
+    if (_yellowDummyKeys.contains(lower)) return true;
+    final base = lower.split('/').last;
+    return _yellowDummyKeys.contains(base);
+  }
+
+  /// Synchronously fetches an already-decoded embedded `.svo`/`.afb` texture
+  /// bundle. Returns `null` if the bundle has not been decoded yet, or an empty
+  /// list if it was already checked and found absent/empty.
+  List<EmbeddedDdsEntry>? getCachedEmbeddedTextures(
+    String svoOrAfbRelPath, {
+    int? maxDimension,
+  }) {
+    if (_disposed || svoOrAfbRelPath.trim().isEmpty) return null;
+    final lower = normalizeKey(svoOrAfbRelPath).toLowerCase();
+    if (maxDimension != null) {
+      final exact = _embeddedCache['$lower@max$maxDimension'];
+      if (exact != null) return exact;
+      final unsized = _embeddedCache[lower];
+      if (unsized != null) {
+        bool allFit = true;
+        for (final e in unsized) {
+          if (e.width > maxDimension || e.height > maxDimension) {
+            allFit = false;
+            break;
+          }
+        }
+        if (allFit) return unsized;
+      }
+      return null;
+    }
+    return _embeddedCache[lower];
   }
 
   /// Ensures all available extracted UI kit manifests (`arcade_gfx_manifest.json`,
@@ -1147,36 +1221,83 @@ class ArcadeTextureAtlas extends ChangeNotifier {
   /// Resolution order:
   /// 1. In-memory GPU cache.
   /// 2. Pre-extracted PNG from `extractedUiKitDir` / `ui_atlas_manifest.json`.
-  /// 3. Custom [vfsByteReader] (e.g. `.chupack` VFS).
+  /// 3. Custom [vfsByteReader] (e.g. `.chupack` VFS — read on main Isolate,
+  ///    DDS decoded & premultiplied in background Worker Isolate).
   /// 4. Direct live `.dds`/`.png` decode from `mateRoot`.
   /// 5. [ChuniEngineBridge.decodeImage] (native Rust FFI / Dart fallback VFS).
-  Future<ui.Image?> loadTexture(String keyOrRelPath) {
+  ///
+  /// When [rejectYellowDummyStage] is `true`, Sega's 960x450 yellow DUMMY stage
+  /// placeholder is rejected directly on CPU RGBA pixels BEFORE GPU upload,
+  /// completely eliminating Vulkan/Metal `image.toByteData()` readback stalls.
+  Future<ui.Image?> loadTexture(
+    String keyOrRelPath, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) {
     if (_disposed || keyOrRelPath.trim().isEmpty) {
       return Future<ui.Image?>.value(null);
     }
     final norm = normalizeKey(keyOrRelPath);
     final lower = norm.toLowerCase();
-    if (_cache.containsKey(lower)) {
-      return Future<ui.Image?>.value(_cache[lower]);
+    if (rejectYellowDummyStage && isCachedYellowDummyStage(lower)) {
+      return Future<ui.Image?>.value(null);
     }
-    return _inFlight.putIfAbsent(lower, () async {
+
+    final sizedKey = maxDimension == null ? lower : '$lower@max$maxDimension';
+    if (maxDimension != null && _cache.containsKey(sizedKey)) {
+      return Future<ui.Image?>.value(_cache[sizedKey]);
+    }
+    if (_cache.containsKey(lower)) {
+      final cached = _cache[lower];
+      if (cached == null ||
+          maxDimension == null ||
+          (cached.width <= maxDimension && cached.height <= maxDimension)) {
+        return Future<ui.Image?>.value(cached);
+      }
+    }
+
+    final inFlightKey =
+        rejectYellowDummyStage ? '$sizedKey#nodummy' : sizedKey;
+    return _inFlight.putIfAbsent(inFlightKey, () async {
       try {
-        final image = await _resolveAndDecodeTexture(norm);
+        final decoded = await _resolveAndDecodeTexture(
+          norm,
+          maxDimension: maxDimension,
+          rejectYellowDummyStage: rejectYellowDummyStage,
+        );
         if (_disposed) {
-          image?.dispose();
+          decoded.image?.dispose();
           return null;
         }
-        _putCache(norm, image);
-        return image;
+        if (decoded.isYellowDummyStage) {
+          _yellowDummyKeys.add(lower);
+          final base = lower.split('/').last;
+          if (base.isNotEmpty && !base.contains('#')) {
+            _yellowDummyKeys.add(base);
+          }
+          if (rejectYellowDummyStage) {
+            decoded.image?.dispose();
+            return null;
+          }
+        }
+        final storeKey =
+            (maxDimension != null && decoded.wasDownscaled) ? sizedKey : norm;
+        _putCache(storeKey, decoded.image);
+        return decoded.image;
       } catch (_) {
         return null;
       } finally {
-        _inFlight.remove(lower);
+        _inFlight.remove(inFlightKey);
       }
     });
   }
 
   /// Loads and caches all embedded DDS textures inside an `.svo` or `.afb` file.
+  ///
+  /// Container bytes are ALWAYS read on the main Isolate (never sharing
+  /// `ChupackZipReader`'s `RandomAccessFile` across Isolates), then transferred
+  /// via `TransferableTypedData` to the persistent background DDS worker Isolate
+  /// for `scanEmbeddedDds` + `decodeDds` + `premultiplyRgba` (+ optional downscale).
   Future<List<EmbeddedDdsEntry>> loadEmbeddedTextures(
     String svoOrAfbRelPath, {
     int? maxDimension,
@@ -1186,29 +1307,33 @@ class ArcadeTextureAtlas extends ChangeNotifier {
     }
     final norm = normalizeKey(svoOrAfbRelPath);
     final lower = norm.toLowerCase();
-    final cacheKey = maxDimension == null ? lower : '$lower@max$maxDimension';
-    if (_embeddedCache.containsKey(cacheKey)) {
-      return Future<List<EmbeddedDdsEntry>>.value(_embeddedCache[cacheKey]!);
+    final cached = getCachedEmbeddedTextures(norm, maxDimension: maxDimension);
+    if (cached != null) {
+      return Future<List<EmbeddedDdsEntry>>.value(cached);
     }
 
+    final cacheKey = maxDimension == null ? lower : '$lower@max$maxDimension';
     return _embeddedInFlight.putIfAbsent(cacheKey, () async {
       try {
         final bytes = await _readContainerBytes(norm);
         if (bytes == null || bytes.isEmpty) {
-          _embeddedCache[cacheKey] = const <EmbeddedDdsEntry>[];
+          _embeddedCache[lower] = const <EmbeddedDdsEntry>[];
           return const <EmbeddedDdsEntry>[];
         }
-        final entries = await ArcadeDdsExtractor.extractEmbeddedImages(
+        final extracted = await ArcadeDdsExtractor.extractEmbeddedImagesDetailed(
           bytes,
           maxDimension: maxDimension,
         );
+        final entries = extracted.entries;
         if (_disposed) {
           for (final e in entries) {
             e.dispose();
           }
           return const <EmbeddedDdsEntry>[];
         }
-        _embeddedCache[cacheKey] = entries;
+        final storeKey =
+            (maxDimension != null && extracted.anyDownscaled) ? cacheKey : lower;
+        _embeddedCache[storeKey] = entries;
         for (final e in entries) {
           _cache['$lower#${e.index}'] = e.image;
           _cache['$lower#${e.name.toLowerCase()}'] = e.image;
@@ -1235,13 +1360,14 @@ class ArcadeTextureAtlas extends ChangeNotifier {
     String svoOrAfbRelPath, {
     int index = 0,
     String? nameContains,
+    int? maxDimension,
   }) async {
     if (_disposed || svoOrAfbRelPath.trim().isEmpty) return null;
     final norm = normalizeKey(svoOrAfbRelPath);
     final lower = norm.toLowerCase();
 
     // Check already-loaded embedded bundle first.
-    final bundle = _embeddedCache[lower];
+    final bundle = getCachedEmbeddedTextures(norm, maxDimension: maxDimension);
     if (bundle != null && bundle.isNotEmpty) {
       if (nameContains != null && nameContains.isNotEmpty) {
         final needle = nameContains.toLowerCase();
@@ -1256,7 +1382,12 @@ class ArcadeTextureAtlas extends ChangeNotifier {
         ? '$lower#match:${nameContains.toLowerCase()}'
         : '$lower#$index';
     if (_cache.containsKey(specificKey)) {
-      return _cache[specificKey];
+      final cached = _cache[specificKey];
+      if (cached == null ||
+          maxDimension == null ||
+          (cached.width <= maxDimension && cached.height <= maxDimension)) {
+        return cached;
+      }
     }
 
     // Check extracted_ui_kit PNG override if present.
@@ -1264,10 +1395,13 @@ class ArcadeTextureAtlas extends ChangeNotifier {
     final manifestHit = manifest.lookup(specificKey) ??
         (nameContains != null ? manifest.lookup(nameContains) : null);
     if (manifestHit != null) {
-      final pngImg = await _loadExtractedPng(manifestHit.pngRelPath);
-      if (pngImg != null) {
-        _putCache(specificKey, pngImg);
-        return pngImg;
+      final pngRes = await _loadExtractedPng(
+        manifestHit.pngRelPath,
+        maxDimension: maxDimension,
+      );
+      if (pngRes.image != null) {
+        _putCache(specificKey, pngRes.image);
+        return pngRes.image;
       }
     }
 
@@ -1279,6 +1413,7 @@ class ArcadeTextureAtlas extends ChangeNotifier {
           bytes,
           index: index,
           nameContains: nameContains,
+          maxDimension: maxDimension,
         );
         if (_disposed) {
           img?.dispose();
@@ -1375,51 +1510,58 @@ class ArcadeTextureAtlas extends ChangeNotifier {
     try {
       await ensureManifestLoaded();
 
-      final futures = <Future<void>>[];
+      final isMobile = !kIsWeb &&
+          (defaultTargetPlatform == TargetPlatform.android ||
+              defaultTargetPlatform == TargetPlatform.iOS);
+      final int? mobileMaxDim = isMobile ? 2048 : null;
+
+      final tasks = <Future<void> Function()>[];
 
       if (includeUi) {
         for (final path in ArcadeAtlasPresets.coreUiTexturePaths) {
-          futures.add(
-            loadTexture(path).then((img) {
-              if (img != null) loaded++;
-            }),
-          );
+          tasks.add(() async {
+            final img = await loadTexture(path, maxDimension: mobileMaxDim);
+            if (img != null) loaded++;
+          });
         }
       }
 
       if (includeGameplayNotes) {
         for (final path in ArcadeAtlasPresets.coreGameplayDdsPaths) {
-          futures.add(
-            loadTexture(path).then((img) {
-              if (img != null) loaded++;
-            }),
-          );
+          tasks.add(() async {
+            final img = await loadTexture(path, maxDimension: mobileMaxDim);
+            if (img != null) loaded++;
+          });
         }
         for (final svo in ArcadeAtlasPresets.coreGameplaySvoPaths) {
-          futures.add(
-            loadEmbeddedTextures(svo, maxDimension: 2048).then((entries) {
-              loaded += entries.length;
-            }),
-          );
+          tasks.add(() async {
+            final entries =
+                await loadEmbeddedTextures(svo, maxDimension: 2048);
+            loaded += entries.length;
+          });
         }
       }
 
       if (includeEffects) {
         for (final afb in ArcadeAtlasPresets.coreGameplayAfbPaths) {
-          futures.add(
-            loadEmbeddedTextures(afb, maxDimension: 2048).then((entries) {
-              loaded += entries.length;
-            }),
-          );
+          tasks.add(() async {
+            final entries =
+                await loadEmbeddedTextures(afb, maxDimension: 2048);
+            loaded += entries.length;
+          });
         }
       }
 
-      // Run in bounded batches of 6 to avoid starving the UI thread during boot.
-      const batchSize = 6;
-      for (int i = 0; i < futures.length; i += batchSize) {
+      // Run in truly lazy bounded batches (3 on mobile, 6 on desktop) so we
+      // never flood disk I/O or starve the UI thread during boot.
+      final batchSize = isMobile ? 3 : 6;
+      for (int i = 0; i < tasks.length; i += batchSize) {
         if (_disposed) break;
-        final end = i + batchSize > futures.length ? futures.length : i + batchSize;
-        await Future.wait<void>(futures.sublist(i, end));
+        final end = i + batchSize > tasks.length ? tasks.length : i + batchSize;
+        await Future.wait<void>(tasks.sublist(i, end).map((fn) => fn()));
+        if (isMobile && !_disposed) {
+          await Future<void>.delayed(Duration.zero);
+        }
       }
 
       _hasPreloadedCore = true;
@@ -1432,36 +1574,60 @@ class ArcadeTextureAtlas extends ChangeNotifier {
     return loaded;
   }
 
-  Future<ui.Image?> _resolveAndDecodeTexture(String normRelPath) async {
+  Future<DecodedUiImageResult> _resolveAndDecodeTexture(
+    String normRelPath, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
     // 1. Check extracted_ui_kit manifest or direct PNG mirror first.
     final manifest = await ensureManifestLoaded();
     final manifestEntry = manifest.lookup(normRelPath);
     if (manifestEntry != null && manifestEntry.pngRelPath.isNotEmpty) {
-      final pngImg = await _loadExtractedPng(manifestEntry.pngRelPath);
-      if (pngImg != null) return pngImg;
+      final pngRes = await _loadExtractedPng(
+        manifestEntry.pngRelPath,
+        maxDimension: maxDimension,
+        rejectYellowDummyStage: rejectYellowDummyStage,
+      );
+      if (pngRes.image != null || pngRes.isYellowDummyStage) return pngRes;
     }
-    final directPng = await _tryLoadMirroredExtractedPng(normRelPath);
-    if (directPng != null) return directPng;
+    final directPng = await _tryLoadMirroredExtractedPng(
+      normRelPath,
+      maxDimension: maxDimension,
+      rejectYellowDummyStage: rejectYellowDummyStage,
+    );
+    if (directPng.image != null || directPng.isYellowDummyStage) {
+      return directPng;
+    }
 
     // 2. Check custom VFS byte reader (.chupack / mobile VFS).
+    // SAFETY BOUNDARY: Read raw compressed entry bytes on main Isolate via
+    // ChupackZipReader._ioChain; only raw Uint8List crosses to decode Isolate!
     final reader = _vfsByteReader;
     if (reader != null) {
       try {
         final raw = await reader(normRelPath);
         if (raw != null && raw.isNotEmpty) {
-          final img = await ArcadeDdsExtractor.decodeToUiImage(raw);
-          if (img != null) return img;
+          final res = await ArcadeDdsExtractor.decodeToUiImageDetailed(
+            raw,
+            maxDimension: maxDimension,
+            rejectYellowDummyStage: rejectYellowDummyStage,
+          );
+          if (res.image != null || res.isYellowDummyStage) return res;
         }
       } catch (_) {}
     }
 
-    // 3. Check mateRoot filesystem directly.
+    // 3. Check mateRoot filesystem directly (read bytes on main Isolate, decode off-thread).
     final file = await _resolveMateFile(normRelPath);
     if (file != null) {
       try {
         final bytes = await file.readAsBytes();
-        final img = await ArcadeDdsExtractor.decodeToUiImage(bytes);
-        if (img != null) return img;
+        final res = await ArcadeDdsExtractor.decodeToUiImageDetailed(
+          bytes,
+          maxDimension: maxDimension,
+          rejectYellowDummyStage: rejectYellowDummyStage,
+        );
+        if (res.image != null || res.isYellowDummyStage) return res;
       } catch (_) {}
     }
 
@@ -1474,12 +1640,16 @@ class ArcadeTextureAtlas extends ChangeNotifier {
             rgba.width > 0 &&
             rgba.height > 0 &&
             rgba.pixels.length >= rgba.width * rgba.height * 4) {
-          return ArcadeDdsExtractor.rgbaToUiImage(rgba);
+          return ArcadeDdsExtractor.premultiplyRgbaToUiImageDetailed(
+            rgba,
+            maxDimension: maxDimension,
+            rejectYellowDummyStage: rejectYellowDummyStage,
+          );
         }
       } catch (_) {}
     }
 
-    return null;
+    return const DecodedUiImageResult();
   }
 
   Future<Uint8List?> _readContainerBytes(String normRelPath) async {
@@ -1499,23 +1669,36 @@ class ArcadeTextureAtlas extends ChangeNotifier {
     return null;
   }
 
-  Future<ui.Image?> _loadExtractedPng(String pngRelPath) async {
+  Future<DecodedUiImageResult> _loadExtractedPng(
+    String pngRelPath, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
     final dir = _extractedUiKitDir;
-    if (dir == null || dir.isEmpty) return null;
+    if (dir == null || dir.isEmpty) return const DecodedUiImageResult();
     final cleaned = normalizeKey(pngRelPath);
-    final candidate = File(p.isAbsolute(pngRelPath) ? pngRelPath : p.join(dir, cleaned));
-    if (!await candidate.exists()) return null;
+    final candidate =
+        File(p.isAbsolute(pngRelPath) ? pngRelPath : p.join(dir, cleaned));
+    if (!await candidate.exists()) return const DecodedUiImageResult();
     try {
       final bytes = await candidate.readAsBytes();
-      return ArcadeDdsExtractor.decodeToUiImage(bytes);
+      return ArcadeDdsExtractor.decodeToUiImageDetailed(
+        bytes,
+        maxDimension: maxDimension,
+        rejectYellowDummyStage: rejectYellowDummyStage,
+      );
     } catch (_) {
-      return null;
+      return const DecodedUiImageResult();
     }
   }
 
-  Future<ui.Image?> _tryLoadMirroredExtractedPng(String normRelPath) async {
+  Future<DecodedUiImageResult> _tryLoadMirroredExtractedPng(
+    String normRelPath, {
+    int? maxDimension,
+    bool rejectYellowDummyStage = false,
+  }) async {
     final dir = _extractedUiKitDir;
-    if (dir == null || dir.isEmpty) return null;
+    if (dir == null || dir.isEmpty) return const DecodedUiImageResult();
     final stem = normRelPath.replaceFirst(RegExp(r'\.dds$', caseSensitive: false), '');
     final baseStem = p.basenameWithoutExtension(normRelPath);
     for (final candidate in <String>[
@@ -1528,12 +1711,16 @@ class ArcadeTextureAtlas extends ChangeNotifier {
       if (await f.exists()) {
         try {
           final bytes = await f.readAsBytes();
-          final img = await ArcadeDdsExtractor.decodeToUiImage(bytes);
-          if (img != null) return img;
+          final res = await ArcadeDdsExtractor.decodeToUiImageDetailed(
+            bytes,
+            maxDimension: maxDimension,
+            rejectYellowDummyStage: rejectYellowDummyStage,
+          );
+          if (res.image != null || res.isYellowDummyStage) return res;
         } catch (_) {}
       }
     }
-    return null;
+    return const DecodedUiImageResult();
   }
 
   Future<File?> _resolveMateFile(String normRelPath) async {
@@ -1594,11 +1781,18 @@ class ArcadeTextureAtlas extends ChangeNotifier {
         lowerKey.contains('chu_ui_frame_') ||
         lowerKey.contains('chu_ui_fieldwall_') ||
         lowerKey.contains('chu_ef_') ||
-        lowerKey.contains('chu_count_');
+        lowerKey.contains('chu_count_') ||
+        lowerKey.contains('digits/combo/') ||
+        lowerKey.contains('digits/border/');
   }
 
   void _putCache(String normKey, ui.Image? image) {
     final lower = normKey.toLowerCase();
+    if (image == null) {
+      _cache[lower] = null;
+      return;
+    }
+
     final embeddedImages = <ui.Image>{
       for (final list in _embeddedCache.values)
         for (final entry in list) entry.image,
@@ -1619,8 +1813,7 @@ class ArcadeTextureAtlas extends ChangeNotifier {
         if (v != null && !embeddedImages.contains(v)) v,
     };
 
-    if (image != null &&
-        !uniqueStandalone.contains(image) &&
+    if (!uniqueStandalone.contains(image) &&
         uniqueStandalone.length >= maxCachedTextures) {
       ui.Image? evictImage;
       for (final v in _cache.values) {
@@ -1639,7 +1832,7 @@ class ArcadeTextureAtlas extends ChangeNotifier {
 
     _cache[lower] = image;
     final base = lower.split('/').last;
-    if (image != null && !base.contains('#')) {
+    if (!base.contains('#') && !base.contains('@max')) {
       _cache.putIfAbsent(base, () => image);
     }
   }
@@ -1664,6 +1857,7 @@ class ArcadeTextureAtlas extends ChangeNotifier {
     _embeddedCache.clear();
     _embeddedInFlight.clear();
     _srdCache.clear();
+    _yellowDummyKeys.clear();
     _hasPreloadedCore = false;
   }
 

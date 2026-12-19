@@ -1,6 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:path/path.dart' as p;
 
 import '../core_types/core_types.dart';
+import 'chupack_zip_reader.dart';
 import 'pack_upgrade_manager.dart';
 import 'translation_service.dart';
 
@@ -39,6 +44,16 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
     _extraLayerCtrl = TextEditingController();
     _chupackPathCtrl = TextEditingController();
     widget.manager.addListener(_onManagerChanged);
+    final hasUncachedPack = widget.manager.activeMountedChupackPaths.any(
+      (path) => widget.manager.packMetaForPath(path) == null,
+    );
+    if (hasUncachedPack) {
+      unawaited(
+        widget.manager
+            .refreshMountedPackMetadata()
+            .catchError((_) => <String, ChupackPackMeta>{}),
+      );
+    }
   }
 
   @override
@@ -136,11 +151,245 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
   Future<void> _hotReload() async {
     try {
       final info = await widget.manager.mountCurrent();
+      await widget.manager.refreshMountedPackMetadata();
       widget.onVfsReloaded?.call(info);
       _showBanner('VFS hot-reloaded: ${info.versionDisplay} (${info.totalSongs} songs)');
     } catch (e) {
       _showBanner('VFS reload failed: $e', isError: true);
     }
+  }
+
+  Future<void> _confirmUninstallDelta(
+    VfsLayerInfo layer,
+    ChupackPackMeta? meta,
+  ) async {
+    bool deleteFile = false;
+    final fileName = meta?.fileName.isNotEmpty == true
+        ? meta!.fileName
+        : p.basename(layer.path);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AlertDialog(
+              backgroundColor: ChuniColors.bgPanel,
+              title: const Row(
+                children: [
+                  Icon(Icons.layers_clear_rounded, color: ChuniColors.magentaAccent),
+                  SizedBox(width: 8),
+                  Expanded(child: Text('卸载增量更新层')),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '即将卸载增量包：$fileName (v${layer.versionString})',
+                    style: const TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    '卸载后将从多包挂载栈移除该增量层并热重载回退至基础版本，全程不会触碰 user_data/ 成绩存档与玩家配置。',
+                    style: TextStyle(color: Colors.white70, fontSize: 13),
+                  ),
+                  const SizedBox(height: 12),
+                  CheckboxListTile(
+                    key: const Key('pack_uninstall_delete_file_checkbox'),
+                    value: deleteFile,
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    activeColor: ChuniColors.lateColor,
+                    title: const Text(
+                      '同时删除本地增量 .chupack 文件',
+                      style: TextStyle(fontSize: 13),
+                    ),
+                    subtitle: Text(
+                      layer.path,
+                      style: const TextStyle(color: Colors.white54, fontSize: 11),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    onChanged: (v) {
+                      setDialogState(() => deleteFile = v ?? false);
+                    },
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogContext).pop(false),
+                  child: const Text('取消'),
+                ),
+                FilledButton(
+                  key: const Key('pack_uninstall_confirm_btn'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: ChuniColors.magentaAccent,
+                  ),
+                  onPressed: () => Navigator.of(dialogContext).pop(true),
+                  child: const Text('确认卸载'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
+
+    if (confirmed != true || !mounted) return;
+    try {
+      final diff = await widget.manager.uninstallDeltaLayer(
+        layer.path,
+        deleteArchiveFile: deleteFile,
+      );
+      if (widget.manager.versionInfo != null) {
+        widget.onVfsReloaded?.call(widget.manager.versionInfo!);
+      }
+      if (diff.validationPassed) {
+        _showBanner(
+          '已卸载增量层 $fileName -> ${diff.afterVersion} (${_fmtInt(diff.afterSongCount)} 首曲目，user_data/ 完好)',
+        );
+      } else {
+        _showBanner('卸载失败: ${diff.validationMessage}', isError: true);
+      }
+    } catch (e) {
+      _showBanner('卸载增量层失败: $e', isError: true);
+    }
+  }
+
+  static String _fmtInt(int value) {
+    final negative = value < 0;
+    final digits = value.abs().toString();
+    final buf = StringBuffer();
+    for (int i = 0; i < digits.length; i++) {
+      final rem = digits.length - i;
+      if (i > 0 && rem % 3 == 0) {
+        buf.write(',');
+      }
+      buf.write(digits[i]);
+    }
+    return negative ? '-$buf' : buf.toString();
+  }
+
+  static String? _fmtFileSize(int bytes) {
+    if (bytes <= 0) return null;
+    if (bytes >= 1024 * 1024 * 1024) {
+      return '${(bytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
+    }
+    if (bytes >= 1024 * 1024) {
+      return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
+    if (bytes >= 1024) {
+      return '${(bytes / 1024).toStringAsFixed(1)} KB';
+    }
+    return '$bytes B';
+  }
+
+  ChupackRole? _resolveLayerRole(VfsLayerInfo layer, ChupackPackMeta? meta) {
+    if (meta != null) return meta.role;
+    final lowerPath = layer.path.toLowerCase();
+    final lowerKind = layer.kind.toLowerCase();
+    final lowerId = layer.id.toLowerCase();
+    final isChupackLayer =
+        lowerPath.endsWith('.chupack') || lowerKind.contains('chupack');
+    if (!isChupackLayer) {
+      return null;
+    }
+    if (lowerId.contains('starter') ||
+        lowerPath.contains('starter') ||
+        lowerKind.contains('starter')) {
+      return ChupackRole.starter;
+    }
+    if (lowerId.contains('delta') ||
+        lowerPath.contains('delta') ||
+        lowerKind.contains('delta')) {
+      return ChupackRole.delta;
+    }
+    return ChupackRole.base;
+  }
+
+  int _resolveLayerFileSize(VfsLayerInfo layer, ChupackPackMeta? meta) {
+    if (meta != null && meta.fileSize > 0) return meta.fileSize;
+    if (!layer.path.toLowerCase().endsWith('.chupack')) return 0;
+    try {
+      final f = File(layer.path);
+      if (f.existsSync()) return f.lengthSync();
+    } catch (_) {}
+    return 0;
+  }
+
+  Widget _buildRoleBadge(ChupackRole role) {
+    final Color color;
+    final Color borderColor;
+    switch (role) {
+      case ChupackRole.base:
+        color = ChuniColors.cyanAccent;
+        borderColor = ChuniColors.cyanAccent;
+        break;
+      case ChupackRole.delta:
+        color = ChuniColors.magentaAccent;
+        borderColor = ChuniColors.goldAccent;
+        break;
+      case ChupackRole.starter:
+        color = const Color(0xFF9AA3AD);
+        borderColor = const Color(0xFF9AA3AD);
+        break;
+      case ChupackRole.custom:
+        color = ChuniColors.goldAccent;
+        borderColor = ChuniColors.goldAccent;
+        break;
+    }
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.20),
+        borderRadius: BorderRadius.circular(4),
+        border: Border.all(color: borderColor.withValues(alpha: 0.85)),
+      ),
+      child: Text(
+        role.badgeLabel,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 0.6,
+          color: role == ChupackRole.delta ? ChuniColors.goldAccent : color,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMissingBaseWarningBanner() {
+    return Container(
+      key: const Key('pack_missing_base_warning_banner'),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: ChuniColors.goldAccent.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: ChuniColors.goldAccent.withValues(alpha: 0.75)),
+      ),
+      child: const Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(
+            Icons.warning_amber_rounded,
+            color: ChuniColors.goldAccent,
+            size: 20,
+          ),
+          SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '仅检测到增量更新包，缺少基础全量包 FullLibrary.chupack，请将基础包放入同一目录以启用完整曲库与 UI/音效（仍可正常浏览与游玩当前增量曲目）。',
+              style: TextStyle(
+                color: ChuniColors.goldAccent,
+                fontWeight: FontWeight.w600,
+                fontSize: 13,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -199,6 +448,7 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 if (_bannerMsg != null) _buildBanner(),
+                if (mgr.hasMissingBaseWarning()) _buildMissingBaseWarningBanner(),
                 _buildVersionOverviewCard(info, mgr.isUsingNativeFfi),
                 if (mgr.isBusy || progress.stage != 'idle') ...[
                   const SizedBox(height: 12),
@@ -412,7 +662,22 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
 
   Widget _buildUpgradeDiffCard(PackUpgradeDiff diff) {
     final color = diff.validationPassed ? ChuniColors.limeAccent : ChuniColors.lateColor;
-    final deltaLabel = diff.songDelta >= 0 ? '+${diff.songDelta}' : '${diff.songDelta}';
+    final added = diff.addedSongCount > 0
+        ? diff.addedSongCount
+        : (diff.songDelta > 0 ? diff.songDelta : 0);
+    final updated = diff.updatedSongCount;
+    final removed = diff.removedSongCount;
+    final detailParts = <String>[
+      if (added > 0) '+${_fmtInt(added)} 新曲',
+      if (updated > 0) '${_fmtInt(updated)} 曲更新',
+      if (removed > 0) '-${_fmtInt(removed)} 曲移除',
+    ];
+    final detailSummary = detailParts.isNotEmpty
+        ? detailParts.join(' / ')
+        : (diff.songDelta >= 0
+            ? '+${_fmtInt(diff.songDelta)}'
+            : _fmtInt(diff.songDelta));
+
     return Container(
       key: const Key('pack_upgrade_diff_card'),
       padding: const EdgeInsets.all(14),
@@ -443,9 +708,17 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
             spacing: 16,
             runSpacing: 6,
             children: [
-              Text('Version: ${diff.beforeVersion}  ->  ${diff.afterVersion}'),
-              Text('Songs: ${diff.beforeSongCount}  ->  ${diff.afterSongCount} ($deltaLabel)'),
-              Text('Layers: ${diff.beforeLayerCount}  ->  ${diff.afterLayerCount}'),
+              Text(
+                '版本 ${diff.beforeVersion} -> ${diff.afterVersion}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                '总曲目 ${_fmtInt(diff.beforeSongCount)} -> ${_fmtInt(diff.afterSongCount)} ($detailSummary)',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              Text(
+                '分层 ${diff.beforeLayerCount} -> ${diff.afterLayerCount}',
+              ),
             ],
           ),
           const SizedBox(height: 4),
@@ -495,12 +768,25 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
               itemBuilder: (context, index) {
                 final layer = layers[index];
                 final removable = extraSet.contains(layer.path);
+                final meta = widget.manager.packMetaForPath(layer.path);
+                final role = _resolveLayerRole(layer, meta);
+                final sizeLabel = _fmtFileSize(_resolveLayerFileSize(layer, meta));
+                final versionLabel = (meta != null && meta.effectiveVersion.isNonZero)
+                    ? meta.effectiveVersion.versionString
+                    : layer.versionString;
+                final isDeltaArchive = role == ChupackRole.delta &&
+                    layer.path.toLowerCase().endsWith('.chupack');
+
                 return Container(
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
                     color: ChuniColors.bgPanel,
                     borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: ChuniColors.borderGlow),
+                    border: Border.all(
+                      color: role == ChupackRole.delta
+                          ? ChuniColors.magentaAccent.withValues(alpha: 0.65)
+                          : ChuniColors.borderGlow,
+                    ),
                   ),
                   child: Row(
                     children: [
@@ -524,7 +810,10 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Row(
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 4,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 Text(
                                   layer.id,
@@ -533,7 +822,7 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
                                     fontSize: 14.5,
                                   ),
                                 ),
-                                const SizedBox(width: 8),
+                                if (role != null) _buildRoleBadge(role),
                                 Container(
                                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                   decoration: BoxDecoration(
@@ -545,15 +834,22 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
                                     style: const TextStyle(fontSize: 11, color: Colors.white70),
                                   ),
                                 ),
-                                const SizedBox(width: 8),
                                 Text(
-                                  'v${layer.versionString}',
+                                  'v$versionLabel',
                                   style: const TextStyle(
                                     color: ChuniColors.goldAccent,
                                     fontSize: 12.5,
                                     fontWeight: FontWeight.w600,
                                   ),
                                 ),
+                                if (sizeLabel != null)
+                                  Text(
+                                    sizeLabel,
+                                    style: const TextStyle(
+                                      color: Colors.white60,
+                                      fontSize: 12,
+                                    ),
+                                  ),
                               ],
                             ),
                             const SizedBox(height: 3),
@@ -573,7 +869,30 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
                           fontWeight: FontWeight.bold,
                         ),
                       ),
-                      if (removable)
+                      if (isDeltaArchive) ...[
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          key: Key('pack_uninstall_delta_btn_${layer.id}'),
+                          onPressed: widget.manager.isBusy
+                              ? null
+                              : () => _confirmUninstallDelta(layer, meta),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: ChuniColors.magentaAccent,
+                            side: BorderSide(
+                              color: ChuniColors.magentaAccent.withValues(alpha: 0.75),
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                          ),
+                          icon: const Icon(Icons.layers_clear_rounded, size: 15),
+                          label: const Text(
+                            '卸载该增量层',
+                            style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ] else if (removable)
                         IconButton(
                           tooltip: 'Remove extra layer',
                           icon: const Icon(Icons.delete_outline, color: ChuniColors.lateColor),

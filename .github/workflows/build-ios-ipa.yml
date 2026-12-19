@@ -77,7 +77,7 @@ jobs:
           cat ios/Flutter/ChuniCore.xcconfig
           flutter build ios --release --no-codesign
 
-      - name: Verify Runner arm64 binary & all 17 Rust C-ABI symbols (nm -gU)
+      - name: Verify Runner arm64 binary & all 19 Rust C-ABI symbols (nm -gU)
         shell: bash
         run: |
           set -euo pipefail
@@ -101,6 +101,8 @@ jobs:
             _chuni_chart_load
             _chuni_session_create
             _chuni_session_step
+            _chuni_session_step_bin
+            _chuni_session_take_overflow_json
             _chuni_session_result
             _chuni_session_destroy
             _chuni_media_decode_image
@@ -115,7 +117,7 @@ jobs:
               exit 1
             fi
           done
-          echo "SUCCESS: All ${#REQUIRED_SYMBOLS[@]}/17 frozen C-ABI symbols verified in Runner arm64 Mach-O binary!"
+          echo "SUCCESS: All ${#REQUIRED_SYMBOLS[@]}/19 Rust C-ABI symbols (17 frozen + 2 binary-step fast-path) verified in Runner arm64 Mach-O binary!"
 
       - name: Package ChuniMate-iOS-arm64.ipa
         shell: bash
@@ -131,7 +133,7 @@ jobs:
       - name: Upload ChuniMate-iOS-arm64.ipa artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ChuniMate-iOS-arm64-authentic-judge-ipa
+          name: ChuniMate-iOS-arm64-multipack-perf-ipa
           path: |
             ChuniMate-iOS-arm64.ipa
             ChuniMate-iOS-arm64.ipa.sha256
@@ -139,15 +141,17 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Publish GitHub Release v2.50-authentic-judge
+      - name: Publish GitHub Release v2.50-multipack-perf
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.50-authentic-judge
-          name: ChuniMate iOS arm64 (v2.50-authentic-judge)
+          tag_name: v2.50-multipack-perf
+          name: ChuniMate iOS arm64 (v2.50-multipack-perf)
           body: |
-            Clean-room native iOS `arm64` build of ChuniMate (Authentic 1:1 Arcade Judgment Engine) with statically linked Rust `ChuniCore.xcframework` (all 17 frozen C-ABI symbols verified via `nm -gU`).
-            - Preserves previous `v2.50-ios-latest` release without overwriting
-            - Unsigned IPA for AltStore / SideStore / TrollStore / Sideloadly
+            Clean-room native iOS `arm64` build of ChuniMate (Multi-Pack Zero-Copy Overlay + Gameplay Stutter Optimizations Waves 1-3) with statically linked Rust `ChuniCore.xcframework` (all 19 C-ABI symbols verified via `nm -gU`: 17 frozen + `chuni_session_step_bin` / `chuni_session_take_overflow_json`).
+            - Multi-pack zero-copy `.chupack` base + delta overlay mount & incremental upgrades
+            - iOS ProMotion scene-gated display-link (`IosDisplayPerfBridge`) + 32-voice lock-free `ChuniIosAudioMixer` + binary FFI step fast-path + zero-alloc highway/slider/DDS optimizations
+            - Preserves previous `v2.50-ios-latest` and `v2.50-authentic-judge` releases without overwriting
+            - Unsigned slim IPA for AltStore / SideStore / TrollStore / Sideloadly (sideload `.chupack` via Files app)
             - Commit: `${{ github.sha }}`
           prerelease: false
           make_latest: true

@@ -9,14 +9,16 @@ pub mod user_data;
 
 pub use chuni_types::*;
 pub use manifest::{
-    format_data_conf, load_pack_manifest, parse_data_conf, DeltaPackReport, MobilePackAssetCounts,
-    PackFileEntry, PackManifest, PackMusicSummary, PackProgress, PackVerifyReport,
-    UserDataFileHash, UserDataSnapshot, DELTA_MANIFEST_FILENAME, PACK_FORMAT_VERSION,
+    format_data_conf, load_pack_manifest, md5_bytes, parse_data_conf, BasePackSummary,
+    DeltaPackReport, MobilePackAssetCounts, PackFileEntry, PackHeader, PackManifest,
+    PackMusicSummary, PackProgress, PackVerifyReport, UserDataFileHash, UserDataSnapshot,
+    DELTA_MANIFEST_FILENAME, PACK_FORMAT_VERSION, PACK_HEADER_FILENAME, PACK_HEADER_MAX_BYTES,
     PACK_MANIFEST_FILENAME, USER_DATA_DIRNAME,
 };
 pub use mobile::{
-    build_mobile_authentic_pack, MobilePackConfig, MobilePackReport, DEFAULT_DIST_DIR,
-    DEFAULT_OGG_CACHE_DIR,
+    build_mobile_authentic_pack, build_mobile_delta_pack, discover_base_chupacks,
+    MobileDeltaConfig, MobileDeltaReport, MobilePackConfig, MobilePackReport, DEFAULT_DIST_DIR,
+    DEFAULT_OGG_CACHE_DIR, DUMMY_STAGE_DDS_MD5,
 };
 pub use scanner::{resolve_source_tree, scan_pack_music_catalog, ResolvedSourceTree};
 pub use user_data::{inspect_user_data, validate_user_data_integrity, verify_user_data_preserved};
@@ -370,12 +372,15 @@ fn import_or_upgrade_inner(
         format_version: PACK_FORMAT_VERSION,
         pack_kind: "full".to_string(),
         mobile_authentic: false,
+        requires_base: Some(false),
         audio_codec: None,
         asset_counts: None,
         previous_version: previous_version.clone(),
         effective_version: new_version.clone(),
+        base_packs: None,
         layer_versions,
         data_conf_snapshots,
+        audio_source_hashes: None,
         generated_at_ms: now_unix_ms(),
         music_count,
         files: merged_files,
@@ -571,16 +576,27 @@ pub fn build_delta_pack(
             format_version: PACK_FORMAT_VERSION,
             pack_kind: "delta".to_string(),
             mobile_authentic: false,
+            requires_base: Some(true),
             audio_codec: None,
             asset_counts: None,
             previous_version: base_version.clone(),
             effective_version: new_version.clone(),
+            base_packs: None,
             layer_versions: src_tree.layer_versions.clone(),
             data_conf_snapshots: src_tree.data_conf_snapshots.clone(),
+            audio_source_hashes: None,
             generated_at_ms: now_unix_ms(),
             music_count: 0,
             files: delta_entries.clone(),
         };
+        let header_bytes = PackHeader::from_manifest(&delta_manifest).to_compact_json_bytes()?;
+        writer
+            .start_file(
+                PACK_HEADER_FILENAME,
+                zip_options_for_path(PACK_HEADER_FILENAME),
+            )
+            .map_err(|e| ChuniError::Io(format!("zip start_file pack_header failed: {e}")))?;
+        writer.write_all(&header_bytes)?;
         let manifest_bytes = serde_json::to_vec_pretty(&delta_manifest)
             .map_err(|e| ChuniError::Internal(format!("manifest serialize failed: {e}")))?;
         let opts = zip_options_for_path(PACK_MANIFEST_FILENAME);
@@ -722,16 +738,27 @@ pub fn export_pack_archive(
             format_version: PACK_FORMAT_VERSION,
             pack_kind: "full".to_string(),
             mobile_authentic: false,
+            requires_base: Some(false),
             audio_codec: None,
             asset_counts: None,
             previous_version: None,
             effective_version: new_version.clone(),
+            base_packs: None,
             layer_versions: src_tree.layer_versions.clone(),
             data_conf_snapshots: src_tree.data_conf_snapshots.clone(),
+            audio_source_hashes: None,
             generated_at_ms: now_unix_ms(),
             music_count: 0,
             files: archived_entries.clone(),
         };
+        let header_bytes = PackHeader::from_manifest(&manifest).to_compact_json_bytes()?;
+        writer
+            .start_file(
+                PACK_HEADER_FILENAME,
+                zip_options_for_path(PACK_HEADER_FILENAME),
+            )
+            .map_err(|e| ChuniError::Io(format!("zip start_file pack_header failed: {e}")))?;
+        writer.write_all(&header_bytes)?;
         let manifest_bytes = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| ChuniError::Internal(format!("manifest serialize failed: {e}")))?;
         writer
@@ -787,6 +814,16 @@ pub fn export_pack_archive(
 /// Verify SHA-256 integrity, forbidden binary absence, `data.conf` / `Music.xml` loadability,
 /// and `user_data/` integrity for an unpacked `pack_dir` or `.chupack` archive.
 pub fn verify_pack(pack_path: &Path) -> ChuniResult<PackVerifyReport> {
+    verify_pack_with_bases(pack_path, &[])
+}
+
+/// Verify SHA-256 integrity of `pack_path` AND (when `base_paths` is non-empty) jointly mount
+/// `[...base_paths, pack_path]` via `LayeredVfs::mount` to validate version bump, effective
+/// song count, chart readability, and audio readability across the merged stack.
+pub fn verify_pack_with_bases(
+    pack_path: &Path,
+    base_paths: &[PathBuf],
+) -> ChuniResult<PackVerifyReport> {
     if !pack_path.exists() {
         return Err(ChuniError::NotFound(format!(
             "pack path does not exist: {}",
@@ -794,23 +831,28 @@ pub fn verify_pack(pack_path: &Path) -> ChuniResult<PackVerifyReport> {
         )));
     }
     if pack_path.is_file() {
-        return verify_archive_pack(pack_path);
+        return verify_archive_pack(pack_path, base_paths);
     }
-    verify_dir_pack(pack_path)
+    verify_dir_pack(pack_path, base_paths)
 }
 
-fn verify_dir_pack(pack_dir: &Path) -> ChuniResult<PackVerifyReport> {
+fn verify_dir_pack(pack_dir: &Path, base_paths: &[PathBuf]) -> ChuniResult<PackVerifyReport> {
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
     let mut missing_files = Vec::new();
     let mut corrupted_files = Vec::new();
     let mut forbidden_files = Vec::new();
+    let base_path_strings: Vec<String> = base_paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
 
     let manifest = match load_pack_manifest(pack_dir)? {
         Some(m) => m,
         None => {
             return Ok(PackVerifyReport {
                 pack_path: pack_dir.to_string_lossy().to_string(),
+                base_paths: base_path_strings,
                 ok: false,
                 effective_version: DataVersion::default(),
                 manifest_file_count: 0,
@@ -819,6 +861,9 @@ fn verify_dir_pack(pack_dir: &Path) -> ChuniResult<PackVerifyReport> {
                 corrupted_files,
                 forbidden_files,
                 music_count: 0,
+                verified_delta_songs: None,
+                verified_delta_charts: None,
+                verified_delta_audio: None,
                 preserved_user_records: 0,
                 user_data_ok: true,
                 errors: vec![format!(
@@ -921,26 +966,46 @@ fn verify_dir_pack(pack_dir: &Path) -> ChuniResult<PackVerifyReport> {
         }
     };
 
-    let vfs_cfg = VfsMountConfig {
-        pack_paths: vec![pack_dir.to_string_lossy().to_string()],
-        ..Default::default()
-    };
-    match chuni_vfs::LayeredVfs::mount(vfs_cfg) {
-        Ok(vfs) => {
-            let info = vfs.version_info();
-            music_count = info.music_count;
-            if is_version_nonzero(&manifest.effective_version)
-                && info.effective_version != manifest.effective_version
-            {
-                warnings.push(format!(
-                    "LayeredVfs effective_version {} differs from manifest {}",
-                    info.effective_version.as_semver_string(),
-                    manifest.effective_version.as_semver_string()
-                ));
-            }
+    let mut verified_delta_songs = None;
+    let mut verified_delta_charts = None;
+    let mut verified_delta_audio = None;
+
+    if !base_paths.is_empty() {
+        let joint = run_joint_vfs_verification(
+            pack_dir,
+            base_paths,
+            &manifest,
+            &mut errors,
+            &mut warnings,
+        );
+        if let Some((mc, vs, vc, va)) = joint {
+            music_count = mc;
+            verified_delta_songs = Some(vs);
+            verified_delta_charts = Some(vc);
+            verified_delta_audio = Some(va);
         }
-        Err(e) => {
-            errors.push(format!("LayeredVfs mount verification failed: {e}"));
+    } else {
+        let vfs_cfg = VfsMountConfig {
+            pack_paths: vec![pack_dir.to_string_lossy().to_string()],
+            ..Default::default()
+        };
+        match chuni_vfs::LayeredVfs::mount(vfs_cfg) {
+            Ok(vfs) => {
+                let info = vfs.version_info();
+                music_count = info.music_count;
+                if is_version_nonzero(&manifest.effective_version)
+                    && info.effective_version != manifest.effective_version
+                {
+                    warnings.push(format!(
+                        "LayeredVfs effective_version {} differs from manifest {}",
+                        info.effective_version.as_semver_string(),
+                        manifest.effective_version.as_semver_string()
+                    ));
+                }
+            }
+            Err(e) => {
+                errors.push(format!("LayeredVfs mount verification failed: {e}"));
+            }
         }
     }
 
@@ -954,6 +1019,7 @@ fn verify_dir_pack(pack_dir: &Path) -> ChuniResult<PackVerifyReport> {
     let ok = errors.is_empty();
     Ok(PackVerifyReport {
         pack_path: pack_dir.to_string_lossy().to_string(),
+        base_paths: base_path_strings,
         ok,
         effective_version: manifest.effective_version,
         manifest_file_count: manifest.files.len(),
@@ -962,6 +1028,9 @@ fn verify_dir_pack(pack_dir: &Path) -> ChuniResult<PackVerifyReport> {
         corrupted_files,
         forbidden_files,
         music_count,
+        verified_delta_songs,
+        verified_delta_charts,
+        verified_delta_audio,
         preserved_user_records: user_snap.total_records,
         user_data_ok,
         errors,
@@ -969,7 +1038,7 @@ fn verify_dir_pack(pack_dir: &Path) -> ChuniResult<PackVerifyReport> {
     })
 }
 
-fn verify_archive_pack(archive_path: &Path) -> ChuniResult<PackVerifyReport> {
+fn verify_archive_pack(archive_path: &Path, base_paths: &[PathBuf]) -> ChuniResult<PackVerifyReport> {
     let f = File::open(archive_path)?;
     let mut archive = ZipArchive::new(f)
         .map_err(|e| ChuniError::Parse(format!("failed to open zip archive: {e}")))?;
@@ -979,9 +1048,14 @@ fn verify_archive_pack(archive_path: &Path) -> ChuniResult<PackVerifyReport> {
     let mut missing_files = Vec::new();
     let mut corrupted_files = Vec::new();
     let mut forbidden_files = Vec::new();
+    let base_path_strings: Vec<String> = base_paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
 
     let mut entry_hashes: BTreeMap<String, (String, u64)> = BTreeMap::new();
     let mut pack_manifest: Option<PackManifest> = None;
+    let mut pack_header: Option<(PackHeader, usize)> = None;
 
     for i in 0..archive.len() {
         let mut entry = archive
@@ -999,6 +1073,13 @@ fn verify_archive_pack(archive_path: &Path) -> ChuniResult<PackVerifyReport> {
             let mut buf = Vec::with_capacity(entry.size() as usize);
             entry.read_to_end(&mut buf)?;
             pack_manifest = serde_json::from_slice(&buf).ok();
+        } else if safe == PACK_HEADER_FILENAME {
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            entry.read_to_end(&mut buf)?;
+            match serde_json::from_slice::<PackHeader>(&buf) {
+                Ok(hdr) => pack_header = Some((hdr, buf.len())),
+                Err(e) => errors.push(format!("invalid {PACK_HEADER_FILENAME}: {e}")),
+            }
         } else {
             let (sha, size) = sha256_reader(&mut entry)?;
             entry_hashes.insert(safe, (sha, size));
@@ -1007,18 +1088,49 @@ fn verify_archive_pack(archive_path: &Path) -> ChuniResult<PackVerifyReport> {
 
     drop(archive);
 
-    let (effective_version, expected_files, pack_kind, manifest_music_count) = match pack_manifest {
-        Some(pm) => (pm.effective_version, pm.files, pm.pack_kind, pm.music_count),
-        None => {
-            errors.push("archive missing pack_manifest.json".to_string());
-            (
-                DataVersion::default(),
-                BTreeMap::new(),
-                "unknown".to_string(),
-                0,
-            )
+    let (effective_version, expected_files, pack_kind, manifest_music_count, manifest_opt) =
+        match pack_manifest {
+            Some(pm) => {
+                let ev = pm.effective_version.clone();
+                let ef = pm.files.clone();
+                let pk = pm.pack_kind.clone();
+                let mc = pm.music_count;
+                (ev, ef, pk, mc, Some(pm))
+            }
+            None => {
+                errors.push("archive missing pack_manifest.json".to_string());
+                (
+                    DataVersion::default(),
+                    BTreeMap::new(),
+                    "unknown".to_string(),
+                    0,
+                    None,
+                )
+            }
+        };
+
+    if let Some((ref hdr, hdr_len)) = pack_header {
+        if hdr_len >= PACK_HEADER_MAX_BYTES {
+            errors.push(format!(
+                "{PACK_HEADER_FILENAME} size ({hdr_len} bytes) exceeds limit ({PACK_HEADER_MAX_BYTES} bytes)"
+            ));
         }
-    };
+        if hdr.effective_version != effective_version {
+            errors.push(format!(
+                "{PACK_HEADER_FILENAME} effective_version {} differs from manifest {}",
+                hdr.effective_version.as_semver_string(),
+                effective_version.as_semver_string()
+            ));
+        }
+        if hdr.pack_kind != pack_kind {
+            errors.push(format!(
+                "{PACK_HEADER_FILENAME} pack_kind '{}' differs from manifest '{}'",
+                hdr.pack_kind, pack_kind
+            ));
+        }
+    } else if pack_kind == "mobile_delta" {
+        errors.push(format!("mobile_delta archive missing {PACK_HEADER_FILENAME}"));
+    }
 
     let mut verified_files = 0usize;
     for (rel, expected) in &expected_files {
@@ -1039,27 +1151,48 @@ fn verify_archive_pack(archive_path: &Path) -> ChuniResult<PackVerifyReport> {
     }
 
     let mut music_count = manifest_music_count;
-    if pack_kind != "delta" && errors.is_empty() {
-        let vfs_cfg = VfsMountConfig {
-            pack_paths: vec![archive_path.to_string_lossy().to_string()],
-            ..Default::default()
-        };
-        match chuni_vfs::LayeredVfs::mount(vfs_cfg) {
-            Ok(vfs) => {
-                let info = vfs.version_info();
-                music_count = info.music_count;
-                if is_version_nonzero(&effective_version)
-                    && info.effective_version != effective_version
-                {
-                    warnings.push(format!(
-                        "LayeredVfs effective_version {} differs from archive manifest {}",
-                        info.effective_version.as_semver_string(),
-                        effective_version.as_semver_string()
-                    ));
+    let mut verified_delta_songs = None;
+    let mut verified_delta_charts = None;
+    let mut verified_delta_audio = None;
+
+    if errors.is_empty() {
+        if !base_paths.is_empty() {
+            if let Some(ref pm) = manifest_opt {
+                if let Some((mc, vs, vc, va)) = run_joint_vfs_verification(
+                    archive_path,
+                    base_paths,
+                    pm,
+                    &mut errors,
+                    &mut warnings,
+                ) {
+                    music_count = mc;
+                    verified_delta_songs = Some(vs);
+                    verified_delta_charts = Some(vc);
+                    verified_delta_audio = Some(va);
                 }
             }
-            Err(e) => {
-                errors.push(format!("LayeredVfs archive mount verification failed: {e}"));
+        } else if pack_kind != "delta" && pack_kind != "mobile_delta" {
+            let vfs_cfg = VfsMountConfig {
+                pack_paths: vec![archive_path.to_string_lossy().to_string()],
+                ..Default::default()
+            };
+            match chuni_vfs::LayeredVfs::mount(vfs_cfg) {
+                Ok(vfs) => {
+                    let info = vfs.version_info();
+                    music_count = info.music_count;
+                    if is_version_nonzero(&effective_version)
+                        && info.effective_version != effective_version
+                    {
+                        warnings.push(format!(
+                            "LayeredVfs effective_version {} differs from archive manifest {}",
+                            info.effective_version.as_semver_string(),
+                            effective_version.as_semver_string()
+                        ));
+                    }
+                }
+                Err(e) => {
+                    errors.push(format!("LayeredVfs archive mount verification failed: {e}"));
+                }
             }
         }
     }
@@ -1067,6 +1200,7 @@ fn verify_archive_pack(archive_path: &Path) -> ChuniResult<PackVerifyReport> {
     let ok = errors.is_empty();
     Ok(PackVerifyReport {
         pack_path: archive_path.to_string_lossy().to_string(),
+        base_paths: base_path_strings,
         ok,
         effective_version,
         manifest_file_count: expected_files.len(),
@@ -1075,11 +1209,237 @@ fn verify_archive_pack(archive_path: &Path) -> ChuniResult<PackVerifyReport> {
         corrupted_files,
         forbidden_files,
         music_count,
+        verified_delta_songs,
+        verified_delta_charts,
+        verified_delta_audio,
         preserved_user_records: 0,
         user_data_ok: true,
         errors,
         warnings,
     })
+}
+
+fn run_joint_vfs_verification(
+    pack_path: &Path,
+    base_paths: &[PathBuf],
+    manifest: &PackManifest,
+    errors: &mut Vec<String>,
+    warnings: &mut Vec<String>,
+) -> Option<(usize, usize, usize, usize)> {
+    for bp in base_paths {
+        if !bp.exists() {
+            errors.push(format!("base pack path does not exist: {}", bp.display()));
+            return None;
+        }
+    }
+
+    let mut all_pack_paths: Vec<String> = base_paths
+        .iter()
+        .map(|p| p.to_string_lossy().to_string())
+        .collect();
+    all_pack_paths.push(pack_path.to_string_lossy().to_string());
+
+    let vfs_cfg = VfsMountConfig {
+        pack_paths: all_pack_paths,
+        ..Default::default()
+    };
+
+    let vfs = match chuni_vfs::LayeredVfs::mount(vfs_cfg) {
+        Ok(v) => v,
+        Err(e) => {
+            errors.push(format!("joint LayeredVfs mount verification failed: {e}"));
+            return None;
+        }
+    };
+
+    let info = vfs.version_info();
+    if is_version_nonzero(&manifest.effective_version)
+        && info.effective_version != manifest.effective_version
+    {
+        errors.push(format!(
+            "joint LayeredVfs effective_version {} differs from delta manifest {}",
+            info.effective_version.as_semver_string(),
+            manifest.effective_version.as_semver_string()
+        ));
+    }
+    if let Some(ref prev) = manifest.previous_version {
+        if is_version_nonzero(prev)
+            && manifest::version_tuple(&info.effective_version) < manifest::version_tuple(prev)
+        {
+            errors.push(format!(
+                "joint LayeredVfs effective_version {} regressed below previous_version {}",
+                info.effective_version.as_semver_string(),
+                prev.as_semver_string()
+            ));
+        }
+    }
+
+    let mut verified_songs = 0usize;
+    let mut verified_charts = 0usize;
+    let mut verified_audio = 0usize;
+    let mut checked_cue_ids: BTreeSet<i32> = BTreeSet::new();
+
+    // 1. Validate every Music.xml touched by the delta pack (new songs, updated ULTIMA, or disabled songs)
+    for rel in manifest.files.keys() {
+        let lower = rel.to_ascii_lowercase();
+        if !lower.starts_with("music/") || !lower.ends_with("/music.xml") {
+            continue;
+        }
+        let xml_bytes = match vfs.read_bytes(rel) {
+            Ok(b) => b,
+            Err(e) => {
+                errors.push(format!("failed to read delta Music.xml '{rel}' from joint VFS: {e}"));
+                continue;
+            }
+        };
+        let xml_text = String::from_utf8_lossy(&xml_bytes);
+        let summary = match scanner::parse_music_xml_summary(&xml_text, "delta", rel) {
+            Ok(s) => s,
+            Err(e) => {
+                errors.push(format!("failed to parse delta Music.xml '{rel}': {e}"));
+                continue;
+            }
+        };
+
+        if summary.disabled {
+            if vfs.get_music(summary.id).is_some() {
+                errors.push(format!(
+                    "disabled delta song music_id={} ({rel}) is still active in joint VFS",
+                    summary.id
+                ));
+            } else {
+                verified_songs += 1;
+            }
+            continue;
+        }
+
+        let Some(song) = vfs.get_music(summary.id) else {
+            errors.push(format!(
+                "delta song music_id={} ({rel}) missing from joint VFS catalog",
+                summary.id
+            ));
+            continue;
+        };
+
+        // Verify ALL enabled charts for this song (both new delta charts and unchanged Base charts!)
+        for chart in &song.charts {
+            if !chart.enabled || chart.chart_rel_path.is_empty() {
+                continue;
+            }
+            match vfs.read_bytes(&chart.chart_rel_path) {
+                Ok(bytes) if !bytes.is_empty() => {
+                    verified_charts += 1;
+                }
+                Ok(_) => {
+                    errors.push(format!(
+                        "song music_id={} chart '{}' is empty in joint VFS",
+                        song.id, chart.chart_rel_path
+                    ));
+                }
+                Err(e) => {
+                    errors.push(format!(
+                        "song music_id={} chart '{}' unreadable in joint VFS: {e}",
+                        song.id, chart.chart_rel_path
+                    ));
+                }
+            }
+        }
+
+        // Verify jacket presence if declared
+        if !song.jaket_rel_path.is_empty() && !vfs.exists(&song.jaket_rel_path) {
+            if manifest.pack_kind == "mobile_delta" {
+                errors.push(format!(
+                    "song music_id={} jacket '{}' missing in joint VFS",
+                    song.id, song.jaket_rel_path
+                ));
+            } else {
+                warnings.push(format!(
+                    "song music_id={} jacket '{}' missing in joint VFS",
+                    song.id, song.jaket_rel_path
+                ));
+            }
+        }
+
+        // Verify cue & playable audio readability across Base + Delta
+        if checked_cue_ids.insert(song.cue_id) {
+            if let Some(cue) = vfs.get_cue(song.cue_id) {
+                let candidate_audio = derive_cue_audio_candidates(&cue);
+                let found_audio = candidate_audio.iter().any(|p| vfs.exists(p));
+                if !found_audio && manifest.pack_kind == "mobile_delta" {
+                    errors.push(format!(
+                        "song music_id={} cue_id={} has no readable audio file in joint VFS (checked {:?})",
+                        song.id, song.cue_id, candidate_audio
+                    ));
+                }
+            } else if manifest.pack_kind == "mobile_delta" {
+                errors.push(format!(
+                    "song music_id={} references cue_id={} missing from joint VFS",
+                    song.id, song.cue_id
+                ));
+            }
+        }
+
+        verified_songs += 1;
+    }
+
+    // 2. Validate every `.ogg` audio file introduced by the delta pack via symphonia header probe
+    let tmp_ogg_path = std::env::temp_dir().join(format!(
+        "chuni_verify_ogg_{}_{}.ogg",
+        std::process::id(),
+        now_unix_ms()
+    ));
+    for rel in manifest.files.keys() {
+        let lower = rel.to_ascii_lowercase();
+        if !lower.starts_with("cuefile/") || !lower.ends_with(".ogg") {
+            continue;
+        }
+        match vfs.read_bytes(rel) {
+            Ok(bytes) => {
+                if bytes.len() < 64 || &bytes[..4] != b"OggS" {
+                    errors.push(format!("delta audio '{rel}' is not a valid Ogg container"));
+                    continue;
+                }
+                if fs::write(&tmp_ogg_path, &bytes).is_ok() {
+                    if chuni_media_audio::validate_ogg_file(&tmp_ogg_path).is_none() {
+                        errors.push(format!(
+                            "delta audio '{rel}' failed symphonia Vorbis validation"
+                        ));
+                        continue;
+                    }
+                }
+                verified_audio += 1;
+            }
+            Err(e) => {
+                errors.push(format!("failed to read delta audio '{rel}' from joint VFS: {e}"));
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp_ogg_path);
+
+    Some((info.music_count, verified_songs, verified_charts, verified_audio))
+}
+
+fn derive_cue_audio_candidates(cue: &CueFileEntry) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in [&cue.awb_rel_path, &cue.acb_rel_path] {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let norm = normalize_rel_path(trimmed);
+        if let Some((stem, _)) = norm.rsplit_once('.') {
+            for ext in ["ogg", "oga", "wav", "flac", "mp3"] {
+                let cand = format!("{stem}.{ext}");
+                if !out.contains(&cand) {
+                    out.push(cand);
+                }
+            }
+        }
+        if !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out
 }
 
 /// Convenience helper: load the merged music catalog from an unpacked `.chupack` directory.
@@ -1197,7 +1557,7 @@ fn read_resolved_bytes(
 
 pub(crate) fn zip_options_for_path(rel_path: &str) -> SimpleFileOptions {
     let lower = rel_path.to_ascii_lowercase();
-    let method = if lower.ends_with(".ogg")
+    let is_stored = lower.ends_with(".ogg")
         || lower.ends_with(".oga")
         || lower.ends_with(".mp3")
         || lower.ends_with(".flac")
@@ -1207,16 +1567,16 @@ pub(crate) fn zip_options_for_path(rel_path: &str) -> SimpleFileOptions {
         || lower.ends_with(".png")
         || lower.ends_with(".webp")
         || lower.ends_with(".jpg")
-        || lower.ends_with(".jpeg")
-    {
-        CompressionMethod::Stored
-    } else {
-        CompressionMethod::Deflated
-    };
-    SimpleFileOptions::default()
-        .compression_method(method)
+        || lower.ends_with(".jpeg");
+    let opts = SimpleFileOptions::default()
         .large_file(true)
-        .unix_permissions(0o644)
+        .unix_permissions(0o644);
+    if is_stored {
+        opts.compression_method(CompressionMethod::Stored)
+    } else {
+        opts.compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(6))
+    }
 }
 
 pub(crate) fn make_archive_temp_path(out_archive: &Path) -> ChuniResult<PathBuf> {

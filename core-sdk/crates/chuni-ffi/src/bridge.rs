@@ -10,7 +10,7 @@ use chuni_media_audio::{
     OPEN_AUDIO_PRIORITY_EXTS,
 };
 use chuni_media_img::{decode_image_bytes, DecodedRgba, ImageCache};
-use chuni_session::JudgeSession;
+use chuni_session::{JudgeSession, SessionScoreSnapshot};
 use chuni_surfride::{extract_cropped_rgba, SurfRideAtlasIndex};
 use chuni_types::{
     CatalogFilter, ChuniError, ChuniResult, CompiledChart, JudgeConfig, MusicEntry,
@@ -823,12 +823,17 @@ fn is_ogg_path(path: &Path) -> bool {
 /// Real-time judgement session backed by `chuni_session::JudgeSession`.
 pub struct SessionHandle {
     inner: JudgeSession,
+    /// Lossless overflow cache for `chuni_session_step_bin` -> `chuni_session_take_overflow_json`.
+    last_overflow_step: Option<SessionStepOutput>,
 }
 
 impl SessionHandle {
     pub fn create(chart: CompiledChart, config: JudgeConfig) -> ChuniResult<Self> {
         let inner = JudgeSession::new(chart, config)?;
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            last_overflow_step: None,
+        })
     }
 
     pub fn step(
@@ -838,7 +843,23 @@ impl SessionHandle {
         air_mask6: u8,
         air_motion: i8,
     ) -> SessionStepOutput {
+        self.last_overflow_step = None;
         self.inner.step(now_ms, slider_mask32, air_mask6, air_motion)
+    }
+
+    #[inline]
+    pub fn score_snapshot(&self) -> SessionScoreSnapshot {
+        self.inner.score_snapshot()
+    }
+
+    #[inline]
+    pub fn set_last_overflow_step(&mut self, output: SessionStepOutput) {
+        self.last_overflow_step = Some(output);
+    }
+
+    #[inline]
+    pub fn take_last_overflow_step(&mut self) -> Option<SessionStepOutput> {
+        self.last_overflow_step.take()
     }
 
     pub fn result(&self) -> SessionResult {

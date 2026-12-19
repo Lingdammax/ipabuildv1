@@ -8,24 +8,81 @@ import UIKit
 ///
 /// Replaces `audioplayers_darwin`'s streaming `AVPlayer` SFX pipeline (which
 /// ignores `PlayerMode.lowLatency` on iOS and incurs 80-200 ms of CoreMedia
-/// seek/queue lag per hit) with a 16-voice `AVAudioPlayerNode` ring buffer
-/// running at a 5 ms hardware I/O buffer duration.
+/// seek/queue lag per hit) with a 32-voice persistently-running
+/// `AVAudioPlayerNode` pool running at a 5 ms hardware I/O buffer duration.
+///
+/// OPT-6 / iOS-R6 lock-free, click-free scheduling:
+/// - All 32 `AVAudioPlayerNode` voices remain persistently in the playing state
+///   after engine start and across route/configuration/interruption recovery,
+///   eliminating main-thread `node.stop()`/`node.play()` timeline lock contention
+///   on the hit hot path.
+/// - Each voice tracks `busyUntilUptimeNs` (monotonic uptime nanoseconds). On
+///   `playSound()`, an idle-first rotating scan prefers a naturally finished
+///   voice (`nowNs >= busyUntilUptimeNs[idx]`) and schedules with `options: []`
+///   (zero click/pop truncation). Only when all 32 voices are busy does it steal
+///   the voice with the earliest `busyUntilUptimeNs` using `options: .interrupts`.
 ///
 /// Threading contract:
-/// - All `AVAudioEngine`, `voiceNodes`, `buffers`, and volume state mutations
-///   are strictly serialized on the main thread (Flutter's `MethodChannel`
-///   thread), giving zero thread-hop latency on `play()` while eliminating
-///   data races with `NotificationCenter` callbacks.
+/// - All `AVAudioEngine`, `voiceNodes`, `busyUntilUptimeNs`, `buffers`, and
+///   volume state mutations are strictly serialized on the main thread (Flutter's
+///   `MethodChannel` thread), giving zero thread-hop latency on `play()` while
+///   eliminating data races with `NotificationCenter` callbacks.
 /// - Heavy WAV file I/O and `AVAudioConverter` resampling run asynchronously
 ///   on `decodeQueue` and commit resulting `AVAudioPCMBuffer`s on main.
 final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
   static let channelName = "chuniport/ios_sfx"
 
-  private static let voiceCount = 16
+  private static let voiceCount = 32
   private static let preferredSampleRate: Double = 48000.0
   private static let preferredIOBufferDuration: TimeInterval = 0.005
   /// Hard safety ceiling (~20s @ 48kHz) so malformed WAV headers cannot OOM.
   private static let maxPreloadFrameCount: Int64 = 48000 * 20
+  /// Two 5 ms hardware I/O slices of safety margin added to buffer duration so
+  /// a voice is only treated as idle once CoreAudio has finished draining it.
+  private static let voiceDrainMarginNs: Double = 10_000_000.0
+
+  /// Canonical `SfxKind` enum order matching `lib/audio/sfx_synthesizer.dart`
+  /// for O(1) compact `[kindIndex, volume]` IPC dispatch without string hashing.
+  private static let canonicalKindNames: [String] = [
+    "tap",
+    "exTap",
+    "flick",
+    "air",
+    "airUp",
+    "airDown",
+    "airAction",
+    "slide",
+    "hold",
+    "holdTick",
+    "damage",
+    "metronome",
+    "metronomeAccent",
+    "wheelTick",
+    "genreSwitch",
+    "diffSwitch",
+    "confirm",
+    "cancel",
+    "shutterClose",
+    "shutterOpen",
+    "cardScan",
+    "rankStamp",
+    "ratingUp",
+  ]
+
+  private static let kindNameToIndex: [String: Int] = {
+    let names = ChuniIosAudioMixer.canonicalKindNames
+    var map: [String: Int] = [:]
+    map.reserveCapacity(names.count)
+    for (idx, name) in names.enumerated() {
+      map[name] = idx
+    }
+    return map
+  }()
+
+  private struct CachedBuffer {
+    let buffer: AVAudioPCMBuffer
+    let durationNs: UInt64
+  }
 
   private var engine = AVAudioEngine()
   private let canonicalFormat: AVAudioFormat
@@ -36,10 +93,16 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
 
   private var methodChannel: FlutterMethodChannel?
   private var voiceNodes: [AVAudioPlayerNode] = []
+  private var busyUntilUptimeNs: [UInt64] = []
   private var nextVoiceIndex: Int = 0
-  private var buffers: [String: AVAudioPCMBuffer] = [:]
+  private var buffers: [String: CachedBuffer] = [:]
+  private var buffersByIndex: [CachedBuffer?] = Array(
+    repeating: nil,
+    count: ChuniIosAudioMixer.canonicalKindNames.count
+  )
   private var masterVolume: Float = 1.0
   private var isGraphConfigured: Bool = false
+  private var voicesPrimed: Bool = false
   private var isObservingNotifications: Bool = false
   private var isEngineConfigObserverRegistered: Bool = false
   private var isInterrupted: Bool = false
@@ -112,31 +175,62 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
         result(false)
         return
       }
-      preloadBuffer(kind: kind, path: path, result: result)
+      let explicitIndex = args["kindIndex"].flatMap { ChuniIosAudioMixer.parseKindIndex($0) }
+      preloadBuffer(kind: kind, kindIndex: explicitIndex, path: path, result: result)
 
     case "play":
+      // Fast path: compact 2-element list `[kindIndex, volume]` or `[kindName, volume]`.
+      if let list = call.arguments as? [Any], list.count >= 2 {
+        let rawVolume = (list[1] as? NSNumber)?.floatValue ?? 1.0
+        let clampedVolume = clampUnitVolume(rawVolume)
+        if let kindIndex = ChuniIosAudioMixer.parseKindIndex(list[0]) {
+          result(playSound(kindIndex: kindIndex, volume: clampedVolume))
+          return
+        }
+        if let kindName = list[0] as? String, !kindName.isEmpty {
+          result(playSound(kind: kindName, volume: clampedVolume))
+          return
+        }
+        result(false)
+        return
+      }
+
+      // Backward-compatible map path: `{'kind': kindNameOrIndex, 'volume': volume}`.
       guard let args = call.arguments as? [String: Any],
-            let kind = args["kind"] as? String,
-            !kind.isEmpty else {
+            let rawKind = args["kind"] else {
         result(false)
         return
       }
       let rawVolume = (args["volume"] as? NSNumber)?.floatValue ?? 1.0
       let clampedVolume = clampUnitVolume(rawVolume)
-      let played = playSound(kind: kind, volume: clampedVolume)
-      result(played)
+      if let kindName = rawKind as? String, !kindName.isEmpty {
+        result(playSound(kind: kindName, volume: clampedVolume))
+        return
+      }
+      if let kindIndex = ChuniIosAudioMixer.parseKindIndex(rawKind) {
+        result(playSound(kindIndex: kindIndex, volume: clampedVolume))
+        return
+      }
+      result(false)
 
     case "setVolume":
-      guard let args = call.arguments as? [String: Any],
-            let rawVolume = (args["volume"] as? NSNumber)?.floatValue else {
+      if let args = call.arguments as? [String: Any],
+         let rawVolumeNum = args["volume"] as? NSNumber,
+         CFGetTypeID(rawVolumeNum) != CFBooleanGetTypeID() {
+        setMasterVolume(clampUnitVolume(rawVolumeNum.floatValue))
         result(nil)
         return
       }
-      setMasterVolume(clampUnitVolume(rawVolume))
+      if let rawVolumeNum = call.arguments as? NSNumber,
+         CFGetTypeID(rawVolumeNum) != CFBooleanGetTypeID() {
+        setMasterVolume(clampUnitVolume(rawVolumeNum.floatValue))
+        result(nil)
+        return
+      }
       result(nil)
 
     case "stopAll":
-      stopAllVoices()
+      stopAllVoices(rearmIfRunning: true)
       result(nil)
 
     case "dispose":
@@ -152,6 +246,7 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
     runOnMain { [weak self] in
       guard let self = self, self.isGraphConfigured, !self.isDetached else { return }
       self.isInterrupted = false
+      self.voicesPrimed = false
       self.configureAudioSession(forcePreferences: false)
       _ = self.ensureEngineRunning()
     }
@@ -170,6 +265,31 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
   private func clampUnitVolume(_ value: Float) -> Float {
     guard value.isFinite else { return 1.0 }
     return max(0.0, min(1.0, value))
+  }
+
+  private static func parseKindIndex(_ value: Any) -> Int? {
+    guard let num = value as? NSNumber,
+          CFGetTypeID(num) != CFBooleanGetTypeID() else {
+      return nil
+    }
+    return Int(exactly: num)
+  }
+
+  private static func computeBufferDurationNs(_ buffer: AVAudioPCMBuffer) -> UInt64 {
+    let sampleRate = buffer.format.sampleRate
+    guard buffer.frameLength > 0, sampleRate.isFinite, sampleRate > 0 else {
+      return 0
+    }
+    let seconds = Double(buffer.frameLength) / sampleRate
+    guard seconds.isFinite, seconds > 0 else {
+      return 0
+    }
+    let totalNs = (seconds * 1_000_000_000.0) + ChuniIosAudioMixer.voiceDrainMarginNs
+    guard totalNs.isFinite, totalNs > 0 else {
+      return 0
+    }
+    let maxSafeNs: Double = 1.0e18
+    return totalNs >= maxSafeNs ? UInt64(1_000_000_000_000_000_000) : UInt64(totalNs)
   }
 
   // MARK: - Audio Session & Engine Graph
@@ -232,7 +352,9 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
     engine.connect(mixer, to: engine.outputNode, format: nil)
 
     voiceNodes = nodes
+    busyUntilUptimeNs = Array(repeating: 0, count: nodes.count)
     nextVoiceIndex = 0
+    voicesPrimed = false
     isGraphConfigured = true
   }
 
@@ -260,6 +382,8 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
       engine.connect(node, to: mixer, format: canonicalFormat)
     }
     engine.connect(mixer, to: engine.outputNode, format: nil)
+    resetVoiceBusyTimestamps()
+    voicesPrimed = false
   }
 
   /// Tears down and recreates the `AVAudioEngine` instance after
@@ -271,7 +395,9 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
     removeEngineConfigObserver()
     stopEngineInternal()
     voiceNodes.removeAll()
+    busyUntilUptimeNs.removeAll()
     nextVoiceIndex = 0
+    voicesPrimed = false
     isGraphConfigured = false
 
     engine = AVAudioEngine()
@@ -279,6 +405,36 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
     configureAudioSession(forcePreferences: true)
     setupGraphIfNeeded()
     _ = ensureEngineRunning()
+  }
+
+  private func resetVoiceBusyTimestamps() {
+    if busyUntilUptimeNs.count != voiceNodes.count {
+      busyUntilUptimeNs = Array(repeating: 0, count: voiceNodes.count)
+    } else {
+      for i in 0..<busyUntilUptimeNs.count {
+        busyUntilUptimeNs[i] = 0
+      }
+    }
+  }
+
+  /// Transitions all attached `AVAudioPlayerNode` voices into the persistent
+  /// playing state so the hit hot path never needs `node.stop()`/`node.play()`.
+  private func primeAllVoicesPlaying(resetBusyTimers: Bool) {
+    guard !isDetached, engine.isRunning, !voiceNodes.isEmpty else {
+      return
+    }
+    if resetBusyTimers || busyUntilUptimeNs.count != voiceNodes.count {
+      resetVoiceBusyTimestamps()
+    }
+    for (idx, node) in voiceNodes.enumerated() {
+      if node.engine === engine && !node.isPlaying {
+        node.play()
+        if idx < busyUntilUptimeNs.count {
+          busyUntilUptimeNs[idx] = 0
+        }
+      }
+    }
+    voicesPrimed = true
   }
 
   @discardableResult
@@ -291,14 +447,19 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
     }
 
     if engine.isRunning {
+      if !voicesPrimed {
+        primeAllVoicesPlaying(resetBusyTimers: false)
+      }
       return true
     }
 
+    voicesPrimed = false
     configureAudioSession(forcePreferences: false)
     engine.prepare()
     do {
       try engine.start()
       if engine.isRunning {
+        primeAllVoicesPlaying(resetBusyTimers: true)
         return true
       }
     } catch {
@@ -311,7 +472,11 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
     engine.prepare()
     do {
       try engine.start()
-      return engine.isRunning
+      if engine.isRunning {
+        primeAllVoicesPlaying(resetBusyTimers: true)
+        return true
+      }
+      return false
     } catch {
       return false
     }
@@ -325,8 +490,30 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
     engine.mainMixerNode.outputVolume = masterVolume
   }
 
+  private func storeDecodedBuffer(
+    kind: String,
+    kindIndex: Int?,
+    buffer: AVAudioPCMBuffer
+  ) {
+    let durationNs = ChuniIosAudioMixer.computeBufferDurationNs(buffer)
+    let entry = CachedBuffer(buffer: buffer, durationNs: durationNs)
+    buffers[kind] = entry
+
+    let resolvedIndex = kindIndex ?? ChuniIosAudioMixer.kindNameToIndex[kind]
+    if let idx = resolvedIndex, idx >= 0, idx < 64 {
+      if idx >= buffersByIndex.count {
+        let missingCount = idx - buffersByIndex.count + 1
+        buffersByIndex.append(
+          contentsOf: Array<CachedBuffer?>(repeating: nil, count: missingCount)
+        )
+      }
+      buffersByIndex[idx] = entry
+    }
+  }
+
   private func preloadBuffer(
     kind: String,
+    kindIndex: Int?,
     path: String,
     result: @escaping FlutterResult
   ) {
@@ -342,11 +529,18 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
         canonicalFormat: targetFormat
       )
       DispatchQueue.main.async {
-        guard let self = self, !self.isDetached, let buffer = decoded else {
+        guard let self = self,
+              !self.isDetached,
+              let buffer = decoded,
+              buffer.frameLength > 0,
+              ChuniIosAudioMixer.formatMatchesCanonical(
+                buffer.format,
+                canonical: self.canonicalFormat
+              ) else {
           result(false)
           return
         }
-        self.buffers[kind] = buffer
+        self.storeDecodedBuffer(kind: kind, kindIndex: kindIndex, buffer: buffer)
         _ = self.ensureEngineRunning()
         result(true)
       }
@@ -362,9 +556,34 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
       return true
     }
 
-    guard let buffer = buffers[kind],
-          buffer.frameLength > 0,
-          ChuniIosAudioMixer.formatMatchesCanonical(buffer.format, canonical: canonicalFormat) else {
+    guard let entry = buffers[kind] else {
+      return false
+    }
+    return playCachedBuffer(entry, volume: volume)
+  }
+
+  private func playSound(kindIndex: Int, volume: Float) -> Bool {
+    guard !isDetached else { return false }
+
+    if volume <= 0.001 || masterVolume <= 0.001 {
+      return true
+    }
+
+    guard kindIndex >= 0,
+          kindIndex < buffersByIndex.count,
+          let entry = buffersByIndex[kindIndex] else {
+      return false
+    }
+    return playCachedBuffer(entry, volume: volume)
+  }
+
+  private func playCachedBuffer(_ entry: CachedBuffer, volume: Float) -> Bool {
+    let buffer = entry.buffer
+    guard buffer.frameLength > 0,
+          ChuniIosAudioMixer.formatMatchesCanonical(
+            buffer.format,
+            canonical: canonicalFormat
+          ) else {
       return false
     }
 
@@ -374,8 +593,39 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
       return false
     }
 
-    var node = voiceNodes[nextVoiceIndex]
-    nextVoiceIndex = (nextVoiceIndex + 1) % voiceNodes.count
+    let count = voiceNodes.count
+    if busyUntilUptimeNs.count != count {
+      busyUntilUptimeNs = Array(repeating: 0, count: count)
+    }
+
+    let nowNs = DispatchTime.now().uptimeNanoseconds
+    var selectedIndex = -1
+    var earliestIndex = nextVoiceIndex % count
+    var earliestBusyUntil = UInt64.max
+
+    // Idle-first rotating scan: pick a naturally finished voice so we schedule
+    // with `options: []` (zero stop/play lock AND zero `.interrupts` click/pop).
+    for offset in 0..<count {
+      let idx = (nextVoiceIndex + offset) % count
+      let busyUntil = busyUntilUptimeNs[idx]
+      if nowNs >= busyUntil {
+        selectedIndex = idx
+        break
+      }
+      if busyUntil < earliestBusyUntil {
+        earliestBusyUntil = busyUntil
+        earliestIndex = idx
+      }
+    }
+
+    var usedInterruptFallback = false
+    if selectedIndex < 0 {
+      selectedIndex = earliestIndex
+      usedInterruptFallback = true
+    }
+
+    nextVoiceIndex = (selectedIndex + 1) % count
+    var node = voiceNodes[selectedIndex]
 
     if node.engine !== engine {
       reconnectGraphKeepingBuffers()
@@ -384,17 +634,13 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
             !voiceNodes.isEmpty else {
         return false
       }
+      selectedIndex = 0
+      usedInterruptFallback = false
       node = voiceNodes[0]
       nextVoiceIndex = voiceNodes.count > 1 ? 1 : 0
       guard node.engine === engine else {
         return false
       }
-    }
-
-    // Stop any previous tail cleanly before scheduling the next hit on this
-    // round-robin voice to prevent pops, clicks, or stuck player timelines.
-    if node.isPlaying {
-      node.stop()
     }
 
     // Final invariant guard: `node.play()` throws an uncatchable Obj-C
@@ -404,17 +650,31 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
       return false
     }
 
+    // NEVER call `node.stop()` on the hot path; keep voices persistently playing.
     node.volume = volume
-    node.scheduleBuffer(buffer, at: nil, options: .interrupts, completionHandler: nil)
-    node.play()
+    if !node.isPlaying {
+      node.play()
+    }
+    let scheduleOptions: AVAudioPlayerNodeBufferOptions = usedInterruptFallback ? .interrupts : []
+    node.scheduleBuffer(buffer, at: nil, options: scheduleOptions, completionHandler: nil)
+
+    let (endNs, overflow) = nowNs.addingReportingOverflow(entry.durationNs)
+    if selectedIndex < busyUntilUptimeNs.count {
+      busyUntilUptimeNs[selectedIndex] = overflow ? UInt64.max : endNs
+    }
     return true
   }
 
-  private func stopAllVoices() {
+  private func stopAllVoices(rearmIfRunning: Bool) {
     for node in voiceNodes {
       if node.engine === engine && node.isPlaying {
         node.stop()
       }
+    }
+    resetVoiceBusyTimestamps()
+    voicesPrimed = false
+    if rearmIfRunning && !isDetached && !isInterrupted && engine.isRunning {
+      primeAllVoicesPlaying(resetBusyTimers: true)
     }
   }
 
@@ -427,6 +687,8 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
     if engine.isRunning {
       engine.stop()
     }
+    resetVoiceBusyTimestamps()
+    voicesPrimed = false
   }
 
   private func disposeMixer() {
@@ -438,8 +700,14 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
       }
     }
     voiceNodes.removeAll()
+    busyUntilUptimeNs.removeAll()
     buffers.removeAll()
+    buffersByIndex = Array(
+      repeating: nil,
+      count: ChuniIosAudioMixer.canonicalKindNames.count
+    )
     nextVoiceIndex = 0
+    voicesPrimed = false
     isGraphConfigured = false
     isInterrupted = false
   }
@@ -679,12 +947,13 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
       switch type {
       case .began:
         self.isInterrupted = true
-        self.stopAllVoices()
+        self.stopAllVoices(rearmIfRunning: false)
         if self.engine.isRunning {
           self.engine.pause()
         }
       case .ended:
         self.isInterrupted = false
+        self.voicesPrimed = false
         self.configureAudioSession(forcePreferences: false)
         _ = self.ensureEngineRunning()
       @unknown default:
@@ -716,7 +985,7 @@ final class ChuniIosAudioMixer: NSObject, FlutterPlugin {
         // Only restore category if another component overrode `.playback` +
         // `.mixWithOthers`, preventing infinite `.categoryChange` loops.
         self.configureAudioSession(forcePreferences: false)
-        if !self.engine.isRunning {
+        if !self.engine.isRunning || !self.voicesPrimed {
           _ = self.ensureEngineRunning()
         }
       }

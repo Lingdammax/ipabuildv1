@@ -251,12 +251,254 @@ class PaintedJudgePopupTelemetry {
   final bool usedSprite;
 }
 
+/// Zero-allocation mutable frame state interface consumed directly by
+/// [Highway3DPainter.paint] during VSync in-place repaints (`super(repaint: ...)`),
+/// allowing 120Hz highway rendering with zero widget tree rebuilds.
+abstract interface class HighwayFrameStateProvider {
+  double get currentTimeMs;
+  double get wallTimeSec;
+  SessionSnapshot get snapshot;
+  InputFrameState get inputState;
+}
+
+/// Reusable zero-GC vertex pool that batches multiple textured quads sharing
+/// a single `ui.Image` into ONE `canvas.drawVertices` submission.
+class _TexturedQuadBatch {
+  _TexturedQuadBatch({int initialCapacity = 32})
+      : _capacity = initialCapacity,
+        _positions = Float32List(initialCapacity * 8),
+        _uvs = Float32List(initialCapacity * 8),
+        _colors = Int32List(initialCapacity * 4),
+        _indices = _buildQuadIndices(initialCapacity);
+
+  static const int _maxQuads = 16383; // Uint16 vertex index ceiling (65535 / 4)
+
+  int _capacity;
+  Float32List _positions;
+  Float32List _uvs;
+  Int32List _colors;
+  Uint16List _indices;
+  int quadCount = 0;
+
+  static Uint16List _buildQuadIndices(int cap) {
+    final idx = Uint16List(cap * 6);
+    for (int i = 0; i < cap; i++) {
+      final v = i * 4;
+      final o = i * 6;
+      idx[o] = v;
+      idx[o + 1] = v + 1;
+      idx[o + 2] = v + 2;
+      idx[o + 3] = v;
+      idx[o + 4] = v + 2;
+      idx[o + 5] = v + 3;
+    }
+    return idx;
+  }
+
+  void reset() {
+    quadCount = 0;
+  }
+
+  void _ensureCapacity(int neededQuads) {
+    if (neededQuads <= _capacity) return;
+    int nextCap = _capacity;
+    while (nextCap < neededQuads) {
+      nextCap *= 2;
+    }
+    if (nextCap > _maxQuads) nextCap = _maxQuads;
+    final newPos = Float32List(nextCap * 8)
+      ..setRange(0, quadCount * 8, _positions);
+    final newUv = Float32List(nextCap * 8)..setRange(0, quadCount * 8, _uvs);
+    final newCol = Int32List(nextCap * 4)..setRange(0, quadCount * 4, _colors);
+    _positions = newPos;
+    _uvs = newUv;
+    _colors = newCol;
+    _indices = _buildQuadIndices(nextCap);
+    _capacity = nextCap;
+  }
+
+  void addQuad(
+    double x0,
+    double y0,
+    double x1,
+    double y1,
+    double x2,
+    double y2,
+    double x3,
+    double y3,
+    double u0,
+    double v0,
+    double u1,
+    double v1,
+    int argb, {
+    int? bottomArgb,
+  }) {
+    if (quadCount >= _maxQuads) return;
+    if (quadCount >= _capacity) {
+      _ensureCapacity(quadCount + 1);
+    }
+    final p = quadCount * 8;
+    _positions[p] = x0;
+    _positions[p + 1] = y0;
+    _positions[p + 2] = x1;
+    _positions[p + 3] = y1;
+    _positions[p + 4] = x2;
+    _positions[p + 5] = y2;
+    _positions[p + 6] = x3;
+    _positions[p + 7] = y3;
+
+    _uvs[p] = u0;
+    _uvs[p + 1] = v0;
+    _uvs[p + 2] = u1;
+    _uvs[p + 3] = v0;
+    _uvs[p + 4] = u1;
+    _uvs[p + 5] = v1;
+    _uvs[p + 6] = u0;
+    _uvs[p + 7] = v1;
+
+    final c = quadCount * 4;
+    final bCol = bottomArgb ?? argb;
+    _colors[c] = argb;
+    _colors[c + 1] = argb;
+    _colors[c + 2] = bCol;
+    _colors[c + 3] = bCol;
+
+    quadCount++;
+  }
+
+  void addRect(Rect dst, Rect src, int argb) {
+    addQuad(
+      dst.left,
+      dst.top,
+      dst.right,
+      dst.top,
+      dst.right,
+      dst.bottom,
+      dst.left,
+      dst.bottom,
+      src.left,
+      src.top,
+      src.right,
+      src.bottom,
+      argb,
+    );
+  }
+
+  void flush(
+    Canvas canvas,
+    ui.Image image,
+    HighwayRenderScratch scratch, {
+    BlendMode blendMode = BlendMode.srcOver,
+    bool repeatY = false,
+  }) {
+    if (quadCount == 0) return;
+    final paint = scratch.texturedQuadPaint
+      ..shader = scratch.shaderFor(image, repeatY: repeatY)
+      ..blendMode = blendMode
+      ..color = const Color(0xFFFFFFFF)
+      ..colorFilter = null;
+    final verts = ui.Vertices.raw(
+      ui.VertexMode.triangles,
+      Float32List.sublistView(_positions, 0, quadCount * 8),
+      textureCoordinates: Float32List.sublistView(_uvs, 0, quadCount * 8),
+      colors: Int32List.sublistView(_colors, 0, quadCount * 4),
+      indices: Uint16List.sublistView(_indices, 0, quadCount * 6),
+    );
+    canvas.drawVertices(verts, BlendMode.modulate, paint);
+    quadCount = 0;
+  }
+}
+
+/// Zero-allocation multi-texture quad batcher grouping same-`ui.Image` quads
+/// (e.g. all visible `tap_04`, `extap_04`, `flick_04` capsules) into 1
+/// `canvas.drawVertices` per unique texture without per-frame Map allocations.
+class _TexturedQuadBatchPool {
+  final List<_TexturedQuadBatch> _batches = <_TexturedQuadBatch>[];
+  final List<ui.Image> _activeImages = <ui.Image>[];
+
+  void reset() {
+    for (int i = 0; i < _activeImages.length; i++) {
+      _batches[i].reset();
+    }
+    _activeImages.clear();
+  }
+
+  _TexturedQuadBatch acquire(ui.Image image) {
+    final activeLen = _activeImages.length;
+    for (int i = 0; i < activeLen; i++) {
+      if (identical(_activeImages[i], image)) {
+        return _batches[i];
+      }
+    }
+    _activeImages.add(image);
+    if (activeLen >= _batches.length) {
+      final batch = _TexturedQuadBatch(initialCapacity: 32);
+      _batches.add(batch);
+      return batch;
+    }
+    final reused = _batches[activeLen]..reset();
+    return reused;
+  }
+
+  void flushAll(
+    Canvas canvas,
+    HighwayRenderScratch scratch, {
+    BlendMode blendMode = BlendMode.srcOver,
+    bool repeatY = false,
+  }) {
+    final activeLen = _activeImages.length;
+    for (int i = 0; i < activeLen; i++) {
+      _batches[i].flush(
+        canvas,
+        _activeImages[i],
+        scratch,
+        blendMode: blendMode,
+        repeatY: repeatY,
+      );
+    }
+    _activeImages.clear();
+  }
+}
+
+class _FallbackGroundCapsuleRecord {
+  const _FallbackGroundCapsuleRecord({
+    required this.family,
+    required this.lane,
+    required this.width,
+    required this.zNorm,
+    required this.depthScale,
+    required this.alpha,
+  });
+
+  final String family;
+  final double lane;
+  final double width;
+  final double zNorm;
+  final double depthScale;
+  final double alpha;
+}
+
+class _FallbackAccentRecord {
+  const _FallbackAccentRecord({
+    required this.isFlick,
+    required this.lane,
+    required this.width,
+    required this.zNorm,
+  });
+
+  final bool isFlick;
+  final double lane;
+  final double width;
+  final double zNorm;
+}
+
 /// Reusable scratch pool shared across frames by [Highway3DPainter].
 ///
-/// Caches `ImageShader` handles, preallocated vertex arrays, combo bounce state,
+/// Caches `ImageShader` handles, preallocated vertex arrays, baked Pass 1
+/// static deck image, cached center-lane `TextPainter`s, combo bounce state,
 /// per-lane KeyBeam envelopes, and Soflan indices for zero-GC 120fps repaints.
 class HighwayRenderScratch {
-  HighwayRenderScratch() {
+  HighwayRenderScratch({this.collectPopupTelemetry = true}) {
     for (int q = 0; q < maxRibbonSlices - 1; q++) {
       final v = q * 2;
       final idx = q * 6;
@@ -285,7 +527,15 @@ class HighwayRenderScratch {
         ChuniColors.judgeMiss,
       ),
     };
+    for (final entry in _judgePainters.entries) {
+      _judgeAlphaPainters[(entry.key.index << 5) | 16] = entry.value;
+    }
   }
+
+  /// Whether [_paintAuthenticJudgePopups] populates [lastPaintedJudgePopups]
+  /// telemetry records each frame. Defaults to `true` for full unit-test
+  /// compatibility; production `GameplayStageView` passes `false` for zero-GC.
+  final bool collectPopupTelemetry;
 
   static final Float64List _identityMat4 = Float64List.fromList(const <double>[
     1, 0, 0, 0,
@@ -329,6 +579,32 @@ class HighwayRenderScratch {
   final Uint16List chevIdx = Uint16List.fromList(
     const <int>[0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4],
   );
+
+  // Reusable multi-quad textured batchers (COMBO/Border/Barlines/KeyBeams/Notes).
+  final _TexturedQuadBatch _singleTexBatch = _TexturedQuadBatch(
+    initialCapacity: 64,
+  );
+  final _TexturedQuadBatchPool _ahtapNoteBatchPool = _TexturedQuadBatchPool();
+  final _TexturedQuadBatchPool _groundNoteBatchPool = _TexturedQuadBatchPool();
+  final _TexturedQuadBatchPool _additiveNoteOverlayBatchPool =
+      _TexturedQuadBatchPool();
+
+  // Zero-alloc ExTap rising sparkle triplet buffer (x, y, radius) x 256.
+  static const int maxExTapSparkles = 256;
+  final Float32List exTapSparkles = Float32List(maxExTapSparkles * 3);
+
+  // Reusable fallback lists (empty in production when full atlas is loaded).
+  final List<_FallbackGroundCapsuleRecord> _fallbackGroundCapsules =
+      <_FallbackGroundCapsuleRecord>[];
+  final List<_FallbackAccentRecord> _fallbackNoteAccents =
+      <_FallbackAccentRecord>[];
+
+  // Reusable KeyBeam hit-impulse scratch arrays (eliminates per-frame allocs).
+  final Float64List laneHitStrength = Float64List(16);
+  final Int32List laneHitColor = Int32List(16);
+
+  // Reusable deduplicated popup selection buffer (eliminates per-frame list).
+  final List<JudgeEvent> selectedJudgePopups = <JudgeEvent>[];
 
   // Preallocated zero-GC continuous ribbon triangle-strip buffers so each
   // Hold / Slide / Spine / Edge-Aura renders in ONE seamless drawVertices call
@@ -463,6 +739,230 @@ class HighwayRenderScratch {
   final Map<ui.Image, ui.ImageShader> _clampShaders = <ui.Image, ui.ImageShader>{};
   final Map<ui.Image, ui.ImageShader> _repeatYShaders = <ui.Image, ui.ImageShader>{};
 
+  // Cached `HighwayProjection` avoiding per-frame trig & object allocation.
+  HighwayProjection? _cachedProj;
+  double _projW = double.nan;
+  double _projH = double.nan;
+  double _projNoteSpeed = double.nan;
+  double _projTrackCover = double.nan;
+  double _projSliderH = double.nan;
+  double _projWidthRatio = double.nan;
+  double _projHeightRatio = double.nan;
+  double _projTilt = double.nan;
+  bool _projHiddenTouchpad = false;
+  double _projHiddenJudgeBottom = double.nan;
+
+  HighwayProjection projectionFor(Size size, GameplaySettings settings) {
+    final cached = _cachedProj;
+    if (cached != null &&
+        _projW == size.width &&
+        _projH == size.height &&
+        _projNoteSpeed == settings.noteSpeed &&
+        _projTrackCover == settings.trackCoverRatio &&
+        _projSliderH == settings.sliderHeightRatio &&
+        _projWidthRatio == settings.highwayWidthRatio &&
+        _projHeightRatio == settings.highwayHeightRatio &&
+        _projTilt == settings.highwayTiltAngle &&
+        _projHiddenTouchpad == settings.hiddenTouchpadMode &&
+        _projHiddenJudgeBottom == settings.hiddenTouchpadJudgeLineBottomRatio) {
+      return cached;
+    }
+    final created = HighwayProjection.fromSettings(
+      viewportSize: size,
+      settings: settings,
+    );
+    _cachedProj = created;
+    _projW = size.width;
+    _projH = size.height;
+    _projNoteSpeed = settings.noteSpeed;
+    _projTrackCover = settings.trackCoverRatio;
+    _projSliderH = settings.sliderHeightRatio;
+    _projWidthRatio = settings.highwayWidthRatio;
+    _projHeightRatio = settings.highwayHeightRatio;
+    _projTilt = settings.highwayTiltAngle;
+    _projHiddenTouchpad = settings.hiddenTouchpadMode;
+    _projHiddenJudgeBottom = settings.hiddenTouchpadJudgeLineBottomRatio;
+    return created;
+  }
+
+  // Cached Pass 1 static deck geometry `ui.Image` (iOS-R5): bakes ONLY steps
+  // 3–5 (dark trapezoid backing, 6/8 perspective `stageDeckFloor` strips,
+  // left/right `stageSideRail`, fixed `notesFieldLineMajor/Minor`), leaving
+  // steps 1–2 (`stageBackground` breathing & `stageRing0/1` rotation) live.
+  ui.Image? _bakedStaticDeckImage;
+  double _deckCacheW = double.nan;
+  double _deckCacheH = double.nan;
+  double _deckCacheTilt = double.nan;
+  double _deckCacheWidthRatio = double.nan;
+  double _deckCacheHeightRatio = double.nan;
+  double _deckCacheSliderRatio = double.nan;
+  bool _deckCacheHiddenTouchpad = false;
+  double _deckCacheHiddenJudgeBottomRatio = double.nan;
+  ui.Image? _deckCacheDeckImg;
+  ui.Image? _deckCacheRailImg;
+  ui.Image? _deckCacheMajorLineImg;
+  ui.Image? _deckCacheMinorLineImg;
+  String _deckCacheLineColor = '';
+
+  ui.Image? get bakedStaticDeckImage => _bakedStaticDeckImage;
+
+  bool matchesStaticDeckKey({
+    required Size size,
+    required HighwayProjection proj,
+    required NoteTextureAtlas atlas,
+  }) {
+    return _bakedStaticDeckImage != null &&
+        _deckCacheW == size.width &&
+        _deckCacheH == size.height &&
+        _deckCacheTilt == proj.effectiveTiltAngleDeg &&
+        _deckCacheWidthRatio == proj.highwayWidthRatio &&
+        _deckCacheHeightRatio == proj.highwayHeightRatio &&
+        _deckCacheSliderRatio == proj.sliderHeightRatio &&
+        _deckCacheHiddenTouchpad == proj.isHiddenTouchpadMode &&
+        _deckCacheHiddenJudgeBottomRatio ==
+            proj.hiddenTouchpadJudgeLineBottomRatio &&
+        identical(_deckCacheDeckImg, atlas.stageDeckFloor) &&
+        identical(_deckCacheRailImg, atlas.stageSideRail) &&
+        identical(_deckCacheMajorLineImg, atlas.notesFieldLineMajor) &&
+        identical(_deckCacheMinorLineImg, atlas.notesFieldLineMinor) &&
+        _deckCacheLineColor == atlas.stageLineColor;
+  }
+
+  void storeBakedStaticDeck({
+    required ui.Image? image,
+    required Size size,
+    required HighwayProjection proj,
+    required NoteTextureAtlas atlas,
+  }) {
+    final prev = _bakedStaticDeckImage;
+    if (prev != null && !identical(prev, image)) {
+      prev.dispose();
+    }
+    _bakedStaticDeckImage = image;
+    _deckCacheW = size.width;
+    _deckCacheH = size.height;
+    _deckCacheTilt = proj.effectiveTiltAngleDeg;
+    _deckCacheWidthRatio = proj.highwayWidthRatio;
+    _deckCacheHeightRatio = proj.highwayHeightRatio;
+    _deckCacheSliderRatio = proj.sliderHeightRatio;
+    _deckCacheHiddenTouchpad = proj.isHiddenTouchpadMode;
+    _deckCacheHiddenJudgeBottomRatio = proj.hiddenTouchpadJudgeLineBottomRatio;
+    _deckCacheDeckImg = atlas.stageDeckFloor;
+    _deckCacheRailImg = atlas.stageSideRail;
+    _deckCacheMajorLineImg = atlas.notesFieldLineMajor;
+    _deckCacheMinorLineImg = atlas.notesFieldLineMinor;
+    _deckCacheLineColor = atlas.stageLineColor;
+  }
+
+  // Cached 8 `TextPainter`s for `_paintCenterLaneJudgeCount`:
+  // 4 static labels laid out once per `refScale`; 4 numeric counters re-laid
+  // out ONLY when their integer count actually changes.
+  static const List<String> _judgeCountLabels = <String>[
+    'JUSTICE CRITICAL',
+    'JUSTICE',
+    'ATTACK',
+    'MISS',
+  ];
+  static const List<Color> _judgeCountColors = <Color>[
+    Color(0xD8FFE885),
+    Color(0xD8FFB347),
+    Color(0xD84ADE80),
+    Color(0xD8F87171),
+  ];
+  static const List<Shadow> _judgeCountShadows = <Shadow>[
+    Shadow(color: Color(0xCC060C18), blurRadius: 4, offset: Offset(0, 1.5)),
+  ];
+  static const List<ui.FontFeature> _tabularFontFeatures = <ui.FontFeature>[
+    ui.FontFeature.tabularFigures(),
+  ];
+
+  double _judgeCountCachedScale = double.nan;
+  final List<TextPainter?> judgeCountLabelPainters =
+      List<TextPainter?>.filled(4, null);
+  final List<TextPainter?> judgeCountValuePainters =
+      List<TextPainter?>.filled(4, null);
+  final Int32List _judgeCountCachedValues =
+      Int32List.fromList(const <int>[-1, -1, -1, -1]);
+  String _judgeCountCachedSummary = '';
+
+  String ensureJudgeCountPainters(
+    double refScale,
+    int jc,
+    int j,
+    int a,
+    int m,
+  ) {
+    final scaleChanged = _judgeCountCachedScale.isNaN ||
+        (refScale - _judgeCountCachedScale).abs() > 1e-4;
+    if (scaleChanged) {
+      _judgeCountCachedScale = refScale;
+      for (int i = 0; i < 4; i++) {
+        judgeCountLabelPainters[i]?.dispose();
+        judgeCountLabelPainters[i] = TextPainter(
+          text: TextSpan(
+            text: _judgeCountLabels[i],
+            style: TextStyle(
+              color: _judgeCountColors[i],
+              fontSize: 15.0 * refScale,
+              fontWeight: FontWeight.w900,
+              letterSpacing: 1.0,
+              shadows: _judgeCountShadows,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+      }
+      _judgeCountCachedValues.fillRange(0, 4, -1);
+    }
+
+    bool anyCountChanged = false;
+    for (int i = 0; i < 4; i++) {
+      final count = i == 0
+          ? jc
+          : (i == 1 ? j : (i == 2 ? a : m));
+      if (judgeCountValuePainters[i] == null ||
+          _judgeCountCachedValues[i] != count) {
+        judgeCountValuePainters[i]?.dispose();
+        judgeCountValuePainters[i] = TextPainter(
+          text: TextSpan(
+            text: '$count',
+            style: TextStyle(
+              color: _judgeCountColors[i],
+              fontSize: 21.0 * refScale,
+              fontWeight: FontWeight.w900,
+              fontFeatures: _tabularFontFeatures,
+              shadows: _judgeCountShadows,
+            ),
+          ),
+          textDirection: TextDirection.ltr,
+        )..layout();
+        _judgeCountCachedValues[i] = count;
+        anyCountChanged = true;
+      }
+    }
+
+    if (anyCountChanged || _judgeCountCachedSummary.isEmpty) {
+      _judgeCountCachedSummary = 'JC:$jc J:$j A:$a M:$m';
+    }
+    return _judgeCountCachedSummary;
+  }
+
+  // PSO warmup state (AND-5b).
+  bool _hasWarmedUpPipelines = false;
+  bool _pipelineWarmupRequested = false;
+
+  bool get hasWarmedUpPipelines => _hasWarmedUpPipelines;
+  bool get isPipelineWarmupRequested => _pipelineWarmupRequested;
+
+  void requestPipelineWarmup() {
+    _pipelineWarmupRequested = true;
+  }
+
+  void markPipelinesWarmedUp() {
+    _hasWarmedUpPipelines = true;
+    _pipelineWarmupRequested = false;
+  }
+
   // Combo bounce tracking across frames.
   int lastComboValue = 0;
   double lastComboBumpTimeMs = -9999.0;
@@ -475,9 +975,8 @@ class HighwayRenderScratch {
   CompiledChart? _cachedChart;
   SoflanChartIndex? _cachedChartIndex;
   late final Map<JudgeKind, TextPainter> _judgePainters;
-  String _lastDeltaLabel = '';
-  Color _lastDeltaColor = Colors.white;
-  TextPainter? _deltaPainter;
+  final Map<int, TextPainter> _judgeAlphaPainters = <int, TextPainter>{};
+  final Map<int, TextPainter> _deltaAlphaPainters = <int, TextPainter>{};
 
   ui.ImageShader shaderFor(ui.Image image, {bool repeatY = false}) {
     final cache = repeatY ? _repeatYShaders : _clampShaders;
@@ -507,55 +1006,129 @@ class HighwayRenderScratch {
   SoflanTimeline timelineFor(CompiledChart chart) =>
       chartIndexFor(chart).timeline;
 
-  TextPainter judgePainterFor(JudgeKind kind) => _judgePainters[kind]!;
+  TextPainter judgePainterFor(JudgeKind kind, {double alpha = 1.0}) {
+    final step = (alpha.clamp(0.0, 1.0) * 16.0).round().clamp(1, 16);
+    if (step == 16) return _judgePainters[kind]!;
+    final key = (kind.index << 5) | step;
+    final existing = _judgeAlphaPainters[key];
+    if (existing != null) return existing;
+    final effAlpha = step / 16.0;
+    final (String text, Color baseColor) = switch (kind) {
+      JudgeKind.justiceCritical => ('JUSTICE CRITICAL', ChuniColors.judgeJCrit),
+      JudgeKind.justice => ('JUSTICE', ChuniColors.judgeJustice),
+      JudgeKind.attack => ('ATTACK', ChuniColors.judgeAttack),
+      JudgeKind.miss => ('MISS', ChuniColors.judgeMiss),
+    };
+    final built = _buildJudgePainter(text, baseColor, alpha: effAlpha);
+    _judgeAlphaPainters[key] = built;
+    return built;
+  }
 
-  TextPainter deltaPainterFor(String label, Color color) {
-    if (_deltaPainter != null &&
-        _lastDeltaLabel == label &&
-        _lastDeltaColor == color) {
-      return _deltaPainter!;
+  TextPainter deltaPainterFor(
+    String label,
+    Color color, {
+    double alpha = 1.0,
+  }) {
+    final step = (alpha.clamp(0.0, 1.0) * 16.0).round().clamp(1, 16);
+    final effAlpha = step / 16.0;
+    final isFast = label == 'FAST';
+    final isLate = label == 'LATE';
+    if (isFast || isLate) {
+      final key = (isFast ? 32 : 0) | step;
+      final cached = _deltaAlphaPainters[key];
+      if (cached != null) return cached;
+      final built = _buildDeltaPainter(label, color, alpha: effAlpha);
+      _deltaAlphaPainters[key] = built;
+      return built;
     }
-    _lastDeltaLabel = label;
-    _lastDeltaColor = color;
-    _deltaPainter = TextPainter(
+    return _buildDeltaPainter(label, color, alpha: effAlpha);
+  }
+
+  static TextPainter _buildDeltaPainter(
+    String label,
+    Color color, {
+    double alpha = 1.0,
+  }) {
+    return TextPainter(
       text: TextSpan(
         text: label,
         style: TextStyle(
-          color: color,
+          color: color.withValues(alpha: alpha),
           fontSize: 13,
           fontWeight: FontWeight.w800,
           letterSpacing: 0.9,
-          shadows: const [
-            Shadow(color: Colors.black, blurRadius: 4, offset: Offset(0, 1)),
-          ],
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    return _deltaPainter!;
-  }
-
-  static TextPainter _buildJudgePainter(String text, Color color) {
-    return TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          color: color,
-          fontSize: 22,
-          fontWeight: FontWeight.w900,
-          letterSpacing: 1.6,
-          shadows: [
-            Shadow(color: color.withValues(alpha: 0.75), blurRadius: 12),
-            const Shadow(
-              color: Colors.black,
+          shadows: <Shadow>[
+            Shadow(
+              color: Colors.black.withValues(alpha: alpha),
               blurRadius: 4,
-              offset: Offset(0, 2),
+              offset: const Offset(0, 1),
             ),
           ],
         ),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
+  }
+
+  static TextPainter _buildJudgePainter(
+    String text,
+    Color color, {
+    double alpha = 1.0,
+  }) {
+    return TextPainter(
+      text: TextSpan(
+        text: text,
+        style: TextStyle(
+          color: color.withValues(alpha: alpha),
+          fontSize: 22,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 1.6,
+          shadows: <Shadow>[
+            Shadow(
+              color: color.withValues(alpha: 0.75 * alpha),
+              blurRadius: 12,
+            ),
+            Shadow(
+              color: Colors.black.withValues(alpha: alpha),
+              blurRadius: 4,
+              offset: const Offset(0, 2),
+            ),
+          ],
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+  }
+
+  /// Releases the baked static deck `ui.Image`, cached `ImageShader` references,
+  /// and cached `TextPainter` native paragraph handles.
+  void dispose() {
+    _bakedStaticDeckImage?.dispose();
+    _bakedStaticDeckImage = null;
+    _deckCacheW = double.nan;
+    _deckCacheH = double.nan;
+    _deckCacheDeckImg = null;
+    _deckCacheRailImg = null;
+    _deckCacheMajorLineImg = null;
+    _deckCacheMinorLineImg = null;
+    _clampShaders.clear();
+    _repeatYShaders.clear();
+    for (int i = 0; i < 4; i++) {
+      judgeCountLabelPainters[i]?.dispose();
+      judgeCountLabelPainters[i] = null;
+      judgeCountValuePainters[i]?.dispose();
+      judgeCountValuePainters[i] = null;
+    }
+    _judgeCountCachedScale = double.nan;
+    _judgeCountCachedValues.fillRange(0, 4, -1);
+    for (final tp in _judgeAlphaPainters.values) {
+      tp.dispose();
+    }
+    _judgeAlphaPainters.clear();
+    for (final tp in _deltaAlphaPainters.values) {
+      tp.dispose();
+    }
+    _deltaAlphaPainters.clear();
   }
 }
 
@@ -565,26 +1138,54 @@ class HighwayRenderScratch {
 class Highway3DPainter extends CustomPainter {
   Highway3DPainter({
     required this.chart,
-    required this.snapshot,
-    required this.inputState,
+    SessionSnapshot? snapshot,
+    InputFrameState? inputState,
     required this.settings,
-    required this.currentTimeMs,
+    double? currentTimeMs,
     this.shaderHost,
     this.textureAtlas,
     HighwayRenderScratch? scratch,
-    this.wallTimeSec = 0.0,
-    super.repaint,
-  }) : scratch = scratch ?? HighwayRenderScratch();
+    double wallTimeSec = 0.0,
+    this.frameStateProvider,
+    this.warmupPipelineOnFirstPaint = false,
+    Listenable? repaint,
+  })  : assert(
+          frameStateProvider != null ||
+              (snapshot != null && inputState != null && currentTimeMs != null),
+          'Provide either frameStateProvider or snapshot/inputState/currentTimeMs.',
+        ),
+        _staticSnapshot = snapshot,
+        _staticInputState = inputState,
+        _staticCurrentTimeMs = currentTimeMs ?? 0.0,
+        _staticWallTimeSec = wallTimeSec,
+        scratch = scratch ?? HighwayRenderScratch(),
+        super(
+          repaint: repaint ??
+              (frameStateProvider is Listenable
+                  ? frameStateProvider as Listenable
+                  : null),
+        );
 
   final CompiledChart chart;
-  final SessionSnapshot snapshot;
-  final InputFrameState inputState;
+  final SessionSnapshot? _staticSnapshot;
+  final InputFrameState? _staticInputState;
   final GameplaySettings settings;
-  final double currentTimeMs;
+  final double _staticCurrentTimeMs;
   final HighwayShaderHost? shaderHost;
   final NoteTextureAtlas? textureAtlas;
   final HighwayRenderScratch scratch;
-  final double wallTimeSec;
+  final double _staticWallTimeSec;
+  final HighwayFrameStateProvider? frameStateProvider;
+  final bool warmupPipelineOnFirstPaint;
+
+  SessionSnapshot get snapshot =>
+      frameStateProvider?.snapshot ?? _staticSnapshot!;
+  InputFrameState get inputState =>
+      frameStateProvider?.inputState ?? _staticInputState!;
+  double get currentTimeMs =>
+      frameStateProvider?.currentTimeMs ?? _staticCurrentTimeMs;
+  double get wallTimeSec =>
+      frameStateProvider?.wallTimeSec ?? _staticWallTimeSec;
 
   // Painter's Algorithm layer IDs (`specs/highway_3d_sync.md` Section 3.4)
   static const int _layerRibbons = 0;
@@ -602,16 +1203,208 @@ class Highway3DPainter extends CustomPainter {
   static const double _hitColumnDurationMs = 240.0;
   static const double _exBurstDurationMs = 340.0;
 
+  // Reused constant ColorFilters for Hold/Slide active sparks (zero alloc).
+  static const ColorFilter _slideSparkFilter =
+      ColorFilter.mode(Color(0xFF00E5FF), BlendMode.modulate);
+  static const ColorFilter _holdSparkFilter =
+      ColorFilter.mode(Color(0xFFFFD54F), BlendMode.modulate);
+
+  // Tiny preallocated 1x1 vertices for zero-visual-impact Vulkan/Metal PSO warmup.
+  static final Float32List _warmupPos = Float32List.fromList(const <double>[
+    0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
+  ]);
+  static final Float32List _warmupUv = Float32List.fromList(const <double>[
+    0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0,
+  ]);
+  static final Int32List _warmupCol = Int32List.fromList(const <int>[
+    0x01FFFFFF, 0x01FFFFFF, 0x01FFFFFF, 0x01FFFFFF,
+  ]);
+  static final Uint16List _warmupIdx = Uint16List.fromList(const <int>[
+    0, 1, 2, 0, 2, 3,
+  ]);
+  static const Rect _warmupClipRect = Rect.fromLTWH(0.0, 0.0, 1.0, 1.0);
+  static const Color _warmupAlphaColor = Color.fromRGBO(255, 255, 255, 0.004);
+
+  /// Performs a zero-visual-impact Vulkan/Metal PSO (pipeline state object)
+  /// warmup pass by drawing tiny 1x1 clipped primitives at `alpha = 0.004`
+  /// covering `Vertices.raw + BlendMode.modulate` (`srcOver` & `plus`),
+  /// `drawImageRect + BlendMode.plus`, `drawImageRect + ColorFilter.mode`,
+  /// untextured `Vertices.raw + BlendMode.dst`, and the optional runtime
+  /// [shader] once before playback begins (AND-5b).
+  static void paintPipelineWarmup(
+    Canvas canvas,
+    NoteTextureAtlas? atlas, [
+    ui.FragmentShader? shader,
+    HighwayRenderScratch? scratch,
+  ]) {
+    final ui.Image? sampleImg = atlas?.resolveNoteTexture('tap', 4)?.image ??
+        atlas?.stageDeckFloor ??
+        atlas?.stageBackground ??
+        atlas?.comboDigits ??
+        atlas?.judgeTextAtlas ??
+        atlas?.tapKeyBeam ??
+        atlas?.holdJoint ??
+        atlas?.slideKeepRing;
+
+    canvas.save();
+    canvas.clipRect(_warmupClipRect);
+
+    final paint = Paint()
+      ..isAntiAlias = true
+      ..filterQuality = FilterQuality.medium;
+
+    // 1. Untextured Vertices.raw + BlendMode.dst (ZeroGcQuadBatch pipeline)
+    final untexturedVerts = ui.Vertices.raw(
+      ui.VertexMode.triangles,
+      _warmupPos,
+      colors: _warmupCol,
+      indices: _warmupIdx,
+    );
+    paint
+      ..shader = null
+      ..blendMode = BlendMode.srcOver
+      ..color = _warmupAlphaColor
+      ..colorFilter = null;
+    canvas.drawVertices(untexturedVerts, BlendMode.dst, paint);
+
+    if (sampleImg != null) {
+      final imgShader = scratch != null
+          ? scratch.shaderFor(sampleImg, repeatY: false)
+          : ui.ImageShader(
+              sampleImg,
+              TileMode.clamp,
+              TileMode.clamp,
+              HighwayRenderScratch._identityMat4,
+              filterQuality: FilterQuality.medium,
+            );
+      final texturedVerts = ui.Vertices.raw(
+        ui.VertexMode.triangles,
+        _warmupPos,
+        textureCoordinates: _warmupUv,
+        colors: _warmupCol,
+        indices: _warmupIdx,
+      );
+
+      // 2. Textured Vertices.raw + BlendMode.modulate (srcOver: notes/ribbons/combo)
+      paint
+        ..shader = imgShader
+        ..blendMode = BlendMode.srcOver
+        ..color = const Color(0xFFFFFFFF)
+        ..colorFilter = null;
+      canvas.drawVertices(texturedVerts, BlendMode.modulate, paint);
+
+      // 3. Textured Vertices.raw + BlendMode.modulate (plus: KeyBeams/shimmer/glows)
+      paint.blendMode = BlendMode.plus;
+      canvas.drawVertices(texturedVerts, BlendMode.modulate, paint);
+
+      final src1x1 = Rect.fromLTWH(
+        0.0,
+        0.0,
+        math.min(1.0, sampleImg.width.toDouble()),
+        math.min(1.0, sampleImg.height.toDouble()),
+      );
+
+      // 4. drawImageRect + BlendMode.plus (stage rings, starbursts, flares)
+      paint
+        ..shader = null
+        ..blendMode = BlendMode.plus
+        ..color = _warmupAlphaColor
+        ..colorFilter = null;
+      canvas.drawImageRect(sampleImg, src1x1, _warmupClipRect, paint);
+
+      // 5. drawImageRect + ColorFilter.mode (plus & srcOver: Hold/Slide sparks)
+      paint
+        ..blendMode = BlendMode.plus
+        ..color = _warmupAlphaColor
+        ..colorFilter = _slideSparkFilter;
+      canvas.drawImageRect(sampleImg, src1x1, _warmupClipRect, paint);
+
+      paint
+        ..blendMode = BlendMode.srcOver
+        ..colorFilter = _holdSparkFilter;
+      canvas.drawImageRect(sampleImg, src1x1, _warmupClipRect, paint);
+      paint.colorFilter = null;
+    }
+
+    // 6. Optional FragmentShader warmup (`shaders/highway_3d.frag`)
+    if (shader != null) {
+      try {
+        for (int i = 0; i < HighwayShaderUniforms.totalFloats; i++) {
+          shader.setFloat(i, 0.0);
+        }
+        shader.setFloat(HighwayShaderUniforms.viewportWidth, 1.0);
+        shader.setFloat(HighwayShaderUniforms.viewportHeight, 1.0);
+        shader.setFloat(HighwayShaderUniforms.camHeight, HighwayProjection.camHeight);
+        shader.setFloat(HighwayShaderUniforms.camBack, HighwayProjection.camBack);
+        shader.setFloat(HighwayShaderUniforms.camSinTheta, HighwayProjection.sinTheta);
+        shader.setFloat(HighwayShaderUniforms.camCosTheta, HighwayProjection.cosTheta);
+        shader.setFloat(HighwayShaderUniforms.projFx, HighwayProjection.fx);
+        shader.setFloat(HighwayShaderUniforms.projFy, HighwayProjection.fy);
+        shader.setFloat(HighwayShaderUniforms.projZFar, HighwayProjection.zFar);
+        shader.setFloat(HighwayShaderUniforms.projZCover, HighwayProjection.zFar);
+        shader.setFloat(HighwayShaderUniforms.measureIntervalZ, 1.0);
+        shader.setFloat(HighwayShaderUniforms.hitBurst0Lane, -1.0);
+        shader.setFloat(HighwayShaderUniforms.hitBurst1Lane, -1.0);
+        shader.setFloat(HighwayShaderUniforms.hitBurst2Lane, -1.0);
+        shader.setFloat(HighwayShaderUniforms.hitBurst3Lane, -1.0);
+        paint
+          ..shader = shader
+          ..blendMode = BlendMode.srcOver
+          ..color = _warmupAlphaColor
+          ..colorFilter = null;
+        canvas.drawRect(_warmupClipRect, paint);
+      } catch (_) {
+        // Ignore shader warmup errors on fallback backends.
+      }
+    }
+
+    canvas.restore();
+    scratch?.markPipelinesWarmedUp();
+  }
+
+  /// Executes [paintPipelineWarmup] synchronously onto a tiny 4x4 offscreen
+  /// `ui.PictureRecorder` -> `toImageSync(4, 4)` surface and disposes it
+  /// immediately so Vulkan/Metal drivers precompile PSOs during song boot
+  /// before BGM playback starts. Safe no-op in headless/unsupported backends.
+  static void runOffscreenPipelineWarmup(
+    NoteTextureAtlas? atlas, [
+    ui.FragmentShader? shader,
+    HighwayRenderScratch? scratch,
+  ]) {
+    if (scratch != null && scratch.hasWarmedUpPipelines) return;
+    ui.Picture? picture;
+    ui.Image? image;
+    try {
+      final recorder = ui.PictureRecorder();
+      final canvas = Canvas(recorder, const Rect.fromLTWH(0.0, 0.0, 4.0, 4.0));
+      paintPipelineWarmup(canvas, atlas, shader, scratch);
+      picture = recorder.endRecording();
+      image = picture.toImageSync(4, 4);
+    } catch (_) {
+      // Safe no-op on environments without synchronous rasterizer support.
+    } finally {
+      image?.dispose();
+      picture?.dispose();
+    }
+  }
+
   double get _timeSec => wallTimeSec > 0 ? wallTimeSec : currentTimeMs * 0.001;
 
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 1.0 || size.height <= 1.0) return;
 
-    final proj = HighwayProjection.fromSettings(
-      viewportSize: size,
-      settings: settings,
-    );
+    if ((warmupPipelineOnFirstPaint || scratch.isPipelineWarmupRequested) &&
+        !scratch.hasWarmedUpPipelines) {
+      paintPipelineWarmup(
+        canvas,
+        textureAtlas,
+        shaderHost?.shader,
+        scratch,
+      );
+    }
+
+    final proj = scratch.projectionFor(size, settings);
     final chartIdx = scratch.chartIndexFor(chart);
     final timeline = chartIdx.timeline;
     final nowVisualMs = timeline.visualPositionMs(currentTimeMs);
@@ -968,205 +1761,40 @@ class Highway3DPainter extends CustomPainter {
       canvas.restore();
     }
 
-    // 3. Translucent 3D Highway Deck Trapezoid (keeps outer stage vivid!)
-    final zNear = proj.deckBottomZNorm;
-    const zFar = 1.0;
-
-    final deckTopL = proj.projectDeckGround(0.0, zFar);
-    final deckTopR = proj.projectDeckGround(16.0, zFar);
-    final deckBotR = proj.projectDeckGround(16.0, zNear);
-    final deckBotL = proj.projectDeckGround(0.0, zNear);
-
-    final deckPath = scratch.scratchPath
-      ..reset()
-      ..moveTo(deckTopL.x, deckTopL.y)
-      ..lineTo(deckTopR.x, deckTopR.y)
-      ..lineTo(deckBotR.x, deckBotR.y)
-      ..lineTo(deckBotL.x, deckBotL.y)
-      ..close();
-
-    // Dark translucent smoked-glass backing STRICTLY inside highway lanes 0..16
-    scratch.fillPaint
-      ..shader = LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: <Color>[
-          const Color(0x9E0B1020),
-          const Color(0xC2090E1C),
-          const Color(0xCC0D1324),
-        ],
-      ).createShader(
-        Rect.fromLTRB(deckBotL.x, deckTopL.y, deckBotR.x, deckBotL.y),
-      )
-      ..blendMode = BlendMode.srcOver;
-    canvas.drawPath(deckPath, scratch.fillPaint);
-    scratch.fillPaint.shader = null;
-
-    // Textured `nf_*.afb` deck floor (`512x1024`) projected in perspective strips
-    final deckImg = atlas.stageDeckFloor;
-    if (deckImg != null) {
-      final strips = proj.isHiddenTouchpadMode ? 8 : 6;
-      final imgW = deckImg.width.toDouble();
-      final imgH = deckImg.height.toDouble();
-      for (int s = 0; s < strips; s++) {
-        final t0 = s / strips;
-        final t1 = (s + 1) / strips;
-        final za = zNear + (zFar - zNear) * t0;
-        final zb = zNear + (zFar - zNear) * t1;
-        final pAL = proj.projectDeckGround(0.0, za);
-        final pAR = proj.projectDeckGround(16.0, za);
-        final pBL = proj.projectDeckGround(0.0, zb);
-        final pBR = proj.projectDeckGround(16.0, zb);
-        final vTop = (1.0 - t1) * imgH;
-        final vBot = (1.0 - t0) * imgH;
-        _drawTexturedQuad(
-          canvas,
-          deckImg,
-          Rect.fromLTRB(0, vTop, imgW, vBot),
-          pBL.x,
-          pBL.y,
-          pBR.x,
-          pBR.y,
-          pAR.x,
-          pAR.y,
-          pAL.x,
-          pAL.y,
-          argb: 0xCCFFFFFF,
-          blendMode: BlendMode.srcOver,
-        );
-      }
-    }
-
-    // 4. Flanking Golden Metallic Side Rails (`nf_*.afb` DDS[2], `32x512`)
-    final railImg = atlas.stageSideRail;
-    if (railImg != null) {
-      final railRect = Rect.fromLTWH(
-        0,
-        0,
-        railImg.width.toDouble(),
-        railImg.height.toDouble(),
+    // 3–5. Pure static highway deck geometry (dark trapezoid backing,
+    // 6/8 perspective `stageDeckFloor` slices, flanking golden `stageSideRail`,
+    // and fixed `notesFieldLineMajor/Minor` 16-lane dividers) baked once into
+    // a cached `ui.Image` keyed by geometry & texture identities (iOS-R5).
+    final bakedDeck = _ensureBakedStaticDeck(size, proj, atlas);
+    if (bakedDeck != null) {
+      scratch.texturePaint
+        ..blendMode = BlendMode.srcOver
+        ..color = const Color(0xFFFFFFFF)
+        ..colorFilter = null;
+      canvas.drawImageRect(
+        bakedDeck,
+        Rect.fromLTWH(
+          0.0,
+          0.0,
+          bakedDeck.width.toDouble(),
+          bakedDeck.height.toDouble(),
+        ),
+        rect,
+        scratch.texturePaint,
       );
-      const railSpanL = 0.48;
-      // Left rail: [-0.48 .. 0.0]
-      final lTL = proj.projectDeckGround(-railSpanL, zFar);
-      final lTR = proj.projectDeckGround(0.0, zFar);
-      final lBR = proj.projectDeckGround(0.0, zNear);
-      final lBL = proj.projectDeckGround(-railSpanL, zNear);
-      _drawTexturedQuad(
-        canvas,
-        railImg,
-        railRect,
-        lTL.x,
-        lTL.y,
-        lTR.x,
-        lTR.y,
-        lBR.x,
-        lBR.y,
-        lBL.x,
-        lBL.y,
-        argb: 0xF2FFFFFF,
-      );
-      // Right rail: [16.0 .. 16.48] (mirrored UV horizontally)
-      final rTL = proj.projectDeckGround(16.0, zFar);
-      final rTR = proj.projectDeckGround(16.0 + railSpanL, zFar);
-      final rBR = proj.projectDeckGround(16.0 + railSpanL, zNear);
-      final rBL = proj.projectDeckGround(16.0, zNear);
-      _drawTexturedQuad(
-        canvas,
-        railImg,
-        Rect.fromLTRB(railRect.right, railRect.top, railRect.left, railRect.bottom),
-        rTL.x,
-        rTL.y,
-        rTR.x,
-        rTR.y,
-        rBR.x,
-        rBR.y,
-        rBL.x,
-        rBL.y,
-        argb: 0xF2FFFFFF,
-      );
-    }
-
-    // 5. Stage-colored 16-lane highway dividers (`chu_notesfield_line_<color>_*`)
-    final lineColor = _stageLineColorValue(atlas.stageLineColor);
-    final majorTex = atlas.notesFieldLineMajor;
-    final minorTex = atlas.notesFieldLineMinor;
-
-    for (int i = 0; i <= HighwayProjection.laneCount; i++) {
-      final isEdge = i == 0 || i == HighwayProjection.laneCount;
-      final isMajor = (i % 4) == 0;
-      final isOctave = (i % 2) == 0;
-
-      if (majorTex != null && (isEdge || isMajor)) {
-        final halfW = isEdge ? 0.16 : 0.10;
-        final tl = proj.projectDeckGround(i - halfW, zFar);
-        final tr = proj.projectDeckGround(i + halfW, zFar);
-        final br = proj.projectDeckGround(i + halfW, zNear);
-        final bl = proj.projectDeckGround(i - halfW, zNear);
-        _drawTexturedQuad(
-          canvas,
-          majorTex,
-          Rect.fromLTRB(26, 0, 38, majorTex.height.toDouble()),
-          tl.x,
-          tl.y,
-          tr.x,
-          tr.y,
-          br.x,
-          br.y,
-          bl.x,
-          bl.y,
-          argb: isEdge ? 0xE6FFFFFF : 0xB8FFFFFF,
-          blendMode: BlendMode.plus,
-        );
-      } else if (minorTex != null && isOctave) {
-        const halfW = 0.06;
-        final tl = proj.projectDeckGround(i - halfW, zFar);
-        final tr = proj.projectDeckGround(i + halfW, zFar);
-        final br = proj.projectDeckGround(i + halfW, zNear);
-        final bl = proj.projectDeckGround(i - halfW, zNear);
-        _drawTexturedQuad(
-          canvas,
-          minorTex,
-          Rect.fromLTRB(4, 1, 12, minorTex.height.toDouble()),
-          tl.x,
-          tl.y,
-          tr.x,
-          tr.y,
-          br.x,
-          br.y,
-          bl.x,
-          bl.y,
-          argb: 0x70FFFFFF,
-          blendMode: BlendMode.plus,
-        );
-      } else {
-        final top = proj.projectDeckGround(i.toDouble(), zFar);
-        final bot = proj.projectDeckGround(i.toDouble(), zNear);
-        scratch.strokePaint
-          ..color = lineColor.withValues(
-            alpha: isEdge
-                ? 0.90
-                : isMajor
-                    ? 0.52
-                    : isOctave
-                        ? 0.30
-                        : 0.14,
-          )
-          ..strokeWidth = isEdge
-              ? 2.4
-              : isMajor
-                  ? 1.5
-                  : 0.85;
-        canvas.drawLine(top.offset, bot.offset, scratch.strokePaint);
-      }
+    } else {
+      _paintStaticDeckGeometry(canvas, proj, atlas);
     }
 
     // 6. Scrolling Measure Barlines (`chu_barline_white_v10.svo` `64x8`)
+    final zNear = proj.deckBottomZNorm;
+    final lineColor = _stageLineColorValue(atlas.stageLineColor);
     final bpm = chart.baseBpm > 1.0 ? chart.baseBpm : 120.0;
     final msPerBeat = 60000.0 / bpm;
     final firstBeatIndex = (nowVisualMs / msPerBeat).floor();
     final maxBeatsAhead = (proj.visibleDurationMs / msPerBeat).ceil() + 2;
     final barTex = atlas.barLineWhite;
+    final barBatch = scratch._singleTexBatch..reset();
 
     for (int b = firstBeatIndex; b <= firstBeatIndex + maxBeatsAhead; b++) {
       final isMeasure = (b % 4) == 0;
@@ -1183,10 +1811,7 @@ class Highway3DPainter extends CustomPainter {
         final br = proj.projectGround(16.0, math.max(zNear, z - dz));
         final bl = proj.projectGround(0.0, math.max(zNear, z - dz));
         final aByte = (alpha * 225).round().clamp(0, 255);
-        _drawTexturedQuad(
-          canvas,
-          barTex,
-          Rect.fromLTWH(0, 0, barTex.width.toDouble(), barTex.height.toDouble()),
+        barBatch.addQuad(
           tl.x,
           tl.y,
           tr.x,
@@ -1195,8 +1820,11 @@ class Highway3DPainter extends CustomPainter {
           br.y,
           bl.x,
           bl.y,
-          argb: (aByte << 24) | 0x00FFFFFF,
-          blendMode: BlendMode.srcOver,
+          0.0,
+          0.0,
+          barTex.width.toDouble(),
+          barTex.height.toDouble(),
+          (aByte << 24) | 0x00FFFFFF,
         );
       } else {
         final left = proj.projectGround(0.0, z);
@@ -1207,6 +1835,9 @@ class Highway3DPainter extends CustomPainter {
           ..strokeWidth = (isMeasure ? 1.8 : 0.9) * math.max(0.4, left.scale);
         canvas.drawLine(left.offset, right.offset, scratch.strokePaint);
       }
+    }
+    if (barTex != null && barBatch.quadCount > 0) {
+      barBatch.flush(canvas, barTex, scratch, blendMode: BlendMode.srcOver);
     }
 
     // 7. 3D Ground-Plane Track Cover (`CHU_UI_Fieldwall_0003.dds`, `Z > zCover`)
@@ -1271,6 +1902,278 @@ class Highway3DPainter extends CustomPainter {
         ..strokeWidth = 5.0;
       canvas.drawLine(tl.offset, bl.offset, scratch.strokePaint);
       canvas.drawLine(tr.offset, br.offset, scratch.strokePaint);
+    }
+  }
+
+  /// Ensures Pass 1 pure-static deck geometry (steps 3–5) is baked into a
+  /// cached `ui.Image` on [scratch], returning `null` to fall back cleanly to
+  /// live drawing if synchronous rasterization is unavailable.
+  ui.Image? _ensureBakedStaticDeck(
+    Size size,
+    HighwayProjection proj,
+    NoteTextureAtlas atlas,
+  ) {
+    if (scratch.matchesStaticDeckKey(size: size, proj: proj, atlas: atlas)) {
+      return scratch.bakedStaticDeckImage;
+    }
+
+    double bakeScale = 1.0;
+    final views = ui.PlatformDispatcher.instance.views;
+    if (views.isNotEmpty) {
+      final dpr = views.first.devicePixelRatio;
+      if (dpr > 1.0 && size.width < 1200.0) {
+        bakeScale = math.min(dpr, math.min(1.5, 1600.0 / size.width));
+      }
+    }
+    final bakeW = (size.width * bakeScale).round().clamp(1, 2048);
+    final bakeH = (size.height * bakeScale).round().clamp(1, 2048);
+
+    ui.Picture? picture;
+    try {
+      final recorder = ui.PictureRecorder();
+      final bakeCanvas = Canvas(
+        recorder,
+        Rect.fromLTWH(0.0, 0.0, bakeW.toDouble(), bakeH.toDouble()),
+      );
+      bakeCanvas.scale(bakeW / size.width, bakeH / size.height);
+      _paintStaticDeckGeometry(bakeCanvas, proj, atlas);
+      picture = recorder.endRecording();
+      final baked = picture.toImageSync(bakeW, bakeH);
+      scratch.storeBakedStaticDeck(
+        image: baked,
+        size: size,
+        proj: proj,
+        atlas: atlas,
+      );
+      return baked;
+    } catch (_) {
+      scratch.storeBakedStaticDeck(
+        image: null,
+        size: size,
+        proj: proj,
+        atlas: atlas,
+      );
+      return null;
+    } finally {
+      picture?.dispose();
+    }
+  }
+
+  /// Paints Pass 1 steps 3–5 pure static geometry (dark smoked-glass deck
+  /// trapezoid, 6/8 perspective `stageDeckFloor` slices, left/right golden
+  /// `stageSideRail`, and fixed 16-lane `notesFieldLineMajor/Minor` dividers).
+  void _paintStaticDeckGeometry(
+    Canvas canvas,
+    HighwayProjection proj,
+    NoteTextureAtlas atlas,
+  ) {
+    final zNear = proj.deckBottomZNorm;
+    const zFar = 1.0;
+
+    // 3. Translucent 3D Highway Deck Trapezoid (keeps outer stage vivid!)
+    final deckTopL = proj.projectDeckGround(0.0, zFar);
+    final deckTopR = proj.projectDeckGround(16.0, zFar);
+    final deckBotR = proj.projectDeckGround(16.0, zNear);
+    final deckBotL = proj.projectDeckGround(0.0, zNear);
+
+    final deckPath = scratch.scratchPath
+      ..reset()
+      ..moveTo(deckTopL.x, deckTopL.y)
+      ..lineTo(deckTopR.x, deckTopR.y)
+      ..lineTo(deckBotR.x, deckBotR.y)
+      ..lineTo(deckBotL.x, deckBotL.y)
+      ..close();
+
+    scratch.fillPaint
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: <Color>[
+          Color(0x9E0B1020),
+          Color(0xC2090E1C),
+          Color(0xCC0D1324),
+        ],
+      ).createShader(
+        Rect.fromLTRB(deckBotL.x, deckTopL.y, deckBotR.x, deckBotL.y),
+      )
+      ..blendMode = BlendMode.srcOver;
+    canvas.drawPath(deckPath, scratch.fillPaint);
+    scratch.fillPaint.shader = null;
+
+    // Textured `nf_*.afb` deck floor (`512x1024`) projected in perspective strips
+    final deckImg = atlas.stageDeckFloor;
+    if (deckImg != null) {
+      final strips = proj.isHiddenTouchpadMode ? 8 : 6;
+      final imgW = deckImg.width.toDouble();
+      final imgH = deckImg.height.toDouble();
+      final batch = scratch._singleTexBatch..reset();
+      for (int s = 0; s < strips; s++) {
+        final t0 = s / strips;
+        final t1 = (s + 1) / strips;
+        final za = zNear + (zFar - zNear) * t0;
+        final zb = zNear + (zFar - zNear) * t1;
+        final pAL = proj.projectDeckGround(0.0, za);
+        final pAR = proj.projectDeckGround(16.0, za);
+        final pBL = proj.projectDeckGround(0.0, zb);
+        final pBR = proj.projectDeckGround(16.0, zb);
+        final vTop = (1.0 - t1) * imgH;
+        final vBot = (1.0 - t0) * imgH;
+        batch.addQuad(
+          pBL.x,
+          pBL.y,
+          pBR.x,
+          pBR.y,
+          pAR.x,
+          pAR.y,
+          pAL.x,
+          pAL.y,
+          0.0,
+          vTop,
+          imgW,
+          vBot,
+          0xCCFFFFFF,
+        );
+      }
+      batch.flush(canvas, deckImg, scratch, blendMode: BlendMode.srcOver);
+    }
+
+    // 4. Flanking Golden Metallic Side Rails (`nf_*.afb` DDS[2], `32x512`)
+    final railImg = atlas.stageSideRail;
+    if (railImg != null) {
+      final railW = railImg.width.toDouble();
+      final railH = railImg.height.toDouble();
+      const railSpanL = 0.48;
+      final batch = scratch._singleTexBatch..reset();
+      // Left rail: [-0.48 .. 0.0]
+      final lTL = proj.projectDeckGround(-railSpanL, zFar);
+      final lTR = proj.projectDeckGround(0.0, zFar);
+      final lBR = proj.projectDeckGround(0.0, zNear);
+      final lBL = proj.projectDeckGround(-railSpanL, zNear);
+      batch.addQuad(
+        lTL.x,
+        lTL.y,
+        lTR.x,
+        lTR.y,
+        lBR.x,
+        lBR.y,
+        lBL.x,
+        lBL.y,
+        0.0,
+        0.0,
+        railW,
+        railH,
+        0xF2FFFFFF,
+      );
+      // Right rail: [16.0 .. 16.48] (mirrored UV horizontally)
+      final rTL = proj.projectDeckGround(16.0, zFar);
+      final rTR = proj.projectDeckGround(16.0 + railSpanL, zFar);
+      final rBR = proj.projectDeckGround(16.0 + railSpanL, zNear);
+      final rBL = proj.projectDeckGround(16.0, zNear);
+      batch.addQuad(
+        rTL.x,
+        rTL.y,
+        rTR.x,
+        rTR.y,
+        rBR.x,
+        rBR.y,
+        rBL.x,
+        rBL.y,
+        railW,
+        0.0,
+        0.0,
+        railH,
+        0xF2FFFFFF,
+      );
+      batch.flush(canvas, railImg, scratch, blendMode: BlendMode.srcOver);
+    }
+
+    // 5. Stage-colored 16-lane highway dividers (`chu_notesfield_line_<color>_*`)
+    final lineColor = _stageLineColorValue(atlas.stageLineColor);
+    final majorTex = atlas.notesFieldLineMajor;
+    final minorTex = atlas.notesFieldLineMinor;
+
+    if (majorTex != null) {
+      final majorH = majorTex.height.toDouble();
+      final batch = scratch._singleTexBatch..reset();
+      for (int i = 0; i <= HighwayProjection.laneCount; i += 4) {
+        final isEdge = i == 0 || i == HighwayProjection.laneCount;
+        final halfW = isEdge ? 0.16 : 0.10;
+        final tl = proj.projectDeckGround(i - halfW, zFar);
+        final tr = proj.projectDeckGround(i + halfW, zFar);
+        final br = proj.projectDeckGround(i + halfW, zNear);
+        final bl = proj.projectDeckGround(i - halfW, zNear);
+        batch.addQuad(
+          tl.x,
+          tl.y,
+          tr.x,
+          tr.y,
+          br.x,
+          br.y,
+          bl.x,
+          bl.y,
+          26.0,
+          0.0,
+          38.0,
+          majorH,
+          isEdge ? 0xE6FFFFFF : 0xB8FFFFFF,
+        );
+      }
+      batch.flush(canvas, majorTex, scratch, blendMode: BlendMode.plus);
+    }
+
+    if (minorTex != null) {
+      final minorH = minorTex.height.toDouble();
+      final batch = scratch._singleTexBatch..reset();
+      for (int i = 2; i < HighwayProjection.laneCount; i += 4) {
+        const halfW = 0.06;
+        final tl = proj.projectDeckGround(i - halfW, zFar);
+        final tr = proj.projectDeckGround(i + halfW, zFar);
+        final br = proj.projectDeckGround(i + halfW, zNear);
+        final bl = proj.projectDeckGround(i - halfW, zNear);
+        batch.addQuad(
+          tl.x,
+          tl.y,
+          tr.x,
+          tr.y,
+          br.x,
+          br.y,
+          bl.x,
+          bl.y,
+          4.0,
+          1.0,
+          12.0,
+          minorH,
+          0x70FFFFFF,
+        );
+      }
+      batch.flush(canvas, minorTex, scratch, blendMode: BlendMode.plus);
+    }
+
+    scratch.strokePaint.blendMode = BlendMode.srcOver;
+    for (int i = 0; i <= HighwayProjection.laneCount; i++) {
+      final isEdge = i == 0 || i == HighwayProjection.laneCount;
+      final isMajor = (i % 4) == 0;
+      final isOctave = (i % 2) == 0;
+      if (majorTex != null && (isEdge || isMajor)) continue;
+      if (minorTex != null && isOctave) continue;
+      final top = proj.projectDeckGround(i.toDouble(), zFar);
+      final bot = proj.projectDeckGround(i.toDouble(), zNear);
+      scratch.strokePaint
+        ..color = lineColor.withValues(
+          alpha: isEdge
+              ? 0.90
+              : isMajor
+                  ? 0.52
+                  : isOctave
+                      ? 0.30
+                      : 0.14,
+        )
+        ..strokeWidth = isEdge
+            ? 2.4
+            : isMajor
+                ? 1.5
+                : 0.85;
+      canvas.drawLine(top.offset, bot.offset, scratch.strokePaint);
     }
   }
 
@@ -1376,6 +2279,8 @@ class Highway3DPainter extends CustomPainter {
         : const Color(0xE0FF6B81);
 
     // 1. Authentic `chu_count_border.afb` Rank Border header (`RANK SSS+` / `RANK SSS`)
+    const int shadowArgb = 0x70060C18;
+    final int tintArgb = tint.toARGB32();
     final borderImg = atlas?.borderLabels;
     final labelH = 30.0 * refScale;
     if (borderImg != null) {
@@ -1388,28 +2293,10 @@ class Highway3DPainter extends CustomPainter {
         width: labelW,
         height: labelH,
       );
-      final shadowPaint = scratch.texturePaint
-        ..blendMode = BlendMode.srcOver
-        ..color = const Color(0x70FFFFFF)
-        ..colorFilter = const ColorFilter.mode(
-          Color(0xFF060C18),
-          BlendMode.srcATop,
-        );
-      canvas.drawImageRect(
-        borderImg,
-        src,
-        dst.shift(Offset(0, 3.0 * refScale)),
-        shadowPaint,
-      );
-      final labelPaint = scratch.texturePaint
-        ..blendMode = BlendMode.srcOver
-        ..color = Color.fromRGBO(255, 255, 255, tint.a)
-        ..colorFilter = ColorFilter.mode(
-          tint.withValues(alpha: 1.0),
-          BlendMode.modulate,
-        );
-      canvas.drawImageRect(borderImg, src, dst, labelPaint);
-      labelPaint.colorFilter = null;
+      final batch = scratch._singleTexBatch..reset();
+      batch.addRect(dst.shift(Offset(0, 3.0 * refScale)), src, shadowArgb);
+      batch.addRect(dst, src, tintArgb);
+      batch.flush(canvas, borderImg, scratch, blendMode: BlendMode.srcOver);
     } else {
       final tp = TextPainter(
         text: TextSpan(
@@ -1495,34 +2382,14 @@ class Highway3DPainter extends CustomPainter {
       }
       cursorX += signW + kernPx;
 
-      final digitPaint = scratch.texturePaint
-        ..blendMode = BlendMode.srcOver
-        ..color = Color.fromRGBO(255, 255, 255, tint.a)
-        ..colorFilter = ColorFilter.mode(
-          tint.withValues(alpha: 1.0),
-          BlendMode.modulate,
-        );
-      final commaImg = atlas?.borderComma;
+      final digitsStartX = cursorX;
+      final digitBatch = scratch._singleTexBatch..reset();
+      bool hasComma = false;
 
       for (int i = 1; i < formatted.length; i++) {
         final ch = formatted[i];
         if (ch == ',') {
-          if (commaImg != null) {
-            const cSrc = AuthenticStageSpriteSpecs.scoreCommaCrop;
-            final cH = digitH * 0.65;
-            final cW = cH * (cSrc.width / cSrc.height);
-            canvas.drawImageRect(
-              commaImg,
-              cSrc,
-              Rect.fromLTWH(
-                cursorX + (commaW - cW) * 0.5,
-                topY + digitH - cH + 4.0 * refScale,
-                cW,
-                cH,
-              ),
-              digitPaint,
-            );
-          }
+          hasComma = true;
           cursorX += commaW + kernPx;
           continue;
         }
@@ -1530,15 +2397,45 @@ class Highway3DPainter extends CustomPainter {
         if (d < 0 || d > 9) continue;
         final tight = AuthenticStageSpriteSpecs.comboDigitTightRects[d];
         final w = digitH * (tight.width / tight.height);
-        canvas.drawImageRect(
-          digitsImg,
-          tight,
+        digitBatch.addRect(
           Rect.fromLTWH(cursorX, topY, w, digitH),
-          digitPaint,
+          tight,
+          tintArgb,
         );
         cursorX += w + kernPx;
       }
-      digitPaint.colorFilter = null;
+      digitBatch.flush(canvas, digitsImg, scratch, blendMode: BlendMode.srcOver);
+
+      final commaImg = atlas?.borderComma;
+      if (hasComma && commaImg != null) {
+        const cSrc = AuthenticStageSpriteSpecs.scoreCommaCrop;
+        final cH = digitH * 0.65;
+        final cW = cH * (cSrc.width / cSrc.height);
+        final commaBatch = scratch._singleTexBatch..reset();
+        double cx = digitsStartX;
+        for (int i = 1; i < formatted.length; i++) {
+          final ch = formatted[i];
+          if (ch == ',') {
+            commaBatch.addRect(
+              Rect.fromLTWH(
+                cx + (commaW - cW) * 0.5,
+                topY + digitH - cH + 4.0 * refScale,
+                cW,
+                cH,
+              ),
+              cSrc,
+              tintArgb,
+            );
+            cx += commaW + kernPx;
+            continue;
+          }
+          final d = ch.codeUnitAt(0) - 48;
+          if (d < 0 || d > 9) continue;
+          final tight = AuthenticStageSpriteSpecs.comboDigitTightRects[d];
+          cx += digitH * (tight.width / tight.height) + kernPx;
+        }
+        commaBatch.flush(canvas, commaImg, scratch, blendMode: BlendMode.srcOver);
+      }
     } else {
       final tp = TextPainter(
         text: TextSpan(
@@ -1575,50 +2472,24 @@ class Highway3DPainter extends CustomPainter {
     final topY = proj.vanishingY + proj.highwaySpanY * 0.30;
     final rowH = 34.0 * refScale;
     final halfW = 148.0 * refScale;
-    scratch.lastPaintedFieldInfoValue =
-        'JC:${snapshot.justiceCritical} J:${snapshot.justice} A:${snapshot.attack} M:${snapshot.miss}';
+    scratch.lastPaintedFieldInfoValue = scratch.ensureJudgeCountPainters(
+      refScale,
+      snapshot.justiceCritical,
+      snapshot.justice,
+      snapshot.attack,
+      snapshot.miss,
+    );
 
-    final rows = <(String, int, Color)>[
-      ('JUSTICE CRITICAL', snapshot.justiceCritical, const Color(0xD8FFE885)),
-      ('JUSTICE', snapshot.justice, const Color(0xD8FFB347)),
-      ('ATTACK', snapshot.attack, const Color(0xD84ADE80)),
-      ('MISS', snapshot.miss, const Color(0xD8F87171)),
-    ];
-
-    for (int i = 0; i < rows.length; i++) {
-      final (label, count, color) = rows[i];
+    final labels = scratch.judgeCountLabelPainters;
+    final values = scratch.judgeCountValuePainters;
+    for (int i = 0; i < 4; i++) {
       final y = topY + i * rowH;
-      final labelTp = TextPainter(
-        text: TextSpan(
-          text: label,
-          style: TextStyle(
-            color: color,
-            fontSize: 15.0 * refScale,
-            fontWeight: FontWeight.w900,
-            letterSpacing: 1.0,
-            shadows: const <Shadow>[
-              Shadow(color: Color(0xCC060C18), blurRadius: 4, offset: Offset(0, 1.5)),
-            ],
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      final valTp = TextPainter(
-        text: TextSpan(
-          text: '$count',
-          style: TextStyle(
-            color: color,
-            fontSize: 21.0 * refScale,
-            fontWeight: FontWeight.w900,
-            fontFeatures: const <ui.FontFeature>[ui.FontFeature.tabularFigures()],
-            shadows: const <Shadow>[
-              Shadow(color: Color(0xCC060C18), blurRadius: 4, offset: Offset(0, 1.5)),
-            ],
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
-      labelTp.paint(canvas, Offset(centerX - halfW, y + (rowH - labelTp.height) * 0.5));
+      final labelTp = labels[i]!;
+      final valTp = values[i]!;
+      labelTp.paint(
+        canvas,
+        Offset(centerX - halfW, y + (rowH - labelTp.height) * 0.5),
+      );
       valTp.paint(
         canvas,
         Offset(centerX + halfW - valTp.width, y + (rowH - valTp.height) * 0.5),
@@ -1658,16 +2529,11 @@ class Highway3DPainter extends CustomPainter {
         : snapshot.isFullCombo
             ? const Color(0xD6E0F7FA)
             : const Color(0xC8FFFFFF);
+    const int shadowArgb = 0x70060C18;
+    final int tintArgb = tint.toARGB32();
 
-    final shadowPaint = scratch.texturePaint
-      ..blendMode = BlendMode.srcOver
-      ..color = const Color(0x70FFFFFF)
-      ..colorFilter = const ColorFilter.mode(
-        Color(0xFF060C18),
-        BlendMode.srcATop,
-      );
-
-    // 1. `"COMBO"` header label sprite (`512x64` crop `(4, 2, 504, 60)`)
+    // 1. `"COMBO"` header label sprite (`512x64` crop `(4, 2, 504, 60)`),
+    //    batched shadow + main into ONE drawVertices (zero ColorFilter / Paint alloc).
     final labelImg = atlas.comboLabel;
     if (labelImg != null) {
       const src = AuthenticStageSpriteSpecs.comboLabelCrop;
@@ -1677,24 +2543,14 @@ class Highway3DPainter extends CustomPainter {
         width: labelW,
         height: labelH,
       );
-      canvas.drawImageRect(
-        labelImg,
-        src,
-        labelDst.shift(Offset(0, 3.0 * refScale)),
-        shadowPaint,
-      );
-      final mainPaint = Paint()
-        ..isAntiAlias = true
-        ..filterQuality = FilterQuality.medium
-        ..color = Color.fromRGBO(255, 255, 255, tint.a)
-        ..colorFilter = ColorFilter.mode(
-          tint.withValues(alpha: 1.0),
-          BlendMode.modulate,
-        );
-      canvas.drawImageRect(labelImg, src, labelDst, mainPaint);
+      final batch = scratch._singleTexBatch..reset();
+      batch.addRect(labelDst.shift(Offset(0, 3.0 * refScale)), src, shadowArgb);
+      batch.addRect(labelDst, src, tintArgb);
+      batch.flush(canvas, labelImg, scratch, blendMode: BlendMode.srcOver);
     }
 
-    // 2. Tight-ink bitmap digits `0..9` with +10px kerning at native 128px height
+    // 2. Tight-ink bitmap digits `0..9` with +10px kerning at native 128px height,
+    //    batched shadow + main glyphs into ONE drawVertices with vertex colors!
     final kernPx = (10.0 / 116.0) * digitH;
     double totalW = 0.0;
     for (int i = 0; i < comboStr.length; i++) {
@@ -1710,37 +2566,57 @@ class Highway3DPainter extends CustomPainter {
     canvas.translate(centerX, baselineY);
     canvas.scale(scaleX, scaleY);
 
-    // Subtle crisp drop-shadow contour strictly on the glyph alpha (zero box!)
+    final batch = scratch._singleTexBatch..reset();
+    final shadowTop = -digitH + 4.0 * refScale;
     double cursorX = -totalW * 0.5;
     for (int i = 0; i < comboStr.length; i++) {
       final d = comboStr.codeUnitAt(i) - 48;
       if (d < 0 || d > 9) continue;
       final tight = AuthenticStageSpriteSpecs.comboDigitTightRects[d];
       final w = digitH * (tight.width / tight.height);
-      final dst = Rect.fromLTWH(cursorX, -digitH + 4.0 * refScale, w, digitH);
-      canvas.drawImageRect(digitsImg, tight, dst, shadowPaint);
+      batch.addQuad(
+        cursorX,
+        shadowTop,
+        cursorX + w,
+        shadowTop,
+        cursorX + w,
+        shadowTop + digitH,
+        cursorX,
+        shadowTop + digitH,
+        tight.left,
+        tight.top,
+        tight.right,
+        tight.bottom,
+        shadowArgb,
+      );
       cursorX += w + kernPx;
     }
 
-    final digitPaint = scratch.texturePaint
-      ..blendMode = BlendMode.srcOver
-      ..color = Color.fromRGBO(255, 255, 255, tint.a)
-      ..colorFilter = ColorFilter.mode(
-        tint.withValues(alpha: 1.0),
-        BlendMode.modulate,
-      );
     cursorX = -totalW * 0.5;
     for (int i = 0; i < comboStr.length; i++) {
       final d = comboStr.codeUnitAt(i) - 48;
       if (d < 0 || d > 9) continue;
       final tight = AuthenticStageSpriteSpecs.comboDigitTightRects[d];
       final w = digitH * (tight.width / tight.height);
-      final dst = Rect.fromLTWH(cursorX, -digitH, w, digitH);
-      canvas.drawImageRect(digitsImg, tight, dst, digitPaint);
+      batch.addQuad(
+        cursorX,
+        -digitH,
+        cursorX + w,
+        -digitH,
+        cursorX + w,
+        0.0,
+        cursorX,
+        0.0,
+        tight.left,
+        tight.top,
+        tight.right,
+        tight.bottom,
+        tintArgb,
+      );
       cursorX += w + kernPx;
     }
+    batch.flush(canvas, digitsImg, scratch, blendMode: BlendMode.srcOver);
     canvas.restore();
-    digitPaint.colorFilter = null;
   }
 
   // ===========================================================================
@@ -1836,8 +2712,8 @@ class Highway3DPainter extends CustomPainter {
 
     // Collect recent hit intensities per lane (so AutoPlay & showcase frames
     // blaze with authentic golden KeyBeams on every judged lane!).
-    final laneHitStrength = Float64List(16);
-    final laneHitColor = Int32List(16);
+    final laneHitStrength = scratch.laneHitStrength..fillRange(0, 16, 0.0);
+    final laneHitColor = scratch.laneHitColor..fillRange(0, 16, 0);
     final events = scratch.recentEventsBuffer;
     for (int i = events.length - 1; i >= 0; i--) {
       final ev = events[i];
@@ -1854,6 +2730,10 @@ class Highway3DPainter extends CustomPainter {
         }
       }
     }
+
+    final beamBatch = scratch._singleTexBatch..reset();
+    final beamW = beamImg?.width.toDouble() ?? 0.0;
+    final beamH = beamImg?.height.toDouble() ?? 0.0;
 
     for (int k = 0; k < 16; k++) {
       final pressed = (laneMask16 & (1 << k)) != 0;
@@ -1901,15 +2781,7 @@ class Highway3DPainter extends CustomPainter {
       if (beamImg != null) {
         // Flip V vertically so y=0 (alpha=255 base) lands on judge line z=0
         // and y=127 (alpha=0 tip) fades smoothly up the 3D highway!
-        _drawTexturedQuad(
-          canvas,
-          beamImg,
-          Rect.fromLTRB(
-            0,
-            beamImg.height.toDouble(),
-            beamImg.width.toDouble(),
-            0,
-          ),
+        beamBatch.addQuad(
           tl.x,
           tl.y,
           tr.x,
@@ -1918,8 +2790,11 @@ class Highway3DPainter extends CustomPainter {
           br.y,
           bl.x,
           bl.y,
-          argb: argb,
-          blendMode: BlendMode.plus,
+          0.0,
+          beamH,
+          beamW,
+          0.0,
+          argb,
         );
       } else {
         final path = scratch.scratchPath
@@ -1944,6 +2819,9 @@ class Highway3DPainter extends CustomPainter {
           ..shader = null
           ..blendMode = BlendMode.srcOver;
       }
+    }
+    if (beamImg != null && beamBatch.quadCount > 0) {
+      beamBatch.flush(canvas, beamImg, scratch, blendMode: BlendMode.plus);
     }
   }
 
@@ -2358,19 +3236,15 @@ class Highway3DPainter extends CustomPainter {
       );
     }
 
-    // --- Layer 2: Ground Note Capsules (sorted far -> near by timeMs) ---
-    for (int i = groundNotes.length - 1; i >= 0; i--) {
-      final note = groundNotes[i];
-      final isActive = activeIds.contains(note.id);
-      _paintTexturedGroundNoteCapsule(
-        canvas,
-        proj,
-        timeline,
-        note,
-        atlas,
-        isActive: isActive,
-      );
-    }
+    // --- Layer 2: Ground Note Capsules (sorted far -> near, batched per ui.Image) ---
+    _paintBatchedGroundNoteCapsules(
+      canvas,
+      proj,
+      timeline,
+      groundNotes,
+      activeIds,
+      atlas,
+    );
 
     // --- Layer 3a: Ultra-Translucent AirCrush / Decorative ALD 3D Trails ---
     for (int i = 0; i < airCrushes.length; i++) {
@@ -3318,170 +4192,360 @@ class Highway3DPainter extends CustomPainter {
     return (note.lane.toDouble(), note.width.toDouble());
   }
 
-  void _paintTexturedGroundNoteCapsule(
+  void _addPerspectiveNoteQuadToBatch(
+    _TexturedQuadBatch batch,
+    HighwayProjection proj, {
+    required Rect srcRect,
+    required double lane,
+    required double width,
+    required double zNorm,
+    double depthScale = 1.0,
+    int argb = 0xFFFFFFFF,
+  }) {
+    final worldZ = HighwayProjection.normToWorldZ(zNorm);
+    final totalDeltaZ = 0.56 * depthScale;
+    final zBackWorld =
+        math.min(HighwayProjection.zFar, worldZ + totalDeltaZ * 0.433);
+    final zFrontWorld =
+        math.max(HighwayProjection.zBot, worldZ - totalDeltaZ * 0.567);
+
+    final zBack = zBackWorld / HighwayProjection.zFar;
+    final zFront = zFrontWorld / HighwayProjection.zFar;
+
+    final tl = proj.projectGround(lane, zBack);
+    final tr = proj.projectGround(lane + width, zBack);
+    final br = proj.projectGround(lane + width, zFront);
+    final bl = proj.projectGround(lane, zFront);
+
+    final minHalfH = math.max(5.5, 16.5 * proj.scaleAtZ(zNorm)) * depthScale;
+    final curSpan = (bl.y - tl.y).abs();
+    double topY = tl.y;
+    double botY = bl.y;
+    if (curSpan < minHalfH * 2.0) {
+      final midY = proj.screenYAtZ(zNorm);
+      topY = midY - minHalfH * 0.86;
+      botY = midY + minHalfH * 1.14;
+    }
+
+    batch.addQuad(
+      tl.x,
+      topY,
+      tr.x,
+      topY,
+      br.x,
+      botY,
+      bl.x,
+      botY,
+      srcRect.left,
+      srcRect.top,
+      srcRect.right,
+      srcRect.bottom,
+      argb,
+    );
+  }
+
+  /// Renders all visible Layer 2 ground note capsules & overlays by grouping
+  /// same-texture quads into reusable `HighwayRenderScratch` vertex pools and
+  /// submitting ONE `canvas.drawVertices` per `ui.Image` instead of 80–150
+  /// discrete `ui.Vertices.raw` calls (OPT-5 / AND-5a).
+  void _paintBatchedGroundNoteCapsules(
     Canvas canvas,
     HighwayProjection proj,
     SoflanTimeline timeline,
-    ChartNote note,
-    NoteTextureAtlas atlas, {
-    required bool isActive,
-  }) {
-    double z = _pointZ(
-      proj,
-      timeline,
-      note.timeMs,
-      hiSpeedGroup: note.hiSpeedGroup,
-      scrollSpeed: note.scrollSpeed,
-    );
-    double drawLane = note.lane.toDouble();
-    double drawWidth = note.width.toDouble();
+    List<ChartNote> groundNotes,
+    Set<int> activeIds,
+    NoteTextureAtlas atlas,
+  ) {
+    if (groundNotes.isEmpty) return;
 
-    // Clamp active Hold/Slide/AirHold head cleanly to judge line Z = 0.0!
-    if (isActive &&
-        (note.type == NoteType.hold ||
-            note.type == NoteType.slide ||
-            note.type == NoteType.slideCurve ||
-            note.type == NoteType.airHold) &&
-        z < 0.0) {
-      final tailGroup = note.slidePoints.isNotEmpty
-          ? note.slidePoints.last.hiSpeedGroup
-          : note.hiSpeedGroup;
-      final tailSpeed = note.slidePoints.isNotEmpty
-          ? note.slidePoints.last.scrollSpeed
-          : note.scrollSpeed;
-      final zTail = _pointZ(
+    final ahtapPool = scratch._ahtapNoteBatchPool..reset();
+    final capsulePool = scratch._groundNoteBatchPool..reset();
+    final additivePool = scratch._additiveNoteOverlayBatchPool..reset();
+    final fallbackCapsules = scratch._fallbackGroundCapsules..clear();
+    final fallbackAccents = scratch._fallbackNoteAccents..clear();
+    final sparkles = scratch.exTapSparkles;
+    int sparkleCount = 0;
+
+    final shimmerImg = atlas.exTapShimmer;
+    final flickArrowImg = atlas.flickArrow;
+    final biri04Img = atlas.damageBiri04;
+    final biriEfImg = atlas.damageBiriEf01;
+
+    final double timeSec = _timeSec;
+    final double exPulseAlpha = 0.40 + 0.35 * math.sin(timeSec * 9.0);
+    final int exPulseArgb =
+        (((exPulseAlpha * 255).round().clamp(0, 255)) << 24) | 0x00FFF080;
+    final double flickOsc = 0.18 * math.sin(timeSec * 2.0 * math.pi * 4.5);
+    final double flickAspect = AuthenticStageSpriteSpecs.flickArrowCrop.width /
+        AuthenticStageSpriteSpecs.flickArrowCrop.height;
+    final int dmgStep = (timeSec * 30.0).floor() % 8;
+    final double dmgUOff = (timeSec * 2.4) % 1.0;
+
+    for (int i = groundNotes.length - 1; i >= 0; i--) {
+      final note = groundNotes[i];
+      final isActive = activeIds.contains(note.id);
+      double z = _pointZ(
         proj,
         timeline,
-        note.effectiveEndMs,
-        hiSpeedGroup: tailGroup,
-        scrollSpeed: tailSpeed,
+        note.timeMs,
+        hiSpeedGroup: note.hiSpeedGroup,
+        scrollSpeed: note.scrollSpeed,
       );
-      if (zTail >= 0.0) {
-        z = 0.0;
-        if (note.type == NoteType.slide || note.type == NoteType.slideCurve) {
-          final span = _sampleSlideSpanAt(note, currentTimeMs);
-          drawLane = span.$1;
-          drawWidth = span.$2;
+      double drawLane = note.lane.toDouble();
+      double drawWidth = note.width.toDouble();
+
+      // Clamp active Hold/Slide/AirHold head cleanly to judge line Z = 0.0!
+      if (isActive &&
+          (note.type == NoteType.hold ||
+              note.type == NoteType.slide ||
+              note.type == NoteType.slideCurve ||
+              note.type == NoteType.airHold) &&
+          z < 0.0) {
+        final tailGroup = note.slidePoints.isNotEmpty
+            ? note.slidePoints.last.hiSpeedGroup
+            : note.hiSpeedGroup;
+        final tailSpeed = note.slidePoints.isNotEmpty
+            ? note.slidePoints.last.scrollSpeed
+            : note.scrollSpeed;
+        final zTail = _pointZ(
+          proj,
+          timeline,
+          note.effectiveEndMs,
+          hiSpeedGroup: tailGroup,
+          scrollSpeed: tailSpeed,
+        );
+        if (zTail >= 0.0) {
+          z = 0.0;
+          if (note.type == NoteType.slide || note.type == NoteType.slideCurve) {
+            final span = _sampleSlideSpanAt(note, currentTimeMs);
+            drawLane = span.$1;
+            drawWidth = span.$2;
+          }
+        }
+      }
+
+      if (!proj.isZVisible(z)) continue;
+
+      final family = NoteTextureAtlas.groundFamilyFor(note);
+      final sample = atlas.resolveNoteTexture(family, drawWidth.round()) ??
+          atlas.resolveNoteTexture('tap', drawWidth.round());
+
+      final double capsuleAlpha = note.type == NoteType.airHold
+          ? (isActive ? 0.42 : (note.omitHeadJudge ? 0.46 : 0.62))
+          : 1.0;
+      final double depthScale = (family == 'extap') ? 1.12 : 1.0;
+
+      // 1. Primary capsule batched by `sample.image` (translucent AirHold bases
+      //    go into `ahtapPool` so they flush underneath Tap/ExTap/Hold/Slide).
+      if (sample != null) {
+        final int capsuleArgb = note.type == NoteType.airHold
+            ? _argbWithAlpha(0x00FFFFFF, capsuleAlpha)
+            : 0xFFFFFFFF;
+        final batch = note.type == NoteType.airHold
+            ? ahtapPool.acquire(sample.image)
+            : capsulePool.acquire(sample.image);
+        _addPerspectiveNoteQuadToBatch(
+          batch,
+          proj,
+          srcRect: sample.srcRect,
+          lane: drawLane,
+          width: drawWidth,
+          zNorm: z,
+          depthScale: depthScale,
+          argb: capsuleArgb,
+        );
+      } else {
+        fallbackCapsules.add(
+          _FallbackGroundCapsuleRecord(
+            family: family,
+            lane: drawLane,
+            width: drawWidth,
+            zNorm: z,
+            depthScale: depthScale,
+            alpha: capsuleAlpha,
+          ),
+        );
+      }
+
+      // 2. ExTap golden shimmer sweep + rising sparkle dots
+      if (family == 'extap') {
+        if (shimmerImg != null) {
+          final phase = (timeSec * 1.8 + note.timeMs * 0.001) % 1.0;
+          final sweepW = math.max(0.75, drawWidth * 0.42);
+          final sweepStart = drawLane + (drawWidth - sweepW) * phase;
+          _addPerspectiveNoteQuadToBatch(
+            additivePool.acquire(shimmerImg),
+            proj,
+            srcRect: Rect.fromLTWH(
+              0.0,
+              0.0,
+              shimmerImg.width.toDouble(),
+              shimmerImg.height.toDouble(),
+            ),
+            lane: sweepStart,
+            width: sweepW,
+            zNorm: z,
+            depthScale: 1.24,
+            argb: exPulseArgb,
+          );
+        }
+        final pL = proj.projectGround(drawLane, z);
+        final pR = proj.projectGround(drawLane + drawWidth, z);
+        final dotR = math.max(1.8, 3.2 * pL.scale);
+        for (int k = 0; k < 3; k++) {
+          if (sparkleCount >= HighwayRenderScratch.maxExTapSparkles) break;
+          final sp = (timeSec * 2.2 + k * 0.33 + drawLane * 0.13) % 1.0;
+          final base = sparkleCount * 3;
+          sparkles[base] = pL.x + (pR.x - pL.x) * sp;
+          sparkles[base + 1] =
+              pL.y - math.sin(sp * math.pi) * (18.0 * pL.scale);
+          sparkles[base + 2] = dotR;
+          sparkleCount++;
+        }
+      }
+
+      // 3. Flick directional cyan-white chevron
+      if (family == 'flick') {
+        if (flickArrowImg != null) {
+          final cx = drawLane + drawWidth * 0.5 + flickOsc;
+          final worldZ = HighwayProjection.normToWorldZ(z);
+          final pCenter = proj.projectWorld3D(
+            HighwayProjection.laneToWorldX(cx),
+            0.07,
+            worldZ,
+          );
+          final h = math.max(14.0, 42.0 * pCenter.scale);
+          final w = h * flickAspect;
+          final halfW = w * 0.5;
+          final halfH = h * 0.5;
+          const src = AuthenticStageSpriteSpecs.flickArrowCrop;
+          additivePool.acquire(flickArrowImg).addQuad(
+                pCenter.x - halfW,
+                pCenter.y - halfH,
+                pCenter.x + halfW,
+                pCenter.y - halfH,
+                pCenter.x + halfW,
+                pCenter.y + halfH,
+                pCenter.x - halfW,
+                pCenter.y + halfH,
+                src.left,
+                src.top,
+                src.right,
+                src.bottom,
+                0xE8E0FFFF,
+              );
+        } else {
+          fallbackAccents.add(
+            _FallbackAccentRecord(
+              isFlick: true,
+              lane: drawLane,
+              width: drawWidth,
+              zNorm: z,
+            ),
+          );
+        }
+      }
+
+      // 4. Damage / Mine crackling electric arcs
+      if (family == 'dmg') {
+        if (biri04Img != null) {
+          final cropW = biri04Img.width * 0.35;
+          final leftPx = dmgUOff * (biri04Img.width - cropW);
+          _addPerspectiveNoteQuadToBatch(
+            additivePool.acquire(biri04Img),
+            proj,
+            srcRect: Rect.fromLTWH(
+              leftPx,
+              0.0,
+              cropW,
+              biri04Img.height.toDouble(),
+            ),
+            lane: drawLane,
+            width: drawWidth,
+            zNorm: z,
+            depthScale: 1.25,
+            argb: 0xD85CDBFF,
+          );
+        }
+        if (biriEfImg != null) {
+          final cellW = biriEfImg.width / 8.0;
+          _addPerspectiveNoteQuadToBatch(
+            additivePool.acquire(biriEfImg),
+            proj,
+            srcRect: Rect.fromLTWH(
+              dmgStep * cellW,
+              0.0,
+              cellW,
+              biriEfImg.height.toDouble(),
+            ),
+            lane: drawLane,
+            width: drawWidth,
+            zNorm: z,
+            depthScale: 1.35,
+            argb: 0xCC90E0FF,
+          );
+        }
+        if (biri04Img == null && biriEfImg == null) {
+          fallbackAccents.add(
+            _FallbackAccentRecord(
+              isFlick: false,
+              lane: drawLane,
+              width: drawWidth,
+              zNorm: z,
+            ),
+          );
         }
       }
     }
 
-    if (!proj.isZVisible(z)) return;
-
-    final family = NoteTextureAtlas.groundFamilyFor(note);
-    final sample = atlas.resolveNoteTexture(family, drawWidth.round()) ??
-        atlas.resolveNoteTexture('tap', drawWidth.round());
-
-    // 1. Primary pre-lit 3D metallic capsule from `ntt_<family>_<WW>.svo`, OR
-    //    crisp 3D perspective metallic vector fallback when SVO is absent.
-    //    NEVER silently drop ground notes when SVOs are missing!
-    // Keep AirHold ground base (`ahtap`) translucent so it never obscures parent
-    // or incoming ground Tap/ExTap/Hold/Slide capsules at the judge line.
-    final double capsuleAlpha = note.type == NoteType.airHold
-        ? (isActive ? 0.42 : (note.omitHeadJudge ? 0.46 : 0.62))
-        : 1.0;
-    final double depthScale = (family == 'extap') ? 1.12 : 1.0;
-    if (sample != null) {
-      final int capsuleArgb = note.type == NoteType.airHold
-          ? _argbWithAlpha(0x00FFFFFF, capsuleAlpha)
-          : 0xFFFFFFFF;
-      _paintPerspectiveNoteQuad(
-        canvas,
-        proj,
-        sample: sample,
-        lane: drawLane,
-        width: drawWidth,
-        zNorm: z,
-        depthScale: depthScale,
-        argb: capsuleArgb,
-      );
-    } else {
+    // Flush Layer 2 batches:
+    // (a) Translucent AirHold bases underneath regular capsules
+    ahtapPool.flushAll(canvas, scratch, blendMode: BlendMode.srcOver);
+    // (b) Primary ground note capsules (1 drawVertices per unique ui.Image!)
+    capsulePool.flushAll(canvas, scratch, blendMode: BlendMode.srcOver);
+    // (c) Partial-atlas vector fallback capsules (if any SVO missing)
+    for (int i = 0; i < fallbackCapsules.length; i++) {
+      final fb = fallbackCapsules[i];
       _paintFallbackGroundNoteCapsule(
         canvas,
         proj,
-        family: family,
-        lane: drawLane,
-        width: drawWidth,
-        zNorm: z,
-        depthScale: depthScale,
-        alpha: capsuleAlpha,
+        family: fb.family,
+        lane: fb.lane,
+        width: fb.width,
+        zNorm: fb.zNorm,
+        depthScale: fb.depthScale,
+        alpha: fb.alpha,
       );
     }
-
-    // 2. ExTap mandatory golden shimmer sweep (`chu_notes_chara_effect_v110.dds`)
-    if (family == 'extap') {
-      final shimmer = atlas.exTapShimmer;
-      final phase = (_timeSec * 1.8 + note.timeMs * 0.001) % 1.0;
-      final pulseAlpha = 0.40 + 0.35 * math.sin(_timeSec * 9.0);
-      if (shimmer != null) {
-        final sweepW = math.max(0.75, drawWidth * 0.42);
-        final sweepStart = drawLane + (drawWidth - sweepW) * phase;
-        final aByte = (pulseAlpha * 255).round().clamp(0, 255);
-        _paintPerspectiveNoteQuad(
-          canvas,
-          proj,
-          sample: ArcadeNoteTextureSample(
-            image: shimmer,
-            srcRect: Rect.fromLTWH(
-              0,
-              0,
-              shimmer.width.toDouble(),
-              shimmer.height.toDouble(),
-            ),
-          ),
-          lane: sweepStart,
-          width: sweepW,
-          zNorm: z,
-          depthScale: 1.24,
-          argb: (aByte << 24) | 0x00FFF080,
-          blendMode: BlendMode.plus,
-        );
-      }
-      // Rising gold sparkles above ExTap bar
-      final pL = proj.projectGround(drawLane, z);
-      final pR = proj.projectGround(drawLane + drawWidth, z);
-      final dotR = math.max(1.8, 3.2 * pL.scale);
+    // (d) Additive note overlays (ExTap shimmer, Flick arrows, Damage arcs)
+    additivePool.flushAll(canvas, scratch, blendMode: BlendMode.plus);
+    // (e) ExTap rising gold sparkles (single fillPaint setup)
+    if (sparkleCount > 0) {
       scratch.fillPaint
         ..shader = null
         ..blendMode = BlendMode.plus
-        ..color = const Color(0xFFFFF59D).withValues(alpha: 0.85);
-      for (int k = 0; k < 3; k++) {
-        final sp = (_timeSec * 2.2 + k * 0.33 + drawLane * 0.13) % 1.0;
-        final sx = pL.x + (pR.x - pL.x) * sp;
-        final sy = pL.y - math.sin(sp * math.pi) * (18.0 * pL.scale);
-        canvas.drawCircle(Offset(sx, sy), dotR, scratch.fillPaint);
+        ..color = const Color(0xD9FFF59D);
+      for (int s = 0; s < sparkleCount; s++) {
+        final base = s * 3;
+        canvas.drawCircle(
+          Offset(sparkles[base], sparkles[base + 1]),
+          sparkles[base + 2],
+          scratch.fillPaint,
+        );
       }
       scratch.fillPaint.blendMode = BlendMode.srcOver;
     }
-
-    // 3. Flick directional cyan-white chevron (`chu_ef_flick_arrow.dds`, or crisp
-    //    vector chevron fallback when AFB is absent)
-    if (family == 'flick') {
-      final arrowImg = atlas.flickArrow;
-      final osc = 0.18 * math.sin(_timeSec * 2.0 * math.pi * 4.5);
-      final cx = drawLane + drawWidth * 0.5 + osc;
-      final worldZ = HighwayProjection.normToWorldZ(z);
-      final pCenter = proj.projectWorld3D(
-        HighwayProjection.laneToWorldX(cx),
-        0.07,
-        worldZ,
-      );
-      if (arrowImg != null) {
-        final h = math.max(14.0, 42.0 * pCenter.scale);
-        final w = h *
-            (AuthenticStageSpriteSpecs.flickArrowCrop.width /
-                AuthenticStageSpriteSpecs.flickArrowCrop.height);
-        scratch.texturePaint
-          ..blendMode = BlendMode.plus
-          ..color = const Color(0xE8E0FFFF)
-          ..colorFilter = null;
-        canvas.drawImageRect(
-          arrowImg,
-          AuthenticStageSpriteSpecs.flickArrowCrop,
-          Rect.fromCenter(center: pCenter.offset, width: w, height: h),
-          scratch.texturePaint,
+    // (f) Partial-atlas vector accents (only when Flick/Damage AFB is absent)
+    for (int i = 0; i < fallbackAccents.length; i++) {
+      final acc = fallbackAccents[i];
+      if (acc.isFlick) {
+        final cx = acc.lane + acc.width * 0.5 + flickOsc;
+        final worldZ = HighwayProjection.normToWorldZ(acc.zNorm);
+        final pCenter = proj.projectWorld3D(
+          HighwayProjection.laneToWorldX(cx),
+          0.07,
+          worldZ,
         );
-      } else {
         final halfW = math.max(6.0, 14.0 * pCenter.scale);
         final halfH = math.max(4.0, 9.0 * pCenter.scale);
         final chev = scratch.scratchPath
@@ -3494,64 +4558,9 @@ class Highway3DPainter extends CustomPainter {
           ..color = const Color(0xF0E8FFFF)
           ..strokeWidth = math.max(1.8, 2.8 * pCenter.scale);
         canvas.drawPath(chev, scratch.strokePaint);
-      }
-    }
-
-    // 4. Damage / Mine crackling electric arcs (`biri04` + 30Hz `birief01`)
-    if (family == 'dmg') {
-      final biri04 = atlas.damageBiri04;
-      if (biri04 != null) {
-        final uOff = (_timeSec * 2.4) % 1.0;
-        final cropW = biri04.width * 0.35;
-        final leftPx = (uOff * (biri04.width - cropW));
-        _paintPerspectiveNoteQuad(
-          canvas,
-          proj,
-          sample: ArcadeNoteTextureSample(
-            image: biri04,
-            srcRect: Rect.fromLTWH(
-              leftPx,
-              0,
-              cropW,
-              biri04.height.toDouble(),
-            ),
-          ),
-          lane: drawLane,
-          width: drawWidth,
-          zNorm: z,
-          depthScale: 1.25,
-          argb: 0xD85CDBFF,
-          blendMode: BlendMode.plus,
-        );
-      }
-      final biriEf = atlas.damageBiriEf01;
-      if (biriEf != null) {
-        final step = ((_timeSec * 30.0).floor() % 8);
-        final cellW = biriEf.width / 8.0;
-        _paintPerspectiveNoteQuad(
-          canvas,
-          proj,
-          sample: ArcadeNoteTextureSample(
-            image: biriEf,
-            srcRect: Rect.fromLTWH(
-              step * cellW,
-              0,
-              cellW,
-              biriEf.height.toDouble(),
-            ),
-          ),
-          lane: drawLane,
-          width: drawWidth,
-          zNorm: z,
-          depthScale: 1.35,
-          argb: 0xCC90E0FF,
-          blendMode: BlendMode.plus,
-        );
-      }
-      if (biri04 == null && biriEf == null) {
-        // Crisp electric cyan hazard lightning zigzag fallback across mine capsule
-        final pL = proj.projectGround(drawLane + 0.1, z);
-        final pR = proj.projectGround(drawLane + drawWidth - 0.1, z);
+      } else {
+        final pL = proj.projectGround(acc.lane + 0.1, acc.zNorm);
+        final pR = proj.projectGround(acc.lane + acc.width - 0.1, acc.zNorm);
         final amp = math.max(2.5, 5.0 * pL.scale);
         final zig = scratch.scratchPath..reset();
         const segs = 4;
@@ -4929,22 +5938,21 @@ class Highway3DPainter extends CustomPainter {
     final scaleRef = (size.width / 1920.0).clamp(0.45, 1.35);
 
     // 1. Continuous Hold / Slide Lock Sparks (`CHU_EF_Slide_Keep_v10.afb`, `BlendMode.plus`)
-    if (atlas != null && snapshot.activeNoteIds.isNotEmpty) {
-      for (int i = 0; i < chart.notes.length; i++) {
-        final note = chart.notes[i];
-        if (!snapshot.activeNoteIds.contains(note.id)) continue;
-        if (note.type != NoteType.hold &&
-            note.type != NoteType.slide &&
-            note.type != NoteType.slideCurve) {
-          continue;
-        }
+    //    Iterate ONLY `scratch.visRibbons` (visible Hold/Slide ribbons) instead
+    //    of scanning all `chart.notes`, and reuse static `const ColorFilter`s!
+    final activeIds = snapshot.activeNoteIds;
+    if (atlas != null && activeIds.isNotEmpty) {
+      final ribbons = scratch.visRibbons;
+      for (int i = 0; i < ribbons.length; i++) {
+        final note = ribbons[i];
+        if (!activeIds.contains(note.id)) continue;
         final isSlide =
             note.type == NoteType.slide || note.type == NoteType.slideCurve;
         final (l, w) = isSlide
             ? _sampleSlideSpanAt(note, currentTimeMs)
             : (note.lane.toDouble(), note.width.toDouble());
         final pCenter = proj.projectGround(l + w * 0.5, 0.0);
-        final tint = isSlide ? const Color(0xFF00E5FF) : const Color(0xFFFFD54F);
+        final filter = isSlide ? _slideSparkFilter : _holdSparkFilter;
 
         if (atlas.slideKeepRing != null) {
           final ring = atlas.slideKeepRing!;
@@ -4952,7 +5960,7 @@ class Highway3DPainter extends CustomPainter {
           scratch.texturePaint
             ..blendMode = BlendMode.plus
             ..color = const Color(0xB0FFFFFF)
-            ..colorFilter = ColorFilter.mode(tint, BlendMode.modulate);
+            ..colorFilter = filter;
           canvas.drawImageRect(
             ring,
             Rect.fromLTWH(0, 0, ring.width.toDouble(), ring.height.toDouble()),
@@ -4985,7 +5993,7 @@ class Highway3DPainter extends CustomPainter {
           scratch.texturePaint
             ..blendMode = BlendMode.plus
             ..color = const Color(0xB8FFFFFF)
-            ..colorFilter = ColorFilter.mode(tint, BlendMode.modulate);
+            ..colorFilter = filter;
           canvas.drawImageRect(
             lt,
             Rect.fromLTWH(col * cw, row * ch, cw, ch),
@@ -5242,7 +6250,10 @@ class Highway3DPainter extends CustomPainter {
     HighwayProjection proj,
     NoteTextureAtlas? atlas,
   ) {
-    scratch.lastPaintedJudgePopups.clear();
+    final bool collectTelemetry = scratch.collectPopupTelemetry;
+    if (collectTelemetry && scratch.lastPaintedJudgePopups.isNotEmpty) {
+      scratch.lastPaintedJudgePopups.clear();
+    }
     if (settings.judgeDisplayMode == JudgeDisplayMode.off) return;
 
     final events = scratch.recentEventsBuffer;
@@ -5254,21 +6265,25 @@ class Highway3DPainter extends CustomPainter {
     final scaleRef = (size.height / 1080.0).clamp(0.45, 1.35);
     final flMode = settings.effectiveFastLateDisplayMode;
 
-    // Deduplicate overlapping adjacent popups (newest wins) so rapid streams
-    // & simultaneous chord hits stay razor-sharp without illegible stacking.
+    // Deduplicate overlapping adjacent popups (newest wins) into reusable
+    // `scratch.selectedJudgePopups` (zero per-frame List / closure allocation).
     final startIdx = math.max(0, events.length - 24);
-    final selected = <JudgeEvent>[];
+    final selected = scratch.selectedJudgePopups..clear();
     for (int i = events.length - 1; i >= startIdx; i--) {
       final ev = events[i];
       if (!settings.judgeDisplayMode.shouldDisplay(ev.kind)) continue;
       final age = currentTimeMs - ev.timeMs;
       if (age < 0.0 || age > _judgePopupLifetimeMs) continue;
       final laneC = ev.lane + ev.width * 0.5;
-      final collides = selected.any(
-        (o) =>
-            o.isAir == ev.isAir &&
-            (o.lane + o.width * 0.5 - laneC).abs() < 2.6,
-      );
+      bool collides = false;
+      for (int s = 0; s < selected.length; s++) {
+        final o = selected[s];
+        if (o.isAir == ev.isAir &&
+            (o.lane + o.width * 0.5 - laneC).abs() < 2.6) {
+          collides = true;
+          break;
+        }
+      }
       if (!collides) selected.add(ev);
       if (selected.length >= 10) break;
     }
@@ -5350,19 +6365,21 @@ class Highway3DPainter extends CustomPainter {
           showFast: isFast,
           showLate: isLate,
         );
-        scratch.lastPaintedJudgePopups.add(
-          PaintedJudgePopupTelemetry(
-            noteId: ev.noteId,
-            kind: ev.kind,
-            x: px,
-            y: py,
-            scale: scale * depthScale,
-            alpha: alpha,
-            showFast: isFast,
-            showLate: isLate,
-            usedSprite: false,
-          ),
-        );
+        if (collectTelemetry) {
+          scratch.lastPaintedJudgePopups.add(
+            PaintedJudgePopupTelemetry(
+              noteId: ev.noteId,
+              kind: ev.kind,
+              x: px,
+              y: py,
+              scale: scale * depthScale,
+              alpha: alpha,
+              showFast: isFast,
+              showLate: isLate,
+              usedSprite: false,
+            ),
+          );
+        }
         continue;
       }
 
@@ -5397,19 +6414,21 @@ class Highway3DPainter extends CustomPainter {
               : AuthenticStageSpriteSpecs.airArchLate;
           canvas.drawImageRect(airFLSheet, flSrc, dst, scratch.texturePaint);
         }
-        scratch.lastPaintedJudgePopups.add(
-          PaintedJudgePopupTelemetry(
-            noteId: ev.noteId,
-            kind: ev.kind,
-            x: px,
-            y: py,
-            scale: scale * depthScale,
-            alpha: alpha,
-            showFast: isFast,
-            showLate: isLate,
-            usedSprite: true,
-          ),
-        );
+        if (collectTelemetry) {
+          scratch.lastPaintedJudgePopups.add(
+            PaintedJudgePopupTelemetry(
+              noteId: ev.noteId,
+              kind: ev.kind,
+              x: px,
+              y: py,
+              scale: scale * depthScale,
+              alpha: alpha,
+              showFast: isFast,
+              showLate: isLate,
+              usedSprite: true,
+            ),
+          );
+        }
         continue;
       }
 
@@ -5452,19 +6471,21 @@ class Highway3DPainter extends CustomPainter {
         scratch.texturePaint.blendMode = BlendMode.srcOver;
       }
 
-      scratch.lastPaintedJudgePopups.add(
-        PaintedJudgePopupTelemetry(
-          noteId: ev.noteId,
-          kind: ev.kind,
-          x: px,
-          y: py,
-          scale: scale * depthScale,
-          alpha: alpha,
-          showFast: isFast,
-          showLate: isLate,
-          usedSprite: true,
-        ),
-      );
+      if (collectTelemetry) {
+        scratch.lastPaintedJudgePopups.add(
+          PaintedJudgePopupTelemetry(
+            noteId: ev.noteId,
+            kind: ev.kind,
+            x: px,
+            y: py,
+            scale: scale * depthScale,
+            alpha: alpha,
+            showFast: isFast,
+            showLate: isLate,
+            usedSprite: true,
+          ),
+        );
+      }
     }
   }
 
@@ -5478,24 +6499,17 @@ class Highway3DPainter extends CustomPainter {
     required bool showFast,
     required bool showLate,
   }) {
-    final painter = scratch.judgePainterFor(kind);
+    // Modulate text/shadow alpha directly via cached alpha-stepped painters
+    // (zero `canvas.saveLayer` offscreen RenderPass allocations on Impeller!).
+    final painter = scratch.judgePainterFor(kind, alpha: alpha);
     canvas.save();
     canvas.translate(px, py);
     canvas.scale(scale, scale);
-    if (alpha < 0.99) {
-      canvas.saveLayer(
-        Rect.fromCenter(
-          center: Offset.zero,
-          width: painter.width + 32,
-          height: painter.height + 64,
-        ),
-        Paint()..color = Color.fromRGBO(255, 255, 255, alpha),
-      );
-    }
     if (showFast || showLate) {
       final flPainter = scratch.deltaPainterFor(
         showFast ? 'FAST' : 'LATE',
         showFast ? const Color(0xFF47C8FF) : const Color(0xFFFF5C77),
+        alpha: alpha,
       );
       flPainter.paint(
         canvas,
@@ -5503,9 +6517,6 @@ class Highway3DPainter extends CustomPainter {
       );
     }
     painter.paint(canvas, Offset(-painter.width * 0.5, -painter.height * 0.5));
-    if (alpha < 0.99) {
-      canvas.restore();
-    }
     canvas.restore();
   }
 
@@ -5737,6 +6748,7 @@ class Highway3DPainter extends CustomPainter {
     final maxRelVisualMs = proj.zCover / proj.kz;
 
     final notes = chart.notes;
+    final ribbons = scratch.visRibbons..clear();
 
     // Lightweight first pass to count concurrent visible aerial trails & arrows
     // for zero-GC stack-density alpha attenuation.
@@ -5753,7 +6765,11 @@ class Highway3DPainter extends CustomPainter {
             (!isSustained || currentTimeMs >= note.effectiveEndMs)) {
           return;
         }
-        if (note.type == NoteType.airHold || note.isAirCrush) {
+        if (note.type == NoteType.hold ||
+            note.type == NoteType.slide ||
+            note.type == NoteType.slideCurve) {
+          ribbons.add(note);
+        } else if (note.type == NoteType.airHold || note.isAirCrush) {
           visibleAirRibbons++;
         } else if (note.isAirNote) {
           visibleVolAir++;
@@ -6602,14 +7618,27 @@ class Highway3DPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant Highway3DPainter oldDelegate) {
-    return oldDelegate.currentTimeMs != currentTimeMs ||
-        oldDelegate.inputState.sliderMask32 != inputState.sliderMask32 ||
-        oldDelegate.inputState.airMask6 != inputState.airMask6 ||
-        oldDelegate.inputState.airMotion != inputState.airMotion ||
-        oldDelegate.snapshot != snapshot ||
-        oldDelegate.settings != settings ||
+    if (!identical(oldDelegate.frameStateProvider, frameStateProvider)) {
+      return true;
+    }
+    if (oldDelegate.settings != settings ||
         !identical(oldDelegate.chart, chart) ||
+        !identical(oldDelegate.textureAtlas, textureAtlas) ||
         oldDelegate.textureAtlas?.loadedCount != textureAtlas?.loadedCount ||
-        oldDelegate.wallTimeSec != wallTimeSec;
+        !identical(oldDelegate.shaderHost, shaderHost) ||
+        oldDelegate.warmupPipelineOnFirstPaint != warmupPipelineOnFirstPaint) {
+      return true;
+    }
+    if (frameStateProvider != null) {
+      return false;
+    }
+    return oldDelegate._staticCurrentTimeMs != _staticCurrentTimeMs ||
+        oldDelegate._staticInputState?.sliderMask32 !=
+            _staticInputState?.sliderMask32 ||
+        oldDelegate._staticInputState?.airMask6 != _staticInputState?.airMask6 ||
+        oldDelegate._staticInputState?.airMotion !=
+            _staticInputState?.airMotion ||
+        oldDelegate._staticSnapshot != _staticSnapshot ||
+        oldDelegate._staticWallTimeSec != _staticWallTimeSec;
   }
 }

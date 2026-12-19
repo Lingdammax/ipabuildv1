@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -98,6 +99,205 @@ typedef _ChuniPackImportDart = Pointer<Utf8> Function(
   Pointer<Utf8> progressJsonPath,
 );
 
+// ============================================================================
+// Optional Incremental Binary Step C-ABI (v1, OPT-9 / AND-1b)
+// ============================================================================
+// Strictly optional (`providesSymbol`); all 17 frozen `chuni_*` symbols above
+// remain 100% unchanged and serve as the automatic fallback when absent.
+
+/// Binary judge event record (`#[repr(C)]`, size = 32 bytes, align = 8).
+final class ChuniBinJudgeEvent extends Struct {
+  @Double()
+  external double deltaMs;
+
+  @Uint32()
+  external int noteId;
+
+  @Int32()
+  external int lane;
+
+  @Int32()
+  external int width;
+
+  @Uint32()
+  external int tickSeq;
+
+  @Uint8()
+  external int noteKind;
+
+  @Uint8()
+  external int grade;
+
+  @Uint8()
+  external int scoreCategory;
+
+  @Uint8()
+  external int sfxStage;
+
+  @Uint8()
+  external int eventFlags;
+
+  @Uint8()
+  external int pad0;
+
+  @Uint8()
+  external int pad1;
+
+  @Uint8()
+  external int pad2;
+}
+
+/// Constants for the optional incremental binary FFI step ABI (v1).
+abstract final class ChuniStepBinConst {
+  static const int abiVersionV1 = 1;
+  static const int maxEvents = 32;
+  static const int maxCompleted = 64;
+  static const int maxLitSustain = 32;
+  static const int maxActive = 32;
+
+  static const int flagCleared = 1 << 0;
+  static const int flagFullCombo = 1 << 1;
+  static const int flagAllJustice = 1 << 2;
+  static const int flagAllJusticeCritical = 1 << 3;
+  static const int flagFinished = 1 << 4;
+  static const int flagOverflow = 1 << 5;
+
+  static const int overflowEvents = 1 << 0;
+  static const int overflowCompleted = 1 << 1;
+  static const int overflowLitSustain = 1 << 2;
+  static const int overflowActive = 1 << 3;
+
+  static const int eventFlagIsHeaven = 1 << 0;
+  static const int eventFlagIsFast = 1 << 1;
+  static const int eventFlagIsLate = 1 << 2;
+  static const int eventFlagIsAir = 1 << 3;
+
+  static const int gradeMiss = 0;
+  static const int gradeAttack = 1;
+  static const int gradeJustice = 2;
+  static const int gradeJusticeCritical = 3;
+}
+
+/// Binary step snapshot buffer (`#[repr(C)]`, size = 1680 bytes, align = 8).
+final class ChuniStepBinBuffer extends Struct {
+  @Double()
+  external double nowMs;
+
+  @Double()
+  external double gaugeValue;
+
+  @Double()
+  external double gaugeRatio;
+
+  @Uint32()
+  external int abiVersion;
+
+  @Uint32()
+  external int flags;
+
+  @Uint32()
+  external int overflowFlag;
+
+  @Uint32()
+  external int score;
+
+  @Uint32()
+  external int maxPossibleScore;
+
+  @Uint32()
+  external int combo;
+
+  @Uint32()
+  external int maxCombo;
+
+  @Uint32()
+  external int jc;
+
+  @Uint32()
+  external int jhv;
+
+  @Uint32()
+  external int j;
+
+  @Uint32()
+  external int a;
+
+  @Uint32()
+  external int m;
+
+  @Uint32()
+  external int heavenCombo;
+
+  @Uint32()
+  external int maxHeavenCombo;
+
+  @Uint32()
+  external int fastCount;
+
+  @Uint32()
+  external int lateCount;
+
+  @Uint32()
+  external int totalNotes;
+
+  @Uint32()
+  external int judgedCount;
+
+  @Array(7)
+  external Array<Uint32> cat0JudgeDetail;
+
+  @Uint32()
+  external int eventCount;
+
+  @Uint32()
+  external int completedDeltaCount;
+
+  @Uint32()
+  external int litSustainCount;
+
+  @Uint32()
+  external int activeCount;
+
+  @Uint32()
+  external int totalEventsEmitted;
+
+  @Array(32)
+  external Array<ChuniBinJudgeEvent> events;
+
+  @Array(64)
+  external Array<Uint32> completedDeltaIds;
+
+  @Array(32)
+  external Array<Uint32> litSustainIds;
+
+  @Array(32)
+  external Array<Uint32> activeIds;
+}
+
+typedef _ChuniSessionStepBinNative = Int32 Function(
+  Int64 sess,
+  Double nowMs,
+  Uint32 sliderMask32,
+  Uint8 airMask6,
+  Int8 airMotion,
+  Pointer<ChuniStepBinBuffer> outBuf,
+);
+typedef _ChuniSessionStepBinDart = int Function(
+  int sess,
+  double nowMs,
+  int sliderMask32,
+  int airMask6,
+  int airMotion,
+  Pointer<ChuniStepBinBuffer> outBuf,
+);
+
+typedef _ChuniSessionTakeOverflowJsonNative = Pointer<Utf8> Function(
+  Int64 sess,
+);
+typedef _ChuniSessionTakeOverflowJsonDart = Pointer<Utf8> Function(
+  int sess,
+);
+
 /// Dynamic FFI loader supporting per-symbol hot-switching across progressive
 /// Rust core SDK milestones (M1 -> M2 -> M3) and runtime hot-reload.
 ///
@@ -117,6 +317,7 @@ class NativeFfiLoader {
   DynamicLibrary? _lib;
   String? _loadedLibraryPath;
   final List<String> _loadedSymbols = <String>[];
+  final List<String> _loadedOptionalSymbols = <String>[];
 
   // Bound symbols (null when not yet exported by the loaded library)
   _ChuniLastErrorDart? _lastError;
@@ -136,10 +337,17 @@ class NativeFfiLoader {
   _ChuniNetLoadSegatoolsDart? _netLoadSegatools;
   _ChuniNetRequestDart? _netRequest;
   _ChuniPackImportDart? _packImport;
+  // Optional incremental binary step fast-path symbols (null on older binaries).
+  _ChuniSessionStepBinDart? _sessionStepBin;
+  _ChuniSessionTakeOverflowJsonDart? _sessionTakeOverflowJson;
 
   bool get isLibraryLoaded => _lib != null;
   String? get loadedLibraryPath => _loadedLibraryPath;
+  /// Frozen v1 C-ABI symbols loaded from the library (up to 17).
   List<String> get loadedSymbols => List<String>.unmodifiable(_loadedSymbols);
+  /// Optional incremental extension symbols loaded via `providesSymbol`.
+  List<String> get loadedOptionalSymbols =>
+      List<String>.unmodifiable(_loadedOptionalSymbols);
 
   // Per-capability granular checks (require matching free fn so we never leak!)
   bool get hasVfsMount => _vfsMount != null && _vfsUnmount != null;
@@ -151,6 +359,10 @@ class NativeFfiLoader {
       _sessionStep != null &&
       _sessionResult != null &&
       _sessionDestroy != null &&
+      _stringFree != null;
+  bool get hasJudgeSessionStepBin =>
+      _sessionStepBin != null &&
+      _sessionTakeOverflowJson != null &&
       _stringFree != null;
   bool get hasMediaDecodeImage =>
       _mediaDecodeImage != null && _bufferFree != null;
@@ -272,6 +484,7 @@ class NativeFfiLoader {
     _lib = null;
     _loadedLibraryPath = null;
     _loadedSymbols.clear();
+    _loadedOptionalSymbols.clear();
     _lastError = null;
     _stringFree = null;
     _bufferFree = null;
@@ -289,6 +502,8 @@ class NativeFfiLoader {
     _netLoadSegatools = null;
     _netRequest = null;
     _packImport = null;
+    _sessionStepBin = null;
+    _sessionTakeOverflowJson = null;
   }
 
   void _bindSymbols(DynamicLibrary lib) {
@@ -376,6 +591,32 @@ class NativeFfiLoader {
     _packImport = bind(
       'chuni_pack_import_or_upgrade',
       () => lib.lookupFunction<_ChuniPackImportNative, _ChuniPackImportDart>('chuni_pack_import_or_upgrade'),
+    );
+
+    T? bindOptional<T>(String symbol, T Function() lookup) {
+      try {
+        if (!lib.providesSymbol(symbol)) return null;
+        final fn = lookup();
+        _loadedOptionalSymbols.add(symbol);
+        return fn;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    // Optional incremental binary step fast-path symbols (OPT-9 / AND-1b).
+    // Tracked in `_loadedOptionalSymbols` so `loadedSymbols` preserves the
+    // frozen 17-symbol v1 C-ABI contract.
+    _sessionStepBin = bindOptional(
+      'chuni_session_step_bin',
+      () => lib.lookupFunction<_ChuniSessionStepBinNative, _ChuniSessionStepBinDart>(
+        'chuni_session_step_bin',
+      ),
+    );
+    _sessionTakeOverflowJson = bindOptional(
+      'chuni_session_take_overflow_json',
+      () => lib.lookupFunction<_ChuniSessionTakeOverflowJsonNative,
+          _ChuniSessionTakeOverflowJsonDart>('chuni_session_take_overflow_json'),
     );
   }
 
@@ -487,6 +728,36 @@ class NativeFfiLoader {
         airMotion.clamp(-1, 1),
       ),
     );
+  }
+
+  /// Optional zero-JSON binary fast path (`chuni_session_step_bin`).
+  /// Returns `0` on success (`outBuf` populated), or `< 0` on error (session not stepped).
+  int sessionStepBin(
+    int sessHandle,
+    double nowMs,
+    int sliderMask32,
+    int airMask6,
+    int airMotion,
+    Pointer<ChuniStepBinBuffer> outBuf,
+  ) {
+    final fn = _sessionStepBin;
+    if (fn == null || sessHandle <= 0 || outBuf == nullptr) return -1;
+    return fn(
+      sessHandle,
+      nowMs,
+      sliderMask32 & 0xFFFFFFFF,
+      airMask6 & 0x3F,
+      airMotion.clamp(-1, 1),
+      outBuf,
+    );
+  }
+
+  /// Consumes the exact lossless `SessionStepOutput` JSON cached by Rust when
+  /// [sessionStepBin] returns `outBuf.ref.overflowFlag != 0`.
+  String? sessionTakeOverflowJson(int sessHandle) {
+    final fn = _sessionTakeOverflowJson;
+    if (fn == null || _stringFree == null || sessHandle <= 0) return null;
+    return _consumeNativeString(fn(sessHandle));
   }
 
   String? sessionResultJson(int sessHandle) {
@@ -642,6 +913,19 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
   bool _isFullCombo = true;
   bool _isAllJustice = true;
   final Set<int> _completedNoteIds = <int>{};
+  late final Set<int> _completedNoteIdsView =
+      UnmodifiableSetView<int>(_completedNoteIds);
+  final Set<int> _completedOverrideSetA = <int>{};
+  final Set<int> _completedOverrideSetB = <int>{};
+  late final Set<int> _completedOverrideViewA =
+      UnmodifiableSetView<int>(_completedOverrideSetA);
+  late final Set<int> _completedOverrideViewB =
+      UnmodifiableSetView<int>(_completedOverrideSetB);
+  final Set<int> _activeSetA = <int>{};
+  final Set<int> _activeSetB = <int>{};
+  late final Set<int> _activeViewA = UnmodifiableSetView<int>(_activeSetA);
+  late final Set<int> _activeViewB = UnmodifiableSetView<int>(_activeSetB);
+  bool _usePingPongA = true;
   final List<double> _deltaHistoryMs = <double>[];
 
   static JudgeKind _parseJudgeKind(String raw) {
@@ -739,7 +1023,7 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
       lateCount: s.lateCount,
       isFullCombo: allJudged && s.isFullCombo && _m == 0,
       isAllJustice: allJudged && s.isAllJustice && _a == 0 && _m == 0,
-      deltaHistoryMs: s.deltaHistoryMs,
+      deltaHistoryMs: List<double>.unmodifiable(_deltaHistoryMs),
       playedAtIso: DateTime.now().toUtc().toIso8601String(),
       practiceMode: practiceMode,
     );
@@ -753,64 +1037,76 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
       loader.sessionDestroy(_handle);
       _handle = 0;
     }
+    _activeSetA.clear();
+    _activeSetB.clear();
+    _completedOverrideSetA.clear();
+    _completedOverrideSetB.clear();
   }
 
   SessionSnapshot _parseSnapshot(Map<String, dynamic> j, double nowMs) {
     final eventsRaw =
-        (j['events'] ?? j['recentEvents'] ?? j['recent_events'] ?? const []) as List;
-    final frameEvents = <JudgeEvent>[];
+        (j['events'] ?? j['recentEvents'] ?? j['recent_events']) as List?;
+    List<JudgeEvent>? frameEvents;
 
-    for (final item in eventsRaw) {
-      if (item is! Map<String, dynamic>) continue;
-      final gradeRaw = (item['grade'] ?? item['kind'] ?? 'justice_critical').toString();
-      final kind = _parseJudgeKind(gradeRaw);
-      final noteKind = (item['kind'] ?? '').toString();
-      final deltaMs = ((item['delta_ms'] ?? item['deltaMs'] ?? 0.0) as num).toDouble();
-      final noteId = (item['note_id'] ?? item['noteId'] ?? 0) as int;
-      final isAir = (item['is_air'] ?? item['isAir'] ?? _isAirKindName(noteKind)) as bool;
+    if (eventsRaw != null && eventsRaw.isNotEmpty) {
+      frameEvents = <JudgeEvent>[];
+      for (int i = 0; i < eventsRaw.length; i++) {
+        final item = eventsRaw[i];
+        if (item is! Map<String, dynamic>) continue;
+        final gradeRaw =
+            (item['grade'] ?? item['kind'] ?? 'justice_critical').toString();
+        final kind = _parseJudgeKind(gradeRaw);
+        final noteKind = (item['kind'] ?? '').toString();
+        final deltaMs =
+            ((item['delta_ms'] ?? item['deltaMs'] ?? 0.0) as num).toDouble();
+        final noteId = (item['note_id'] ?? item['noteId'] ?? 0) as int;
+        final isAir =
+            (item['is_air'] ?? item['isAir'] ?? _isAirKindName(noteKind)) as bool;
 
-      frameEvents.add(JudgeEvent(
-        noteId: noteId,
-        kind: kind,
-        deltaMs: deltaMs,
-        lane: (item['lane'] ?? 0) as int,
-        width: (item['width'] ?? 4) as int,
-        isAir: isAir,
-        timeMs: ((item['time_ms'] ?? item['timeMs'] ?? nowMs) as num).toDouble(),
-      ));
+        frameEvents.add(JudgeEvent(
+          noteId: noteId,
+          kind: kind,
+          deltaMs: deltaMs,
+          lane: (item['lane'] ?? 0) as int,
+          width: (item['width'] ?? 4) as int,
+          isAir: isAir,
+          timeMs:
+              ((item['time_ms'] ?? item['timeMs'] ?? nowMs) as num).toDouble(),
+        ));
 
-      _judgedUnits++;
-      _completedNoteIds.add(noteId);
-      switch (kind) {
-        case JudgeKind.justiceCritical:
-          _jc++;
-          _earnedWeightX100 += 101;
-          break;
-        case JudgeKind.justice:
-          _j++;
-          _earnedWeightX100 += 100;
-          break;
-        case JudgeKind.attack:
-          _a++;
-          _earnedWeightX100 += 50;
-          _isAllJustice = false;
-          break;
-        case JudgeKind.miss:
-          _m++;
-          _isFullCombo = false;
-          _isAllJustice = false;
-          break;
-      }
-      if (kind != JudgeKind.miss) {
-        _deltaHistoryMs.add(deltaMs);
-        final isFast = kind == JudgeKind.justiceCritical
-            ? deltaMs < -JudgeEvent.jhvDeadbandMs
-            : (item['is_fast'] == true || deltaMs < -1.0);
-        final isLate = kind == JudgeKind.justiceCritical
-            ? deltaMs > JudgeEvent.jhvDeadbandMs
-            : (item['is_late'] == true || deltaMs > 1.0);
-        if (isFast) _fastCount++;
-        if (isLate) _lateCount++;
+        _judgedUnits++;
+        _completedNoteIds.add(noteId);
+        switch (kind) {
+          case JudgeKind.justiceCritical:
+            _jc++;
+            _earnedWeightX100 += 101;
+            break;
+          case JudgeKind.justice:
+            _j++;
+            _earnedWeightX100 += 100;
+            break;
+          case JudgeKind.attack:
+            _a++;
+            _earnedWeightX100 += 50;
+            _isAllJustice = false;
+            break;
+          case JudgeKind.miss:
+            _m++;
+            _isFullCombo = false;
+            _isAllJustice = false;
+            break;
+        }
+        if (kind != JudgeKind.miss) {
+          _deltaHistoryMs.add(deltaMs);
+          final isFast = kind == JudgeKind.justiceCritical
+              ? deltaMs < -JudgeEvent.jhvDeadbandMs
+              : (item['is_fast'] == true || deltaMs < -1.0);
+          final isLate = kind == JudgeKind.justiceCritical
+              ? deltaMs > JudgeEvent.jhvDeadbandMs
+              : (item['is_late'] == true || deltaMs > 1.0);
+          if (isFast) _fastCount++;
+          if (isLate) _lateCount++;
+        }
       }
     }
 
@@ -820,9 +1116,44 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
         : (((_earnedWeightX100 + remaining * 101) * 10000) ~/ _totalUnits)
             .clamp(0, 1010000);
 
-    final activeRaw = (j['activeNoteIds'] ?? j['active_note_ids'] ?? const []) as List;
-    final completedRaw = (j['completedNoteIds'] ?? j['completed_note_ids']) as List?;
-    final deltasRaw = (j['deltaHistoryMs'] ?? j['delta_history_ms']) as List?;
+    _usePingPongA = !_usePingPongA;
+    final activeRaw = (j['activeNoteIds'] ?? j['active_note_ids']) as List?;
+    final Set<int> activeView;
+    if (activeRaw == null || activeRaw.isEmpty) {
+      activeView = const <int>{};
+    } else {
+      final activeSet = _usePingPongA ? _activeSetA : _activeSetB;
+      activeSet.clear();
+      for (int i = 0; i < activeRaw.length; i++) {
+        final item = activeRaw[i];
+        if (item is num) activeSet.add(item.toInt());
+      }
+      activeView = activeSet.isEmpty
+          ? const <int>{}
+          : (_usePingPongA ? _activeViewA : _activeViewB);
+    }
+
+    final completedRaw =
+        (j['completedNoteIds'] ?? j['completed_note_ids']) as List?;
+    final Set<int> completedView;
+    if (completedRaw != null) {
+      if (completedRaw.isEmpty) {
+        completedView = const <int>{};
+      } else {
+        final completedSet =
+            _usePingPongA ? _completedOverrideSetA : _completedOverrideSetB;
+        completedSet.clear();
+        for (int i = 0; i < completedRaw.length; i++) {
+          final item = completedRaw[i];
+          if (item is num) completedSet.add(item.toInt());
+        }
+        completedView = completedSet.isEmpty
+            ? const <int>{}
+            : (_usePingPongA ? _completedOverrideViewA : _completedOverrideViewB);
+      }
+    } else {
+      completedView = _completedNoteIdsView;
+    }
 
     return SessionSnapshot(
       nowMs: ((j['nowMs'] ?? j['now_ms'] ?? nowMs) as num).toDouble(),
@@ -842,14 +1173,12 @@ class NativeChuniJudgeSession implements ChuniJudgeSession {
           .clamp(0.0, 1.0),
       isFullCombo: (j['isFullCombo'] ?? j['is_full_combo'] ?? _isFullCombo) as bool,
       isAllJustice: (j['isAllJustice'] ?? j['is_all_justice'] ?? _isAllJustice) as bool,
-      recentEvents: List<JudgeEvent>.unmodifiable(frameEvents),
-      activeNoteIds: activeRaw.whereType<num>().map((e) => e.toInt()).toSet(),
-      completedNoteIds: completedRaw != null
-          ? completedRaw.whereType<num>().map((e) => e.toInt()).toSet()
-          : Set<int>.unmodifiable(_completedNoteIds),
-      deltaHistoryMs: deltasRaw != null
-          ? deltasRaw.whereType<num>().map((e) => e.toDouble()).toList()
-          : List<double>.unmodifiable(_deltaHistoryMs),
+      recentEvents: (frameEvents == null || frameEvents.isEmpty)
+          ? const <JudgeEvent>[]
+          : List<JudgeEvent>.unmodifiable(frameEvents),
+      activeNoteIds: activeView,
+      completedNoteIds: completedView,
+      deltaHistoryMs: const <double>[],
     );
   }
 

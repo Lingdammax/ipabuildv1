@@ -1,11 +1,15 @@
+import 'dart:collection';
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
 
+import 'package:ffi/ffi.dart';
 import 'package:path/path.dart' as p;
 
 import '../core_types/interfaces.dart';
 import '../core_types/models.dart';
+import '../features/chupack_zip_reader.dart';
 import 'dart_fallback_engine.dart';
 import 'judge_session_dart.dart';
 import 'native_ffi_loader.dart';
@@ -158,6 +162,7 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
     // Add packDir light-asset / previously extracted layers BEFORE explicit
     // extraLayers / `.chupack` archives so directly mounted `.chupack` archives
     // always take higher priority than stale or partial leftovers in packDir.
+    final disabledPacks = readDisabledPackFileNames(packDir);
     if (packDir != null && packDir.isNotEmpty) {
       final pd = Directory(packDir);
       if (await pd.exists()) {
@@ -167,6 +172,7 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
             await Directory(p.join(pd.path, 'extracted_ui_kit')).exists()) {
           addExtraDir(pd.path);
         }
+        final subDirs = <Directory>[];
         await for (final entity in pd.list(followLinks: false)) {
           if (entity is Directory) {
             final name = p.basename(entity.path);
@@ -178,12 +184,22 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
             }
             if (await Directory(p.join(entity.path, 'music')).exists() ||
                 await File(p.join(entity.path, 'data.conf')).exists()) {
-              addExtraDir(entity.path);
+              subDirs.add(entity);
             }
           } else if (entity is File &&
               entity.path.toLowerCase().endsWith('.chupack')) {
-            addPackFile(entity.path);
+            final lowerName = p.basename(entity.path).toLowerCase();
+            if (!disabledPacks.contains(lowerName)) {
+              addPackFile(entity.path);
+            }
           }
+        }
+        subDirs.sort((a, b) => compareNaturalFileName(
+              p.basename(a.path),
+              p.basename(b.path),
+            ));
+        for (final dir in subDirs) {
+          addExtraDir(dir.path);
         }
       }
     }
@@ -208,11 +224,19 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
       }
     }
 
+    // Deterministic multi-pack overlay order (Track A §4.2 Point 2):
+    // Tier 0 starter < Tier 1 base < Tier 2 delta (effectiveVersion asc) < Tier 3 custom.
+    final Directory? metaCacheDir =
+        (packDir != null && packDir.isNotEmpty) ? Directory(packDir) : null;
+    final sortedPacks = resolvedPacks.length > 1
+        ? await sortChupackPaths(resolvedPacks, cacheDir: metaCacheDir)
+        : resolvedPacks;
+
     return <String, dynamic>{
       'base_data_dir': ?baseDataDir,
       'option_dir': ?optionDir,
       'extra_layers': resolvedExtras,
-      'pack_paths': resolvedPacks,
+      'pack_paths': sortedPacks,
       // Also preserve camelCase aliases for mocks / custom loaders.
       'mateRoot': ?mateRoot,
       'packDir': ?packDir,
@@ -570,12 +594,17 @@ class HybridChuniEngineBridge implements ChuniEngineBridge {
 
         final handle = _native.sessionCreate(chartJsonToSend, nativeJudgeCfg);
         if (handle > 0) {
+          final preferBinaryStep = (judgeConfig?['prefer_binary_step'] ??
+                  judgeConfig?['preferBinaryStep'] ??
+                  true) !=
+              false;
           return ChartAwareNativeJudgeSession(
             loader: _native,
             sessionHandle: handle,
             chart: chart,
             holdGraceMs: timingCfg.holdGraceMs,
             timingConfig: timingCfg,
+            preferBinaryStep: preferBinaryStep,
           );
         }
       } catch (_) {
@@ -1369,6 +1398,7 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
     required this.chart,
     this.holdGraceMs = 150.0,
     this.timingConfig = const JudgeTimingConfig(),
+    this.preferBinaryStep = true,
   })  : _handle = sessionHandle,
         _totalUnits = chart.totalComboWeight > 0 ? chart.totalComboWeight : 1,
         super(totalUnits: chart.totalComboWeight) {
@@ -1377,6 +1407,9 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
       if (DartJudgeSession.hasSustainBody(note)) {
         _sustainNoteIds.add(note.id);
       }
+    }
+    if (preferBinaryStep && loader.hasJudgeSessionStepBin && _handle > 0) {
+      _stepBinBuf = calloc<ChuniStepBinBuffer>();
     }
   }
 
@@ -1387,11 +1420,19 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
   /// Retained strictly for constructor API compatibility; never injects fake bits.
   final double holdGraceMs;
   final JudgeTimingConfig timingConfig;
+  final bool preferBinaryStep;
   final int _totalUnits;
 
   int _handle;
   bool _disposed = false;
+  Pointer<ChuniStepBinBuffer>? _stepBinBuf;
+  int _binaryStepCount = 0;
+  int _overflowFallbackCount = 0;
   SessionSnapshot _lastSnapshot = SessionSnapshot.empty;
+
+  bool get isUsingBinaryStep => _stepBinBuf != null;
+  int get binaryStepCount => _binaryStepCount;
+  int get overflowFallbackCount => _overflowFallbackCount;
 
   final Map<int, ChartNote> _noteById = <int, ChartNote>{};
   final Set<int> _sustainNoteIds = <int>{};
@@ -1410,7 +1451,23 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
   int _cat0FastCount = 0;
   int _cat0LateCount = 0;
   final List<int> _cat0JudgeDetail = List<int>.filled(7, 0);
+  late final List<int> _cat0JudgeDetailView =
+      UnmodifiableListView<int>(_cat0JudgeDetail);
+  final List<int> _cat0OverrideBuf = List<int>.filled(7, 0);
+  late final List<int> _cat0OverrideView =
+      UnmodifiableListView<int>(_cat0OverrideBuf);
   final Set<int> _completedNoteIds = <int>{};
+  late final Set<int> _completedNoteIdsView =
+      UnmodifiableSetView<int>(_completedNoteIds);
+  final Set<int> _litSetA = <int>{};
+  final Set<int> _litSetB = <int>{};
+  late final Set<int> _litViewA = UnmodifiableSetView<int>(_litSetA);
+  late final Set<int> _litViewB = UnmodifiableSetView<int>(_litSetB);
+  final Set<int> _activeSetA = <int>{};
+  final Set<int> _activeSetB = <int>{};
+  late final Set<int> _activeViewA = UnmodifiableSetView<int>(_activeSetA);
+  late final Set<int> _activeViewB = UnmodifiableSetView<int>(_activeSetB);
+  bool _usePingPongA = true;
   final List<double> _deltaHistoryMs = <double>[];
 
   /// Pure 16-lane × 2-vertical-row (`bit = 2 * lane + row`) spatial geometry helper
@@ -1470,8 +1527,44 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
 
   static List<int>? _parseCat0Detail(Object? raw) {
     if (raw is! List || raw.length != 7) return null;
-    final parsed = raw.whereType<num>().map((e) => e.toInt()).toList();
-    return parsed.length == 7 ? List<int>.unmodifiable(parsed) : null;
+    final parsed = List<int>.filled(7, 0);
+    for (int i = 0; i < 7; i++) {
+      final item = raw[i];
+      if (item is! num) return null;
+      parsed[i] = item.toInt();
+    }
+    return List<int>.unmodifiable(parsed);
+  }
+
+  List<int> _resolveCat0DetailView(Object? raw) {
+    if (raw is List && raw.length == 7) {
+      bool valid = true;
+      for (int i = 0; i < 7; i++) {
+        final item = raw[i];
+        if (item is! num) {
+          valid = false;
+          break;
+        }
+        _cat0OverrideBuf[i] = item.toInt();
+      }
+      if (valid) return _cat0OverrideView;
+    }
+    return _cat0JudgeDetailView;
+  }
+
+  static JudgeKind _decodeBinGrade(int grade) {
+    switch (grade) {
+      case ChuniStepBinConst.gradeMiss:
+        return JudgeKind.miss;
+      case ChuniStepBinConst.gradeAttack:
+        return JudgeKind.attack;
+      case ChuniStepBinConst.gradeJustice:
+        return JudgeKind.justice;
+      case ChuniStepBinConst.gradeJusticeCritical:
+        return JudgeKind.justiceCritical;
+      default:
+        return JudgeKind.justice;
+    }
   }
 
   @override
@@ -1482,6 +1575,45 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
     required int airMotion,
   }) {
     if (_disposed || _handle <= 0) return _lastSnapshot;
+
+    final binBuf = _stepBinBuf;
+    if (binBuf != null) {
+      final rc = loader.sessionStepBin(
+        _handle,
+        nowMs,
+        sliderMask32,
+        airMask6,
+        airMotion,
+        binBuf,
+      );
+      if (rc == 0) {
+        final ref = binBuf.ref;
+        if (ref.abiVersion == ChuniStepBinConst.abiVersionV1) {
+          if (ref.overflowFlag != 0) {
+            _overflowFallbackCount++;
+            final overflowRaw = loader.sessionTakeOverflowJson(_handle);
+            if (overflowRaw != null && overflowRaw.isNotEmpty) {
+              try {
+                final map = jsonDecode(overflowRaw);
+                if (map is Map<String, dynamic>) {
+                  _lastSnapshot = _parseSnapshot(map, nowMs: nowMs);
+                }
+              } catch (_) {}
+            }
+            return _lastSnapshot;
+          }
+          _binaryStepCount++;
+          _lastSnapshot = _parseBinarySnapshot(ref, nowMs: nowMs);
+          return _lastSnapshot;
+        }
+        // Unexpected binary ABI version after stepping: permanently disable
+        // binary fast path for subsequent steps without double-stepping now.
+        _stepBinBuf = null;
+        calloc.free(binBuf);
+        return _lastSnapshot;
+      }
+      // rc < 0: session was NOT stepped on error -> seamless JSON fallback.
+    }
 
     final raw = loader.sessionStepJson(
       _handle,
@@ -1498,6 +1630,146 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
       }
     } catch (_) {}
     return _lastSnapshot;
+  }
+
+  SessionSnapshot _parseBinarySnapshot(
+    ChuniStepBinBuffer buf, {
+    required double nowMs,
+  }) {
+    final evCount = buf.eventCount.clamp(0, ChuniStepBinConst.maxEvents);
+    List<JudgeEvent>? frameEvents;
+    if (evCount > 0) {
+      frameEvents = <JudgeEvent>[];
+      for (int i = 0; i < evCount; i++) {
+        final rawEv = buf.events[i];
+        final kind = _decodeBinGrade(rawEv.grade);
+        final evFlags = rawEv.eventFlags;
+        final isHeaven = (evFlags & ChuniStepBinConst.eventFlagIsHeaven) != 0;
+        final isFast = (isHeaven || kind == JudgeKind.miss)
+            ? false
+            : (evFlags & ChuniStepBinConst.eventFlagIsFast) != 0;
+        final isLate = (isHeaven || kind == JudgeKind.miss)
+            ? false
+            : (evFlags & ChuniStepBinConst.eventFlagIsLate) != 0;
+        final isAir = (evFlags & ChuniStepBinConst.eventFlagIsAir) != 0;
+
+        final ev = JudgeEvent(
+          noteId: rawEv.noteId,
+          kind: kind,
+          deltaMs: rawEv.deltaMs,
+          lane: rawEv.lane,
+          width: rawEv.width,
+          isAir: isAir,
+          timeMs: nowMs,
+          isHeaven: isHeaven,
+          isFast: isFast,
+          isLate: isLate,
+          scoreCategory: rawEv.scoreCategory,
+          sfxStage: rawEv.sfxStage,
+          tickSeq: rawEv.tickSeq,
+        );
+        frameEvents.add(ev);
+        _commitEventStats(ev, hasExplicitCompleted: true);
+      }
+    }
+
+    // Keep Dart-side shadow accumulators 100% synchronized with Rust so any
+    // subsequent overflow JSON fallback or finish() fallback is bit-exact.
+    _judgedUnits = buf.judgedCount;
+    _jc = buf.jc;
+    _jhv = buf.jhv;
+    _j = buf.j;
+    _a = buf.a;
+    _m = buf.m;
+    _earnedWeightX100 = _jc * 101 + _j * 100 + _a * 50;
+    _combo = buf.combo.clamp(0, _maxComboCap);
+    _maxCombo = buf.maxCombo.clamp(0, _maxComboCap);
+    _heavenCombo = buf.heavenCombo.clamp(0, _maxComboCap);
+    _maxHeavenCombo = buf.maxHeavenCombo.clamp(0, _maxComboCap);
+    _cat0FastCount = buf.fastCount;
+    _cat0LateCount = buf.lateCount;
+    for (int i = 0; i < 7; i++) {
+      _cat0JudgeDetail[i] = buf.cat0JudgeDetail[i];
+    }
+
+    final compCount =
+        buf.completedDeltaCount.clamp(0, ChuniStepBinConst.maxCompleted);
+    for (int i = 0; i < compCount; i++) {
+      _completedNoteIds.add(buf.completedDeltaIds[i]);
+    }
+
+    _usePingPongA = !_usePingPongA;
+    final currentLitSet = _usePingPongA ? _litSetA : _litSetB;
+    currentLitSet.clear();
+    final litCount =
+        buf.litSustainCount.clamp(0, ChuniStepBinConst.maxLitSustain);
+    for (int i = 0; i < litCount; i++) {
+      currentLitSet.add(buf.litSustainIds[i]);
+    }
+    final litView = currentLitSet.isEmpty
+        ? const <int>{}
+        : (_usePingPongA ? _litViewA : _litViewB);
+
+    final activeCount = buf.activeCount.clamp(0, ChuniStepBinConst.maxActive);
+    final Set<int> activeView;
+    if (activeCount == 0) {
+      activeView = litView;
+    } else {
+      bool sameAsLit = activeCount == litCount;
+      if (sameAsLit) {
+        for (int i = 0; i < activeCount; i++) {
+          if (buf.activeIds[i] != buf.litSustainIds[i]) {
+            sameAsLit = false;
+            break;
+          }
+        }
+      }
+      if (sameAsLit) {
+        activeView = litView;
+      } else {
+        final currentActiveSet = _usePingPongA ? _activeSetA : _activeSetB;
+        currentActiveSet.clear();
+        if (currentLitSet.isNotEmpty) {
+          currentActiveSet.addAll(currentLitSet);
+        }
+        for (int i = 0; i < activeCount; i++) {
+          currentActiveSet.add(buf.activeIds[i]);
+        }
+        activeView = currentActiveSet.isEmpty
+            ? const <int>{}
+            : (_usePingPongA ? _activeViewA : _activeViewB);
+      }
+    }
+
+    final flags = buf.flags;
+    return SessionSnapshot(
+      nowMs: buf.nowMs,
+      score: buf.score,
+      maxPossibleScore: buf.maxPossibleScore,
+      combo: _combo,
+      maxCombo: _maxCombo,
+      justiceCritical: _jc,
+      justice: _j,
+      attack: _a,
+      miss: _m,
+      fastCount: _cat0FastCount,
+      lateCount: _cat0LateCount,
+      gaugeRatio: buf.gaugeRatio.clamp(0.0, 1.0),
+      isFullCombo: (flags & ChuniStepBinConst.flagFullCombo) != 0,
+      isAllJustice: (flags & ChuniStepBinConst.flagAllJustice) != 0,
+      recentEvents: (frameEvents == null || frameEvents.isEmpty)
+          ? const <JudgeEvent>[]
+          : List<JudgeEvent>.unmodifiable(frameEvents),
+      activeNoteIds: activeView,
+      completedNoteIds: _completedNoteIdsView,
+      deltaHistoryMs: const <double>[],
+      litSustainNoteIds: litView,
+      justiceHeaven: _jhv,
+      heavenCombo: _heavenCombo,
+      isAllJusticeCritical:
+          (flags & ChuniStepBinConst.flagAllJusticeCritical) != 0,
+      cat0JudgeDetail: _cat0JudgeDetailView,
+    );
   }
 
   SessionSnapshot _parseSnapshot(
@@ -1517,155 +1789,110 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
     }
 
     final eventsRaw =
-        (j['events'] ?? j['recentEvents'] ?? j['recent_events'] ?? const [])
-            as List;
+        (j['events'] ?? j['recentEvents'] ?? j['recent_events']) as List?;
     final completedRaw =
         (j['completed_note_ids'] ?? j['completedNoteIds']) as List?;
     final hasExplicitCompleted = completedRaw != null;
 
-    final frameEvents = <JudgeEvent>[];
-    for (final item in eventsRaw) {
-      if (item is! Map<String, dynamic>) continue;
-      final gradeRaw =
-          (item['grade'] ?? item['kind'] ?? 'justice_critical').toString();
-      final kind = _parseJudgeKind(gradeRaw);
-      final noteKind = (item['kind'] ?? '').toString();
-      final deltaMs =
-          ((item['delta_ms'] ?? item['deltaMs'] ?? 0.0) as num).toDouble();
-      final noteId = (item['note_id'] ?? item['noteId'] ?? 0) as int;
-      final isAir =
-          (item['is_air'] ?? item['isAir'] ?? _isAirKindName(noteKind)) as bool;
-      final isHeaven = (item['is_heaven'] ?? item['isHeaven'] ?? false) as bool;
-      final rawIsFast = item['is_fast'] ?? item['isFast'];
-      final rawIsLate = item['is_late'] ?? item['isLate'];
-      final sfxStage = ((item['sfx_stage'] ?? item['sfxStage'] ?? 0) as num).toInt();
-      final tickSeq = ((item['tick_seq'] ?? item['tickSeq'] ?? 0) as num).toInt();
-      final rawScoreCat = item['score_category'] ?? item['scoreCategory'];
-      final scoreCategory = rawScoreCat is num
-          ? rawScoreCat.toInt()
-          : _inferScoreCategory(noteId, noteKind, tickSeq);
+    List<JudgeEvent>? frameEvents;
+    if (eventsRaw != null && eventsRaw.isNotEmpty) {
+      frameEvents = <JudgeEvent>[];
+      for (int i = 0; i < eventsRaw.length; i++) {
+        final item = eventsRaw[i];
+        if (item is! Map<String, dynamic>) continue;
+        final gradeRaw =
+            (item['grade'] ?? item['kind'] ?? 'justice_critical').toString();
+        final kind = _parseJudgeKind(gradeRaw);
+        final noteKind = (item['kind'] ?? '').toString();
+        final deltaMs =
+            ((item['delta_ms'] ?? item['deltaMs'] ?? 0.0) as num).toDouble();
+        final noteId = (item['note_id'] ?? item['noteId'] ?? 0) as int;
+        final isAir = (item['is_air'] ??
+            item['isAir'] ??
+            _isAirKindName(noteKind)) as bool;
+        final isHeaven =
+            (item['is_heaven'] ?? item['isHeaven'] ?? false) as bool;
+        final rawIsFast = item['is_fast'] ?? item['isFast'];
+        final rawIsLate = item['is_late'] ?? item['isLate'];
+        final sfxStage =
+            ((item['sfx_stage'] ?? item['sfxStage'] ?? 0) as num).toInt();
+        final tickSeq =
+            ((item['tick_seq'] ?? item['tickSeq'] ?? 0) as num).toInt();
+        final rawScoreCat = item['score_category'] ?? item['scoreCategory'];
+        final scoreCategory = rawScoreCat is num
+            ? rawScoreCat.toInt()
+            : _inferScoreCategory(noteId, noteKind, tickSeq);
 
-      final ev = JudgeEvent(
-        noteId: noteId,
-        kind: kind,
-        deltaMs: deltaMs,
-        lane: (item['lane'] ?? 0) as int,
-        width: (item['width'] ?? 4) as int,
-        isAir: isAir,
-        timeMs:
-            ((item['time_ms'] ?? item['timeMs'] ?? nowMs) as num).toDouble(),
-        isHeaven: isHeaven,
-        isFast: (isHeaven || kind == JudgeKind.miss)
-            ? false
-            : (rawIsFast is bool ? rawIsFast : null),
-        isLate: (isHeaven || kind == JudgeKind.miss)
-            ? false
-            : (rawIsLate is bool ? rawIsLate : null),
-        scoreCategory: scoreCategory,
-        sfxStage: sfxStage,
-        tickSeq: tickSeq,
-      );
-      frameEvents.add(ev);
-
-      // Flick Stage 1 (`sfxStage == 1`) is a touch-down Tap SE pre-play ONLY —
-      // it NEVER commits score, combo, judged units, or completion!
-      if (sfxStage == 1) continue;
-
-      _judgedUnits++;
-      switch (kind) {
-        case JudgeKind.justiceCritical:
-          _jc++;
-          _earnedWeightX100 += 101;
-          if (_combo < _maxComboCap) _combo++;
-          if (isHeaven) {
-            _jhv++;
-            if (_heavenCombo < _maxComboCap) _heavenCombo++;
-            if (_heavenCombo > _maxHeavenCombo) {
-              _maxHeavenCombo = _heavenCombo;
-            }
-          } else {
-            _heavenCombo = 0;
-          }
-          break;
-        case JudgeKind.justice:
-          _j++;
-          _earnedWeightX100 += 100;
-          if (_combo < _maxComboCap) _combo++;
-          _heavenCombo = 0;
-          break;
-        case JudgeKind.attack:
-          _a++;
-          _earnedWeightX100 += 50;
-          if (_combo < _maxComboCap) _combo++;
-          _heavenCombo = 0;
-          break;
-        case JudgeKind.miss:
-          _m++;
-          _combo = 0;
-          _heavenCombo = 0;
-          break;
-      }
-      if (_combo > _maxCombo) _maxCombo = _combo;
-
-      // Result-screen FAST/LATE and 7-bar distribution strictly count `Cat 0`
-      // (`Tap`/`ExTap`/`Mine`/`HoldHead`/`SlideHead`/`HeavenHoldHead`) with
-      // ZERO fabricated ±1.0ms deadzone!
-      if (scoreCategory == 0 && kind != JudgeKind.miss) {
-        _deltaHistoryMs.add(deltaMs);
-        if (isHeaven) {
-          _cat0JudgeDetail[3]++;
-        } else if (kind == JudgeKind.justiceCritical) {
-          if (ev.isFast) {
-            _cat0FastCount++;
-            _cat0JudgeDetail[2]++;
-          } else if (ev.isLate) {
-            _cat0LateCount++;
-            _cat0JudgeDetail[4]++;
-          } else {
-            _cat0JudgeDetail[3]++;
-          }
-        } else if (kind == JudgeKind.justice) {
-          if (ev.isFast) {
-            _cat0FastCount++;
-            _cat0JudgeDetail[1]++;
-          } else if (ev.isLate) {
-            _cat0LateCount++;
-            _cat0JudgeDetail[5]++;
-          }
-        } else if (kind == JudgeKind.attack) {
-          if (ev.isFast) {
-            _cat0FastCount++;
-            _cat0JudgeDetail[0]++;
-          } else if (ev.isLate) {
-            _cat0LateCount++;
-            _cat0JudgeDetail[6]++;
-          }
-        }
-      }
-
-      // Only fall back to marking non-sustain point notes completed when a
-      // legacy mock omits `completed_note_ids` entirely.
-      if (!hasExplicitCompleted && !_sustainNoteIds.contains(noteId)) {
-        _completedNoteIds.add(noteId);
+        final ev = JudgeEvent(
+          noteId: noteId,
+          kind: kind,
+          deltaMs: deltaMs,
+          lane: (item['lane'] ?? 0) as int,
+          width: (item['width'] ?? 4) as int,
+          isAir: isAir,
+          timeMs:
+              ((item['time_ms'] ?? item['timeMs'] ?? nowMs) as num).toDouble(),
+          isHeaven: isHeaven,
+          isFast: (isHeaven || kind == JudgeKind.miss)
+              ? false
+              : (rawIsFast is bool ? rawIsFast : null),
+          isLate: (isHeaven || kind == JudgeKind.miss)
+              ? false
+              : (rawIsLate is bool ? rawIsLate : null),
+          scoreCategory: scoreCategory,
+          sfxStage: sfxStage,
+          tickSeq: tickSeq,
+        );
+        frameEvents.add(ev);
+        _commitEventStats(
+          ev,
+          hasExplicitCompleted: hasExplicitCompleted,
+        );
       }
     }
 
     // Consume Rust's authoritative lit sustain IDs (`KeepChecker::update() == 0`)
-    // directly with zero Dart-side `headJudged` gating.
+    // directly with zero Dart-side `headJudged` gating, using ping-pong sets
+    // to guarantee zero per-substep allocation and view isolation (iOS-R1 / AND-1a).
+    _usePingPongA = !_usePingPongA;
+    final currentLitSet = _usePingPongA ? _litSetA : _litSetB;
+    currentLitSet.clear();
     final litRaw =
-        (j['lit_sustain_note_ids'] ?? j['litSustainNoteIds'] ?? const []) as List;
-    final litSustainIds = litRaw.whereType<num>().map((e) => e.toInt()).toSet();
-    final activeRaw =
-        (j['active_note_ids'] ?? j['activeNoteIds'] ?? const []) as List;
-    final activeIds = <int>{
-      ...litSustainIds,
-      ...activeRaw.whereType<num>().map((e) => e.toInt()),
-    };
+        (j['lit_sustain_note_ids'] ?? j['litSustainNoteIds']) as List?;
+    if (litRaw != null && litRaw.isNotEmpty) {
+      for (int i = 0; i < litRaw.length; i++) {
+        final item = litRaw[i];
+        if (item is num) currentLitSet.add(item.toInt());
+      }
+    }
+    final litView = currentLitSet.isEmpty
+        ? const <int>{}
+        : (_usePingPongA ? _litViewA : _litViewB);
+
+    final activeRaw = (j['active_note_ids'] ?? j['activeNoteIds']) as List?;
+    final Set<int> activeView;
+    if (activeRaw == null || activeRaw.isEmpty) {
+      activeView = litView;
+    } else {
+      final currentActiveSet = _usePingPongA ? _activeSetA : _activeSetB;
+      currentActiveSet.clear();
+      if (currentLitSet.isNotEmpty) {
+        currentActiveSet.addAll(currentLitSet);
+      }
+      for (int i = 0; i < activeRaw.length; i++) {
+        final item = activeRaw[i];
+        if (item is num) currentActiveSet.add(item.toInt());
+      }
+      activeView = currentActiveSet.isEmpty
+          ? const <int>{}
+          : (_usePingPongA ? _activeViewA : _activeViewB);
+    }
 
     // Accumulate Rust's authoritative `completed_note_ids` delta list.
-    if (completedRaw != null) {
-      for (final id in completedRaw.whereType<num>().map((e) => e.toInt())) {
-        _completedNoteIds.add(id);
+    if (completedRaw != null && completedRaw.isNotEmpty) {
+      for (int i = 0; i < completedRaw.length; i++) {
+        final item = completedRaw[i];
+        if (item is num) _completedNoteIds.add(item.toInt());
       }
     }
 
@@ -1695,10 +1922,9 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
     final computedIsAllJusticeCritical =
         allJudged && _m == 0 && _a == 0 && _j == 0;
 
-    final deltasRaw = (j['deltaHistoryMs'] ?? j['delta_history_ms']) as List?;
-    final parsedCat0Detail =
-        _parseCat0Detail(j['cat0_judge_detail'] ?? j['cat0JudgeDetail']) ??
-            List<int>.unmodifiable(_cat0JudgeDetail);
+    final parsedCat0Detail = _resolveCat0DetailView(
+      j['cat0_judge_detail'] ?? j['cat0JudgeDetail'],
+    );
 
     return SessionSnapshot(
       nowMs: ((j['nowMs'] ?? j['now_ms'] ?? nowMs) as num).toDouble(),
@@ -1726,13 +1952,13 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
       isAllJustice: (j['isAllJustice'] ??
           j['is_all_justice'] ??
           computedIsAllJustice) as bool,
-      recentEvents: List<JudgeEvent>.unmodifiable(frameEvents),
-      activeNoteIds: Set<int>.unmodifiable(activeIds),
-      completedNoteIds: Set<int>.unmodifiable(_completedNoteIds),
-      deltaHistoryMs: deltasRaw != null
-          ? deltasRaw.whereType<num>().map((e) => e.toDouble()).toList()
-          : List<double>.unmodifiable(_deltaHistoryMs),
-      litSustainNoteIds: Set<int>.unmodifiable(litSustainIds),
+      recentEvents: (frameEvents == null || frameEvents.isEmpty)
+          ? const <JudgeEvent>[]
+          : List<JudgeEvent>.unmodifiable(frameEvents),
+      activeNoteIds: activeView,
+      completedNoteIds: _completedNoteIdsView,
+      deltaHistoryMs: const <double>[],
+      litSustainNoteIds: litView,
       justiceHeaven:
           ((j['justice_heaven'] ?? j['justiceHeaven'] ?? _jhv) as num).toInt(),
       heavenCombo: _heavenCombo,
@@ -1741,6 +1967,96 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
           computedIsAllJusticeCritical) as bool,
       cat0JudgeDetail: parsedCat0Detail,
     );
+  }
+
+  void _commitEventStats(
+    JudgeEvent ev, {
+    required bool hasExplicitCompleted,
+  }) {
+    // Flick Stage 1 (`sfxStage == 1`) is a touch-down Tap SE pre-play ONLY —
+    // it NEVER commits score, combo, judged units, or completion!
+    if (ev.sfxStage == 1) return;
+
+    final kind = ev.kind;
+    final isHeaven = ev.isHeaven;
+
+    _judgedUnits++;
+    switch (kind) {
+      case JudgeKind.justiceCritical:
+        _jc++;
+        _earnedWeightX100 += 101;
+        if (_combo < _maxComboCap) _combo++;
+        if (isHeaven) {
+          _jhv++;
+          if (_heavenCombo < _maxComboCap) _heavenCombo++;
+          if (_heavenCombo > _maxHeavenCombo) {
+            _maxHeavenCombo = _heavenCombo;
+          }
+        } else {
+          _heavenCombo = 0;
+        }
+        break;
+      case JudgeKind.justice:
+        _j++;
+        _earnedWeightX100 += 100;
+        if (_combo < _maxComboCap) _combo++;
+        _heavenCombo = 0;
+        break;
+      case JudgeKind.attack:
+        _a++;
+        _earnedWeightX100 += 50;
+        if (_combo < _maxComboCap) _combo++;
+        _heavenCombo = 0;
+        break;
+      case JudgeKind.miss:
+        _m++;
+        _combo = 0;
+        _heavenCombo = 0;
+        break;
+    }
+    if (_combo > _maxCombo) _maxCombo = _combo;
+
+    // Result-screen FAST/LATE and 7-bar distribution strictly count `Cat 0`
+    // (`Tap`/`ExTap`/`Mine`/`HoldHead`/`SlideHead`/`HeavenHoldHead`) with
+    // ZERO fabricated ±1.0ms deadzone!
+    if (ev.scoreCategory == 0 && kind != JudgeKind.miss) {
+      _deltaHistoryMs.add(ev.deltaMs);
+      if (isHeaven) {
+        _cat0JudgeDetail[3]++;
+      } else if (kind == JudgeKind.justiceCritical) {
+        if (ev.isFast) {
+          _cat0FastCount++;
+          _cat0JudgeDetail[2]++;
+        } else if (ev.isLate) {
+          _cat0LateCount++;
+          _cat0JudgeDetail[4]++;
+        } else {
+          _cat0JudgeDetail[3]++;
+        }
+      } else if (kind == JudgeKind.justice) {
+        if (ev.isFast) {
+          _cat0FastCount++;
+          _cat0JudgeDetail[1]++;
+        } else if (ev.isLate) {
+          _cat0LateCount++;
+          _cat0JudgeDetail[5]++;
+        }
+      } else if (kind == JudgeKind.attack) {
+        if (ev.isFast) {
+          _cat0FastCount++;
+          _cat0JudgeDetail[0]++;
+        } else if (ev.isLate) {
+          _cat0LateCount++;
+          _cat0JudgeDetail[6]++;
+        }
+      }
+    }
+
+    // Only fall back to marking non-sustain point notes completed when a
+    // legacy mock omits `completed_note_ids` entirely.
+    if (!hasExplicitCompleted && !_sustainNoteIds.contains(ev.noteId)) {
+      _completedNoteIds.add(ev.noteId);
+    }
   }
 
   @override
@@ -1869,7 +2185,7 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
       lateCount: s.lateCount,
       isFullCombo: allJudged && _m == 0,
       isAllJustice: allJudged && _m == 0 && _a == 0,
-      deltaHistoryMs: s.deltaHistoryMs,
+      deltaHistoryMs: List<double>.unmodifiable(_deltaHistoryMs),
       playedAtIso: DateTime.now().toUtc().toIso8601String(),
       practiceMode: practiceMode,
       justiceHeaven: _jhv,
@@ -1883,7 +2199,16 @@ class ChartAwareNativeJudgeSession extends NativeChuniJudgeSession {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    final binBuf = _stepBinBuf;
+    _stepBinBuf = null;
+    if (binBuf != null) {
+      calloc.free(binBuf);
+    }
     _handle = 0;
+    _litSetA.clear();
+    _litSetB.clear();
+    _activeSetA.clear();
+    _activeSetB.clear();
     super.dispose();
   }
 }

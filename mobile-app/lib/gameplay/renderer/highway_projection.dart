@@ -498,6 +498,7 @@ class SoflanChartIndex {
     required this.timeline,
     required this.notePhiMin,
     required this.notePhiMax,
+    required this.prefixPhiMax,
     required this.suffixPhiMin,
     required this.noteCount,
     required this._specialNotes,
@@ -515,6 +516,7 @@ class SoflanChartIndex {
     final n = chart.notes.length;
     final phiMin = Float64List(n);
     final phiMax = Float64List(n);
+    final prefMax = Float64List(n);
     final sufMin = Float64List(n);
     final specialNotes = <_SpecialNoteEntry>[];
 
@@ -542,7 +544,7 @@ class SoflanChartIndex {
         phiMin[i] = env.$1;
         phiMax[i] = env.$2;
       } else {
-        // Mark out of group-0 arrays so group-0 suffixPhiMin stays 100% pure!
+        // Mark out of group-0 arrays so group-0 prefix/suffix bounds stay 100% pure!
         phiMin[i] = double.infinity;
         phiMax[i] = double.negativeInfinity;
 
@@ -612,6 +614,12 @@ class SoflanChartIndex {
       }
     }
 
+    double runningMax = double.negativeInfinity;
+    for (int i = 0; i < n; i++) {
+      if (phiMax[i] > runningMax) runningMax = phiMax[i];
+      prefMax[i] = runningMax;
+    }
+
     double runningMin = double.infinity;
     for (int i = n - 1; i >= 0; i--) {
       if (phiMin[i] < runningMin) runningMin = phiMin[i];
@@ -625,6 +633,7 @@ class SoflanChartIndex {
       timeline: timeline,
       notePhiMin: phiMin,
       notePhiMax: phiMax,
+      prefixPhiMax: prefMax,
       suffixPhiMin: sufMin,
       noteCount: n,
       specialNotes: specialNotes,
@@ -635,6 +644,11 @@ class SoflanChartIndex {
   final SoflanTimeline timeline;
   final Float64List notePhiMin;
   final Float64List notePhiMax;
+
+  /// Monotonically non-decreasing prefix maximum `max_{0 <= j <= i} notePhiMax[j]`
+  /// for exact O(log N) / O(1) cursor skip past already-passed notes without
+  /// ever missing long Hold/Slide spans or out-of-order entries.
+  final Float64List prefixPhiMax;
   final Float64List suffixPhiMin;
   final int noteCount;
   final List<_SpecialNoteEntry> _specialNotes;
@@ -644,7 +658,23 @@ class SoflanChartIndex {
   /// matches ascending `Z` order with zero per-frame sorting.
   final bool isMonotoneGroup0;
 
+  /// Cached frame start cursor for O(1) steady-state forward progression on
+  /// `prefixPhiMax` (self-correcting via binary search on jumps or seeks).
+  int _lastStartIdx = 0;
+
   int get specialNoteCount => _specialNotes.length;
+
+  int _lowerBoundPrefixPhiMax(double phiLow0, int lo, int hi) {
+    while (lo < hi) {
+      final mid = (lo + hi) >>> 1;
+      if (prefixPhiMax[mid] < phiLow0) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
 
   /// Invokes [onVisible] for every note index whose visual envelope (across
   /// group-0 `SFL`/`STP`, per-group `SLA`/`SLP`, Donkama `DCM`, and split
@@ -659,7 +689,37 @@ class SoflanChartIndex {
     final phiLow0 = nowPhi0 + minRelativeVisualMs;
     final phiHigh0 = nowPhi0 + maxRelativeVisualMs;
 
-    for (int i = 0; i < noteCount; i++) {
+    int startIdx;
+    if (noteCount == 0 || phiLow0.isNaN) {
+      startIdx = 0;
+    } else if (isMonotoneGroup0) {
+      // O(1) steady-state forward cursor with O(log N) binary-search fallback.
+      // Because `prefixPhiMax` is strictly non-decreasing and equals
+      // `max_{0..i} notePhiMax[j]`, every index `< startIdx` is mathematically
+      // guaranteed to have `notePhiMax[j] < phiLow0`.
+      int cur = _lastStartIdx;
+      if (cur > noteCount) cur = noteCount;
+      if (cur > 0 && prefixPhiMax[cur - 1] >= phiLow0) {
+        startIdx = _lowerBoundPrefixPhiMax(phiLow0, 0, cur);
+      } else if (cur < noteCount && prefixPhiMax[cur] < phiLow0) {
+        int steps = 0;
+        while (cur < noteCount && prefixPhiMax[cur] < phiLow0 && steps < 8) {
+          cur++;
+          steps++;
+        }
+        startIdx = (cur < noteCount && prefixPhiMax[cur] < phiLow0)
+            ? _lowerBoundPrefixPhiMax(phiLow0, cur, noteCount)
+            : cur;
+      } else {
+        startIdx = cur;
+      }
+      _lastStartIdx = startIdx;
+    } else {
+      // Exact O(log N) prefix skip works even for non-monotone/multi-group charts!
+      startIdx = _lowerBoundPrefixPhiMax(phiLow0, 0, noteCount);
+    }
+
+    for (int i = startIdx; i < noteCount; i++) {
       if (suffixPhiMin[i] > phiHigh0) break;
       if (notePhiMax[i] < phiLow0 || notePhiMin[i] > phiHigh0) continue;
       onVisible(i);

@@ -386,11 +386,25 @@ void main() {
           'sfxLoaded=${controller1.audioKitReport?.loadedSfxKinds.length ?? 0}',
         );
 
-        // Core guarantees: fast boot, < 100MB light-asset packs written, all 2,245 real songs!
+        // Core guarantees: fast boot, < 100MB light-asset packs written, all 2,245 base songs
+        // (or 2,304+ when incremental Delta .chupack(s) coexist in RELEASE/ and auto-overlay!).
+        final hasDeltaInRelease = Directory(releaseDir)
+            .listSync(followLinks: false)
+            .whereType<File>()
+            .any(
+              (f) =>
+                  f.path.toLowerCase().endsWith('.chupack') &&
+                  p.basename(f.path).toLowerCase().contains('delta'),
+            );
         expect(bootSw.elapsed.inSeconds, lessThan(15));
         expect(packsBytesAfterBoot1, lessThan(100 * 1024 * 1024));
         expect(totalSandboxBytesAfterBoot1, lessThan(160 * 1024 * 1024));
-        expect(controller1.catalog.length, equals(2245));
+        if (hasDeltaInRelease) {
+          expect(controller1.catalog.length, greaterThanOrEqualTo(2304));
+        } else {
+          expect(controller1.catalog.length, equals(2245));
+        }
+        final expectedCatalogSongs = controller1.catalog.length;
         expect(controller1.packManager.hasRealMountedCharts, isTrue);
 
         // Verify real chart loading from 7.2GB .chupack
@@ -493,7 +507,7 @@ void main() {
         );
 
         expect(restartSw.elapsed.inSeconds, lessThan(10));
-        expect(controller2.catalog.length, equals(2245));
+        expect(controller2.catalog.length, equals(expectedCatalogSongs));
         expect(
           _measureDirectoryBytes(Directory(storage2.defaultPacksDirectoryPath)),
           equals(packsBytesAfterBoot1),
@@ -545,7 +559,7 @@ void main() {
         );
 
         expect(uuidHealSw.elapsed.inSeconds, lessThan(10));
-        expect(controller3.catalog.length, equals(2245));
+        expect(controller3.catalog.length, equals(expectedCatalogSongs));
         expect(
           controller3.packManager.lastUpgradeDiff?.validationMessage,
           contains('reused cached light assets'),

@@ -20,6 +20,7 @@ pub use rating::{
     calc_best30_new20_rating, calc_rank, calc_score, calc_single_rating, trunc2,
     RATING_FLOOR_EPSILON, RATING_SCORE_ANCHORS,
 };
+pub use score_calc::SessionScoreSnapshot;
 pub use session::{interpolate_path, lane_mask32, JudgeSession};
 
 /// Milliseconds to 60Hz float frames (`0x018a22f8 = 0.06`).

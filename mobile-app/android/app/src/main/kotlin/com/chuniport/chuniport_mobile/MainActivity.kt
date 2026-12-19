@@ -1,16 +1,23 @@
 package com.chuniport.chuniport_mobile
 
+import android.annotation.TargetApi
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PerformanceHintManager
+import android.os.Process
 import android.provider.OpenableColumns
 import android.view.Display
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
@@ -32,10 +39,30 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_CODE_PICK_CHUPACK = 46021
         private const val EXTERNAL_PACKS_SUBDIR = "ChuniMatePacks"
         private const val STREAM_BUFFER_BYTES = 4 * 1024 * 1024 // 4 MiB constant-memory buffer
+
+        private const val ANDROID_DISPLAY_PERF_CHANNEL = "chuniport/android_display_perf"
+        private const val METHOD_SET_GAMEPLAY_ACTIVE = "setGameplayActive"
+        private const val REFRESH_POLICY_PREFER_120 = "prefer_120"
+        private const val REFRESH_POLICY_MAX_REFRESH = "max_refresh"
+        private const val ADPF_TARGET_DURATION_NS_120HZ = 8_333_333L
     }
 
     private val filePickerExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var pendingPickResult: MethodChannel.Result? = null
+
+    private var isGameplayActive: Boolean = false
+    private var refreshPolicy: String = REFRESH_POLICY_PREFER_120
+    private var adpfHintSession: Any? = null
+    private var adpfTargetDurationNs: Long = 0L
+
+    private val decorLayoutChangeListener =
+        View.OnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (isGameplayActive &&
+                (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom)
+            ) {
+                updateSystemGestureExclusionRects(active = true)
+            }
+        }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -45,6 +72,21 @@ class MainActivity : FlutterActivity() {
         ).setMethodCallHandler { call, result ->
             when (call.method) {
                 METHOD_PICK_CHUPACK -> launchChupackDocumentPicker(result)
+                else -> result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            ANDROID_DISPLAY_PERF_CHANNEL,
+        ).setMethodCallHandler { call, result ->
+            when (call.method) {
+                METHOD_SET_GAMEPLAY_ACTIVE -> {
+                    val active = call.argument<Boolean>("active") ?: false
+                    val policy = call.argument<String>("refreshPolicy")
+                    setGameplayActive(active, policy)
+                    result.success(null)
+                }
                 else -> result.notImplemented()
             }
         }
@@ -234,12 +276,18 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        try {
+            window.decorView.removeOnLayoutChangeListener(decorLayoutChangeListener)
+        } catch (_: Throwable) {
+        }
+        closeAdpfHintSession()
         val callback = pendingPickResult
         pendingPickResult = null
         callback?.success(null)
         filePickerExecutor.shutdownNow()
         super.onDestroy()
     }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -257,23 +305,80 @@ class MainActivity : FlutterActivity() {
             window.attributes = attrs
         }
 
+        window.decorView.addOnLayoutChangeListener(decorLayoutChangeListener)
+
         applyImmersiveFullscreen()
-        configurePreferredRefreshRate()
         configureLowLatencyTouch()
+        // Default on startup (menus/title/song select): adaptive refresh, no edge exclusion, no ADPF.
+        isGameplayActive = false
+        applyDisplayPerfState()
     }
 
     override fun onResume() {
         super.onResume()
         applyImmersiveFullscreen()
-        configurePreferredRefreshRate()
         configureLowLatencyTouch()
+        applyDisplayPerfState()
+    }
+
+    override fun onPause() {
+        // Release ADPF hint session and adaptive display constraints while paused/backgrounded.
+        closeAdpfHintSession()
+        updateSystemGestureExclusionRects(active = false)
+        restoreAdaptiveRefreshRate()
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             applyImmersiveFullscreen()
-            configurePreferredRefreshRate()
+            if (isGameplayActive) {
+                applyDisplayPerfState()
+            }
+        }
+    }
+
+    private fun setGameplayActive(active: Boolean, policy: String?) {
+        isGameplayActive = active
+        refreshPolicy = if (policy == REFRESH_POLICY_MAX_REFRESH) {
+            REFRESH_POLICY_MAX_REFRESH
+        } else {
+            REFRESH_POLICY_PREFER_120
+        }
+        applyDisplayPerfState()
+    }
+
+    private fun applyDisplayPerfState() {
+        if (isGameplayActive) {
+            updateSystemGestureExclusionRects(active = true)
+            window.decorView.post {
+                if (isGameplayActive) {
+                    updateSystemGestureExclusionRects(active = true)
+                }
+            }
+            val selectedRate = configurePreferredRefreshRate(refreshPolicy)
+            applySurfaceFrameRateHint(selectedRate)
+            window.decorView.post {
+                if (isGameplayActive) {
+                    applySurfaceFrameRateHint(selectedRate)
+                }
+            }
+            acquireAdpfHintSession(selectedRate)
+        } else {
+            updateSystemGestureExclusionRects(active = false)
+            restoreAdaptiveRefreshRate()
+            closeAdpfHintSession()
+        }
+    }
+
+    private fun updateSystemGestureExclusionRects(active: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val decorView = window?.decorView ?: return
+        if (active) {
+            GestureExclusionHelper.applyGameplayEdgeExclusion(decorView)
+        } else {
+            GestureExclusionHelper.clear(decorView)
         }
     }
 
@@ -322,7 +427,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun configurePreferredRefreshRate() {
+    private fun configurePreferredRefreshRate(policy: String): Float {
         val activeDisplay: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             display
         } else {
@@ -330,12 +435,12 @@ class MainActivity : FlutterActivity() {
             windowManager.defaultDisplay
         }
         if (activeDisplay == null) {
-            return
+            return 120.0f
         }
 
         val supportedModes = activeDisplay.supportedModes
         if (supportedModes.isNullOrEmpty()) {
-            return
+            return activeDisplay.refreshRate.takeIf { it > 0f } ?: 120.0f
         }
 
         val currentMode = activeDisplay.mode
@@ -344,12 +449,21 @@ class MainActivity : FlutterActivity() {
                 mode.physicalHeight == currentMode.physicalHeight
         }.ifEmpty { supportedModes.toList() }
 
-        // Prefer a 120Hz display mode when available; otherwise lock the highest supported rate.
-        val mode120Hz = sameResolutionModes
-            .filter { it.refreshRate in 118.0f..122.0f }
-            .minByOrNull { abs(it.refreshRate - 120.0f) }
-
-        val targetMode = mode120Hz ?: sameResolutionModes.maxByOrNull { it.refreshRate } ?: return
+        val targetMode = if (policy == REFRESH_POLICY_MAX_REFRESH) {
+            sameResolutionModes.maxByOrNull { it.refreshRate }
+        } else {
+            // Default policy ("prefer_120"): prefer 118..122Hz; if unavailable on
+            // 144Hz/165Hz panels, pick 90..144Hz closest to 120Hz before falling back
+            // to the highest available mode.
+            val exact120 = sameResolutionModes
+                .filter { it.refreshRate in 118.0f..122.0f }
+                .minByOrNull { abs(it.refreshRate - 120.0f) }
+            exact120
+                ?: sameResolutionModes
+                    .filter { it.refreshRate in 90.0f..144.0f }
+                    .minByOrNull { abs(it.refreshRate - 120.0f) }
+                ?: sameResolutionModes.maxByOrNull { it.refreshRate }
+        } ?: return activeDisplay.refreshRate.takeIf { it > 0f } ?: 120.0f
 
         val attrs = window.attributes
         if (attrs.preferredDisplayModeId != targetMode.modeId ||
@@ -358,6 +472,192 @@ class MainActivity : FlutterActivity() {
             attrs.preferredDisplayModeId = targetMode.modeId
             attrs.preferredRefreshRate = targetMode.refreshRate
             window.attributes = attrs
+        }
+        return targetMode.refreshRate
+    }
+
+    private fun restoreAdaptiveRefreshRate() {
+        try {
+            val attrs = window.attributes
+            if (attrs.preferredDisplayModeId != 0 || attrs.preferredRefreshRate != 0f) {
+                attrs.preferredDisplayModeId = 0
+                attrs.preferredRefreshRate = 0f
+                window.attributes = attrs
+            }
+        } catch (_: Throwable) {
+        }
+        applySurfaceFrameRateHint(0f)
+    }
+
+    private fun applySurfaceFrameRateHint(frameRateHz: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        try {
+            val contentRoot = findViewById<View>(android.R.id.content) ?: window?.decorView
+            val surface = findValidFlutterSurface(contentRoot) ?: return
+            SurfaceFrameRateHelper.setFrameRate(surface, frameRateHz)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun findValidFlutterSurface(root: View?): Surface? {
+        if (root == null) return null
+        if (root is SurfaceView) {
+            val surface = root.holder?.surface
+            if (surface != null && surface.isValid) {
+                return surface
+            }
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val found = findValidFlutterSurface(root.getChildAt(i))
+                if (found != null) return found
+            }
+        }
+        return null
+    }
+
+    private fun acquireAdpfHintSession(targetRefreshRateHz: Float) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val targetDurationNs = if (targetRefreshRateHz > 122.0f) {
+            (1_000_000_000.0 / targetRefreshRateHz.toDouble()).toLong().coerceAtLeast(4_000_000L)
+        } else {
+            ADPF_TARGET_DURATION_NS_120HZ
+        }
+        if (adpfHintSession != null && adpfTargetDurationNs == targetDurationNs) {
+            return
+        }
+        closeAdpfHintSession()
+        val session = AdpfHintHelper.createSession(this, targetDurationNs)
+        if (session != null) {
+            adpfHintSession = session
+            adpfTargetDurationNs = targetDurationNs
+        }
+    }
+
+    private fun closeAdpfHintSession() {
+        val current = adpfHintSession ?: return
+        adpfHintSession = null
+        adpfTargetDurationNs = 0L
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            AdpfHintHelper.closeSession(current)
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.Q)
+    private object GestureExclusionHelper {
+        private const val EDGE_EXCLUSION_WIDTH_DP = 40f
+        private const val BOTTOM_EXCLUSION_HEIGHT_DP = 200f
+
+        fun applyGameplayEdgeExclusion(decorView: View) {
+            try {
+                val width = decorView.width
+                val height = decorView.height
+                if (width <= 0 || height <= 0) return
+
+                val density = decorView.resources.displayMetrics.density
+                val edgeWidthPx = (EDGE_EXCLUSION_WIDTH_DP * density + 0.5f)
+                    .toInt()
+                    .coerceIn(1, (width / 2).coerceAtLeast(1))
+                // Floor to stay strictly within Android's 200dp per-edge limit; anchor to
+                // bottom so Ground Slider lanes 1 & 16 are protected from edge-back gestures.
+                val maxHeightPx = (BOTTOM_EXCLUSION_HEIGHT_DP * density)
+                    .toInt()
+                    .coerceAtLeast(1)
+                val top = (height - maxHeightPx).coerceAtLeast(0)
+
+                val leftRect = Rect(0, top, edgeWidthPx, height)
+                val rightLeft = (width - edgeWidthPx).coerceAtLeast(edgeWidthPx)
+                val rightRect = Rect(rightLeft, top, width, height)
+                decorView.systemGestureExclusionRects = listOf(leftRect, rightRect)
+            } catch (_: Throwable) {
+            }
+        }
+
+        fun clear(decorView: View) {
+            try {
+                decorView.systemGestureExclusionRects = emptyList()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.R)
+    private object SurfaceFrameRateHelper {
+        fun setFrameRate(surface: Surface, frameRateHz: Float) {
+            try {
+                if (!surface.isValid) return
+                if (frameRateHz > 0f) {
+                    surface.setFrameRate(
+                        frameRateHz,
+                        Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,
+                    )
+                } else {
+                    surface.setFrameRate(
+                        0f,
+                        Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
+                    )
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    @TargetApi(Build.VERSION_CODES.S)
+    private object AdpfHintHelper {
+        fun createSession(activity: Activity, targetDurationNs: Long): Any? {
+            val manager = try {
+                activity.getSystemService(PerformanceHintManager::class.java)
+            } catch (_: Throwable) {
+                null
+            } ?: return null
+
+            val mainTid = Process.myTid()
+            val tids = collectGameplayTids(mainTid)
+            if (tids.size > 1) {
+                try {
+                    val session = manager.createHintSession(tids, targetDurationNs)
+                    if (session != null) return session
+                } catch (_: Throwable) {
+                    // Retry with main UI thread tid alone if OEM rejects sibling thread tids.
+                }
+            }
+            return try {
+                manager.createHintSession(intArrayOf(mainTid), targetDurationNs)
+            } catch (_: Throwable) {
+                null
+            }
+        }
+
+        fun closeSession(sessionObj: Any?) {
+            val session = sessionObj as? PerformanceHintManager.Session ?: return
+            try {
+                session.close()
+            } catch (_: Throwable) {
+            }
+        }
+
+        private fun collectGameplayTids(mainTid: Int): IntArray {
+            val tids = LinkedHashSet<Int>()
+            tids.add(mainTid)
+            try {
+                val taskDir = File("/proc/self/task")
+                val entries = taskDir.listFiles()
+                if (entries != null) {
+                    for (entry in entries) {
+                        val tid = entry.name.toIntOrNull() ?: continue
+                        val comm = try {
+                            File(entry, "comm").readText().trim()
+                        } catch (_: Throwable) {
+                            continue
+                        }
+                        if (comm.endsWith(".ui") || comm.endsWith(".raster")) {
+                            tids.add(tid)
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+            return tids.toIntArray()
         }
     }
 }

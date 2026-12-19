@@ -505,6 +505,12 @@ impl JudgeSession {
         self.score_calc.to_session_result(&self.chart_meta)
     }
 
+    /// Pure read-only zero-allocation snapshot of current live score/judge counters.
+    #[inline]
+    pub fn score_snapshot(&self) -> crate::SessionScoreSnapshot {
+        self.score_calc.score_snapshot()
+    }
+
     /// Execute one authentic `chusanApp.exe` `NotesManager::update` (`0x00b442c0`) substep:
     /// Input -> Pass 1 (lane competition + `collapse_jhv`) -> Pass 2 (mixed active notes:
     /// trigger-first then timeout MISS, zero pre-pass timeout loop) -> rotate `keep_claimed32` -> ScoreCalc commit.

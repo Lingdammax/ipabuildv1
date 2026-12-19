@@ -13,6 +13,33 @@ use chuni_types::{ChartMeta, JudgeEvent, JudgeGrade, SessionResult};
 /// Authentic `chusanApp.exe` (`0x00bb0fa5`) maximum combo display/storage cap.
 pub(crate) const MAX_COMBO_CAP: u32 = 99_999;
 
+/// Pure read-only zero-allocation snapshot of live score/judge counters used by
+/// the optional binary FFI step fast-path (`chuni_session_step_bin`).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SessionScoreSnapshot {
+    pub score: u32,
+    pub max_possible_score: u32,
+    pub total_notes: u32,
+    pub judged_count: u32,
+    pub combo: u32,
+    pub max_combo: u32,
+    pub justice_critical: u32,
+    pub justice_heaven: u32,
+    pub justice: u32,
+    pub attack: u32,
+    pub miss: u32,
+    pub heaven_combo: u32,
+    pub max_heaven_combo: u32,
+    pub fast_count: u32,
+    pub late_count: u32,
+    pub gauge_value: f64,
+    pub is_cleared: bool,
+    pub is_full_combo: bool,
+    pub is_all_justice: bool,
+    pub is_all_justice_critical: bool,
+    pub cat0_judge_detail: [u32; 7],
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GaugeMode {
     Normal,
@@ -253,6 +280,44 @@ impl ScoreCalc {
             m[JudgeTier::Justice as usize][l],
             m[JudgeTier::Attack as usize][l],
         ]
+    }
+
+    /// Pure read-only zero-allocation snapshot of all live score/judge counters.
+    #[inline]
+    pub(crate) fn score_snapshot(&self) -> SessionScoreSnapshot {
+        let miss = self.tier_counts[JudgeTier::Miss as usize];
+        let attack = self.tier_counts[JudgeTier::Attack as usize];
+        let justice = self.tier_counts[JudgeTier::Justice as usize];
+        let jcr_outer = self.tier_counts[JudgeTier::JusticeCritical as usize];
+        let jhv = self.tier_counts[JudgeTier::JusticeHeaven as usize];
+        let all_judged = self.total_notes > 0 && self.judged_count >= self.total_notes;
+        let is_full_combo = all_judged && miss == 0;
+        let is_all_justice = is_full_combo && attack == 0;
+        let is_all_justice_critical = is_all_justice && justice == 0;
+
+        SessionScoreSnapshot {
+            score: self.live_score(),
+            max_possible_score: self.max_possible_score(),
+            total_notes: self.total_notes,
+            judged_count: self.judged_count,
+            combo: self.combo,
+            max_combo: self.max_combo,
+            justice_critical: jcr_outer + jhv,
+            justice_heaven: jhv,
+            justice,
+            attack,
+            miss,
+            heaven_combo: self.heaven_combo,
+            max_heaven_combo: self.max_heaven_combo,
+            fast_count: self.cat0_fast_total(),
+            late_count: self.cat0_late_total(),
+            gauge_value: self.gauge_value,
+            is_cleared: self.is_cleared(),
+            is_full_combo,
+            is_all_justice,
+            is_all_justice_critical,
+            cat0_judge_detail: self.cat0_judge_detail(),
+        }
     }
 
     /// Materialize the final `SessionResult` with strict `all_judged` gating on `FC`/`AJ`/`AJC`.
